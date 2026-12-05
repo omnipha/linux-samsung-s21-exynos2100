@@ -9,6 +9,7 @@
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/iopoll.h>
+#include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 
@@ -242,6 +243,10 @@ static const struct panfrost_model gpu_models[] = {
 	/* MediaTek MT8188 Mali-G57 MC3 */
 	GPU_MODEL(g57, 0x9093,
 		GPU_REV(g57, 0, 0)),
+
+	/* Mali-G78, e.g. Exynos 2100 (MP14) */
+	GPU_MODEL(g78, 0x9002,
+		  GPU_REV(g78, 0, 0), GPU_REV(g78, 1, 1)),
 	{0},
 };
 
@@ -275,6 +280,11 @@ static int panfrost_gpu_init_features(struct panfrost_device *pfdev)
 
 	if (!pfdev->coherent) {
 		pfdev->features.selected_coherency = COHERENCY_NONE;
+	} else if (of_device_is_compatible(pfdev->base.dev->of_node,
+					   "samsung,exynos2100-mali") &&
+		   (pfdev->features.coherency_features & BIT(COHERENCY_ACE_LITE))) {
+		/* The Exynos 2100 interconnect is set up for ACE-Lite only */
+		pfdev->features.selected_coherency = COHERENCY_ACE_LITE;
 	} else if (pfdev->features.coherency_features & BIT(COHERENCY_ACE)) {
 		pfdev->features.selected_coherency = COHERENCY_ACE;
 	} else if (pfdev->features.coherency_features & BIT(COHERENCY_ACE_LITE)) {
