@@ -27,6 +27,7 @@
 		framebuffer: framebuffer {
 			compatible = "simple-framebuffer";
 			memory-region = <&cont_splash_mem>;
+			samsung,decon-trig = <0x00 0x19f00000 0x0030>;
 			width = <1440>;
 			height = <3200>;
 			stride = <(1440 * 4)>;
