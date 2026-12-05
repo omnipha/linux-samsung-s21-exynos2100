@@ -40,6 +40,7 @@
 #define ACPM_TX_TIMEOUT_US		500000
 
 #define ACPM_GS101_INITDATA_BASE	0xa000
+#define ACPM_EXYNOS2100_INITDATA_BASE	0x8000
 
 /**
  * struct acpm_shmem - shared memory configuration information.
@@ -187,6 +188,7 @@ struct acpm_info {
 struct acpm_match_data {
 	loff_t initdata_base;
 	const char *acpm_clk_dev_name;
+	bool force_polling;
 };
 
 #define client_to_acpm_chan(c) container_of(c, struct acpm_chan, cl)
@@ -740,7 +742,21 @@ static int acpm_probe(struct platform_device *pdev)
 
 	acpm->handle.ops = &exynos_acpm_driver_ops;
 
+	if (match_data->force_polling) {
+		u32 i;
+
+		for (i = 0; i < acpm->num_chans; i++) {
+			dev_info(dev, "chan[%u] id=%u poll=%d mlen=%u qlen=%u\n", i,
+				 acpm->chans[i].id, acpm->chans[i].poll_completion,
+				 acpm->chans[i].mlen, acpm->chans[i].qlen);
+			acpm->chans[i].poll_completion = true;
+		}
+	}
+
 	platform_set_drvdata(pdev, acpm);
+
+	if (!match_data->acpm_clk_dev_name)
+		return devm_of_platform_populate(dev);
 
 	acpm_clk_pdev = platform_device_register_data(dev,
 						match_data->acpm_clk_dev_name,
@@ -881,7 +897,16 @@ static const struct acpm_match_data acpm_gs101 = {
 	.acpm_clk_dev_name = "gs101-acpm-clk",
 };
 
+static const struct acpm_match_data acpm_exynos2100 = {
+	.initdata_base = ACPM_EXYNOS2100_INITDATA_BASE,
+	.force_polling = true,
+};
+
 static const struct of_device_id acpm_match[] = {
+	{
+		.compatible = "samsung,exynos2100-acpm-ipc",
+		.data = &acpm_exynos2100,
+	},
 	{
 		.compatible = "google,gs101-acpm-ipc",
 		.data = &acpm_gs101,
