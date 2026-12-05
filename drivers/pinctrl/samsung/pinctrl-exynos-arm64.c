@@ -88,6 +88,151 @@ static const struct samsung_pin_bank_type artpec_bank_type_off = {
 /* Pad retention control code for accessing PMU regmap */
 static atomic_t exynos_shared_retention_refcnt;
 
+/* pin banks of exynos2100 pin-controller - ALIVE (0x15850000) */
+static const struct samsung_pin_bank_data exynos2100_pin_banks0[] __initconst = {
+	EXYNOS850_PIN_BANK_EINTN(4, 0x0, "gpq0"),
+	EXYNOS850_PIN_BANK_EINTN(3, 0x20, "gpq1"),
+	EXYNOS850_PIN_BANK_EINTN(2, 0x40, "gpq2"),
+	EXYNOS850_PIN_BANK_EINTN(4, 0x60, "gpb5"),
+};
+
+/* pin banks of exynos2100 pin-controller - CMGP (0x14e30000) */
+static const struct samsung_pin_bank_data exynos2100_pin_banks1[] __initconst = {
+	EXYNOS850_PIN_BANK_EINTW(2, 0x0, "gpm0", 0x00),
+	EXYNOS850_PIN_BANK_EINTW(2, 0x20, "gpm1", 0x04),
+	EXYNOS850_PIN_BANK_EINTW(2, 0x40, "gpm2", 0x08),
+	EXYNOS850_PIN_BANK_EINTW(2, 0x60, "gpm3", 0x0c),
+	EXYNOS850_PIN_BANK_EINTW(2, 0x80, "gpm4", 0x10),
+	EXYNOS850_PIN_BANK_EINTW(2, 0xa0, "gpm5", 0x14),
+	EXYNOS850_PIN_BANK_EINTW(2, 0xc0, "gpm6", 0x18),
+	EXYNOS850_PIN_BANK_EINTW(2, 0xe0, "gpm7", 0x1c),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x100, "gpm8", 0x20),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x120, "gpm9", 0x24),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x140, "gpm10", 0x28),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x160, "gpm11", 0x2c),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x180, "gpm12", 0x30),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x1a0, "gpm13", 0x34),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x1c0, "gpm14", 0x38),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x1e0, "gpm15", 0x3c),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x200, "gpm16", 0x40),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x220, "gpm17", 0x44),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x240, "gpm18", 0x48),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x260, "gpm19", 0x4c),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x280, "gpm20", 0x50),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x2a0, "gpm21", 0x54),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x2c0, "gpm22", 0x58),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x2e0, "gpm23", 0x5c),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x300, "gpm24", 0x60),
+	EXYNOS850_PIN_BANK_EINTW(1, 0x320, "gpm25", 0x64),
+};
+
+/* pin banks of exynos2100 pin-controller - CMGPEINT (0x14ec0000) */
+static const struct samsung_pin_bank_data exynos2100_pin_banks2[] __initconst = {
+	EXYNOS850_PIN_BANK_EINTW(8, 0x0, "gpa0", 0x00),
+	EXYNOS850_PIN_BANK_EINTW(8, 0x20, "gpa1", 0x04),
+	EXYNOS850_PIN_BANK_EINTW(8, 0x40, "gpa2", 0x08),
+	EXYNOS850_PIN_BANK_EINTW(8, 0x60, "gpa3", 0x0c),
+	EXYNOS850_PIN_BANK_EINTW(2, 0x80, "gpa4", 0x10),
+};
+
+/* pin banks of exynos2100 pin-controller - HSI1 (0x11040000) */
+static const struct samsung_pin_bank_data exynos2100_pin_banks3[] __initconst = {
+	EXYNOS850_PIN_BANK_EINTG(4, 0x0, "gpf0", 0x00),
+	EXYNOS850_PIN_BANK_EINTG(6, 0x20, "gpf1", 0x04),
+	EXYNOS850_PIN_BANK_EINTG(3, 0x40, "gpf2", 0x08),
+};
+
+/* pin banks of exynos2100 pin-controller - PERIC0 (0x10430000) */
+static const struct samsung_pin_bank_data exynos2100_pin_banks4[] __initconst = {
+	EXYNOS850_PIN_BANK_EINTG(4, 0x0, "gpp0", 0x00),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x20, "gpp1", 0x04),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x40, "gpp2", 0x08),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x60, "gpp3", 0x0c),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x80, "gpp4", 0x10),
+	EXYNOS850_PIN_BANK_EINTG(4, 0xa0, "gpp5", 0x14),
+	EXYNOS850_PIN_BANK_EINTG(4, 0xc0, "gpp13", 0x18),
+	EXYNOS850_PIN_BANK_EINTG(4, 0xe0, "gpp14", 0x1c),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x100, "gpp15", 0x20),
+	EXYNOS850_PIN_BANK_EINTG(6, 0x120, "gpg0", 0x24),
+};
+
+/* pin banks of exynos2100 pin-controller - PERIC1 (0x10730000) */
+static const struct samsung_pin_bank_data exynos2100_pin_banks5[] __initconst = {
+	EXYNOS850_PIN_BANK_EINTG(4, 0x0, "gpb3", 0x00),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x20, "gpb4", 0x04),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x40, "gpp11", 0x08),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x60, "gpp12", 0x0c),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x80, "gpp16", 0x10),
+	EXYNOS850_PIN_BANK_EINTG(4, 0xa0, "gpp17", 0x14),
+	EXYNOS850_PIN_BANK_EINTG(4, 0xc0, "gpp18", 0x18),
+	EXYNOS850_PIN_BANK_EINTG(6, 0xe0, "gpg1", 0x1c),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x100, "gpg2", 0x20),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x120, "gpb0", 0x24),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x140, "gpb1", 0x28),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x160, "gpb2", 0x2c),
+};
+
+/* pin banks of exynos2100 pin-controller - PERIC2 (0x11d30000) */
+static const struct samsung_pin_bank_data exynos2100_pin_banks6[] __initconst = {
+	EXYNOS850_PIN_BANK_EINTG(4, 0x0, "gpp6", 0x00),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x20, "gpp7", 0x04),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x40, "gpp8", 0x08),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x60, "gpp9", 0x0c),
+	EXYNOS850_PIN_BANK_EINTG(4, 0x80, "gpp10", 0x10),
+};
+
+/* pin banks of exynos2100 pin-controller - VTS (0x15580000) */
+static const struct samsung_pin_bank_data exynos2100_pin_banks7[] __initconst = {
+	EXYNOS850_PIN_BANK_EINTG(7, 0x0, "gpv0", 0x00),
+};
+
+static const struct samsung_pin_ctrl exynos2100_pin_ctrl[] = {
+	{
+		/* pin-controller instance 0 ALIVE data */
+		.pin_banks	= exynos2100_pin_banks0,
+		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks0),
+	}, {
+		/* pin-controller instance 1 CMGP data */
+		.pin_banks	= exynos2100_pin_banks1,
+		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks1),
+		.eint_wkup_init = exynos_eint_wkup_init,
+	}, {
+		/* pin-controller instance 2 CMGPEINT data */
+		.pin_banks	= exynos2100_pin_banks2,
+		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks2),
+		.eint_wkup_init = exynos_eint_wkup_init,
+	}, {
+		/* pin-controller instance 3 HSI1 data */
+		.pin_banks	= exynos2100_pin_banks3,
+		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks3),
+		.eint_gpio_init = exynos_eint_gpio_init,
+	}, {
+		/* pin-controller instance 4 PERIC0 data */
+		.pin_banks	= exynos2100_pin_banks4,
+		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks4),
+		.eint_gpio_init = exynos_eint_gpio_init,
+	}, {
+		/* pin-controller instance 5 PERIC1 data */
+		.pin_banks	= exynos2100_pin_banks5,
+		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks5),
+		.eint_gpio_init = exynos_eint_gpio_init,
+	}, {
+		/* pin-controller instance 6 PERIC2 data */
+		.pin_banks	= exynos2100_pin_banks6,
+		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks6),
+		.eint_gpio_init = exynos_eint_gpio_init,
+	}, {
+		/* pin-controller instance 7 VTS data */
+		.pin_banks	= exynos2100_pin_banks7,
+		.nr_banks	= ARRAY_SIZE(exynos2100_pin_banks7),
+	},
+};
+
+const struct samsung_pinctrl_of_match_data exynos2100_of_data __initconst = {
+	.ctrl		= exynos2100_pin_ctrl,
+	.num_ctrl	= ARRAY_SIZE(exynos2100_pin_ctrl),
+};
+
 /* pin banks of exynos2200 pin-controller - ALIVE */
 static const struct samsung_pin_bank_data exynos2200_pin_banks0[] __initconst = {
 	EXYNOS850_PIN_BANK_EINTW(8, 0x0, "gpa0", 0x00),
