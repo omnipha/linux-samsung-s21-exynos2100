@@ -91,12 +91,13 @@ fi
 
 dtc -I dtb -O dts "${DTB}" > "${OUTDIR}/verify-dtb.dts" 2>/dev/null || true
 if grep -q 'compatible = "simple-framebuffer"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'samsung,decon-trig' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'compatible = "maxim,max77705-typec"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'compatible = "maxim,max77705-charger"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'compatible = "samsung,exynos850-usi"' "${OUTDIR}/verify-dtb.dts"; then
-	ok "DTB has simple-framebuffer, USI, MAX77705 Type-C, and charger"
+	ok "DTB has simple-framebuffer, DECON0 trig, USI, MAX77705 Type-C, and charger"
 else
-	bad "DTB missing required nodes (simple-framebuffer/USI/MAX77705)"
+	bad "DTB missing required nodes (simple-framebuffer/DECON0/USI/MAX77705)"
 fi
 
 section "initramfs contents"
@@ -132,10 +133,11 @@ if grep -q "eth_note_gadget" "${OUTDIR}/verify-vmlinux.syms"; then
 else
 	bad "vmlinux missing u_ether eth_note_gadget guard"
 fi
-if grep -q "dma_set_mask_and_coherent" "${REPO_DIR}/drivers/gpu/drm/sysfb/simpledrm.c"; then
-	ok "simpledrm_probe sets 64-bit DMA mask"
+if grep -q "dma_set_mask_and_coherent" "${REPO_DIR}/drivers/gpu/drm/sysfb/simpledrm.c" \
+   && grep -q "simpledrm_unmask_exynos_decon" "${REPO_DIR}/drivers/gpu/drm/sysfb/simpledrm.c"; then
+	ok "simpledrm_probe sets 64-bit DMA mask and DECON0 TE trigger unmask"
 else
-	bad "simpledrm_probe missing 64-bit DMA mask"
+	bad "simpledrm_probe missing 64-bit DMA mask or DECON0 TE trigger unmask"
 fi
 
 section "p3s-gadget.sh host simulation"
