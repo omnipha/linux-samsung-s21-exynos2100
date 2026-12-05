@@ -2,6 +2,7 @@
 
 #include <linux/aperture.h>
 #include <linux/clk.h>
+#include <linux/dma-mapping.h>
 #include <linux/minmax.h>
 #include <linux/of_address.h>
 #include <linux/of_clk.h>
@@ -926,6 +927,16 @@ static int simpledrm_probe(struct platform_device *pdev)
 	struct drm_sysfb_device *sysfb;
 	struct drm_device *dev;
 	int ret;
+
+	/*
+	 * Exynos platforms with >4 GiB RAM (12 GiB on p3s) need a 64-bit DMA
+	 * mask on the platform device before DRM/PRIME imports happen.
+	 */
+	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(64));
+	if (ret)
+		dev_warn(&pdev->dev,
+			 "64-bit DMA mask unavailable (%d), large buffer imports may bounce through swiotlb\n",
+			 ret);
 
 	sdev = simpledrm_device_create(&simpledrm_driver, pdev);
 	if (IS_ERR(sdev))

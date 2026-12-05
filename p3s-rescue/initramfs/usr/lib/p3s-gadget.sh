@@ -90,6 +90,8 @@ p3s_gadget_setup() {
 
     if mkdir -p "${cfg}/functions/ncm.usb0" \
        && echo "ncm%d" > "${cfg}/functions/ncm.usb0/ifname" 2> /dev/null \
+       && { echo "02:50:33:50:00:01" > "${cfg}/functions/ncm.usb0/dev_addr" 2> /dev/null || true; } \
+       && { echo "02:50:33:50:00:02" > "${cfg}/functions/ncm.usb0/host_addr" 2> /dev/null || true; } \
        && ln -s "${cfg}/functions/ncm.usb0" "${cfg}/configs/c.1/" 2> /dev/null; then
         P3S_GADGET_LINKED="${P3S_GADGET_LINKED} ncm.usb0"
         p3s_glog "gadget stage=${P3S_GADGET_STATUS}:ncm-linked"
@@ -101,6 +103,8 @@ p3s_gadget_setup() {
 
     if mkdir -p "${cfg}/functions/rndis.usb1" \
        && echo "rndis%d" > "${cfg}/functions/rndis.usb1/ifname" 2> /dev/null \
+       && { echo "02:50:33:50:00:03" > "${cfg}/functions/rndis.usb1/dev_addr" 2> /dev/null || true; } \
+       && { echo "02:50:33:50:00:04" > "${cfg}/functions/rndis.usb1/host_addr" 2> /dev/null || true; } \
        && ln -s "${cfg}/functions/rndis.usb1" "${cfg}/configs/c.1/" 2> /dev/null; then
         P3S_GADGET_LINKED="${P3S_GADGET_LINKED} rndis.usb1"
         p3s_glog "gadget stage=${P3S_GADGET_STATUS}:rndis-linked"

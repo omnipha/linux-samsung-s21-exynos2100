@@ -109,12 +109,30 @@ for f in init bin/busybox usr/sbin/dropbear usr/bin/dropbearkey usr/bin/sudo \
 done
 if grep -q 'RESCUE_NCM_ADDR="172.16.42.2"' "${CPIO_DIR}/etc/rescue.conf" \
    && grep -q "0x18d1" "${CPIO_DIR}/usr/lib/p3s-gadget.sh" \
-   && grep -q "0x4ee2" "${CPIO_DIR}/usr/lib/p3s-gadget.sh"; then
-	ok "gadget configured for 18d1:4ee2 and NCM 172.16.42.2"
+   && grep -q "0x4ee2" "${CPIO_DIR}/usr/lib/p3s-gadget.sh" \
+   && grep -q "02:50:33:50:00:01" "${CPIO_DIR}/usr/lib/p3s-gadget.sh"; then
+	ok "gadget configured for 18d1:4ee2, fixed MACs, and NCM 172.16.42.2"
 else
-	bad "gadget VID:PID or NCM IP mismatch"
+	bad "gadget VID:PID, MACs, or NCM IP mismatch"
+fi
+if grep -q "spawn_acm_shell" "${CPIO_DIR}/init" && grep -q "/dev/ttyGS0" "${CPIO_DIR}/init"; then
+	ok "/init supervises an interactive /dev/ttyGS0 ACM shell"
+else
+	bad "/init missing /dev/ttyGS0 shell supervisor"
 fi
 rm -rf "${CPIO_DIR}"
+
+section "hardened kernel symbols"
+if grep -q "eth_note_gadget" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes u_ether eth_note_gadget guard"
+else
+	bad "vmlinux missing u_ether eth_note_gadget guard"
+fi
+if grep -q "dma_set_mask_and_coherent" "${REPO_DIR}/drivers/gpu/drm/sysfb/simpledrm.c"; then
+	ok "simpledrm_probe sets 64-bit DMA mask"
+else
+	bad "simpledrm_probe missing 64-bit DMA mask"
+fi
 
 section "p3s-gadget.sh host simulation"
 SIM_DIR=$(mktemp -d)
@@ -131,8 +149,10 @@ export P3S_UDC_TRIES=1
 p3s_gadget_setup
 echo "status=$P3S_GADGET_STATUS stage=$P3S_GADGET_STAGE udc=$P3S_GADGET_UDC linked=$P3S_GADGET_LINKED"
 EOF
-if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" | grep -q "status=0 stage=bound udc=10e00000.usb"; then
-	ok "p3s-gadget.sh binds ACM+NCM+RNDIS to fake UDC"
+if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" | grep -q "status=0 stage=bound udc=10e00000.usb" \
+   && [ "$(cat "${SIM_DIR}/cfg/usb_gadget/p3s/functions/ncm.usb0/dev_addr" 2>/dev/null)" = "02:50:33:50:00:01" ] \
+   && [ "$(cat "${SIM_DIR}/cfg/usb_gadget/p3s/functions/ncm.usb0/host_addr" 2>/dev/null)" = "02:50:33:50:00:02" ]; then
+	ok "p3s-gadget.sh binds ACM+NCM+RNDIS with deterministic MACs to fake UDC"
 else
 	bad "p3s-gadget.sh simulation failed"
 fi
