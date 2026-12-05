@@ -312,3 +312,37 @@
 		samsung,pin-drv = <3>;
 	};
 };
+
+/* USB 2.0 device mode (peripheral) with p3s PMIC rails from live vendor DT */
+&usbdrd_phy {
+	dvdd-usb20-supply = <&usb_ldo10>;
+	vddh-usb20-supply = <&usb_ldo12>;
+	vdd33-usb20-supply = <&usb_ldo6s>;
+	status = "okay";
+};
+
+&usb_dwc3 {
+	dr_mode = "peripheral";
+	status = "okay";
+};
+
+/* Voltages are kept as programmed by OTP / bootloader */
+&main_pmic {
+	regulators {
+		usb_ldo10: ldo10 {
+			regulator-name = "vdd085_usb";
+		};
+
+		usb_ldo12: ldo12 {
+			regulator-name = "vdd18_usb";
+		};
+	};
+};
+
+&sub_pmic {
+	regulators {
+		usb_ldo6s: ldo6s {
+			regulator-name = "vdd33_usb";
+		};
+	};
+};
