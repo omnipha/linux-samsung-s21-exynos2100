@@ -56,8 +56,9 @@ for s in ARCH_EXYNOS BUILTIN_DTB INITRAMFS_FORCE CMDLINE_FORCE \
          EXYNOS_ACPM_PROTOCOL REGULATOR_S2MPS2X_ACPM EXYNOS_PM_DOMAINS \
          PINCTRL_SAMSUNG PINCTRL_EXYNOS_ARM64 \
          USB_GADGET USB_CONFIGFS USB_CONFIGFS_NCM USB_CONFIGFS_RNDIS \
-         USB_CONFIGFS_ACM U_SERIAL_CONSOLE USB_DWC3 USB_DWC3_GADGET \
-         USB_DWC3_EXYNOS PHY_EXYNOS5_USBDRD \
+         USB_CONFIGFS_ACM U_SERIAL_CONSOLE USB_DWC3 USB_DWC3_DUAL_ROLE \
+         USB_DWC3_EXYNOS PHY_EXYNOS5_USBDRD USB_ROLE_SWITCH USB_XHCI_HCD \
+         TYPEC TYPEC_MAX77705 I2C_EXYNOS5 EXYNOS_USI CHARGER_MAX77705 \
          NET PACKET UNIX INET DEVTMPFS TMPFS BLK_DEV_INITRD RD_GZIP \
          DRM DRM_SIMPLEDRM DRM_FBDEV_EMULATION FB FRAMEBUFFER_CONSOLE \
          FONTS FONT_TER16x32 INPUT_EVDEV KEYBOARD_GPIO \
@@ -89,10 +90,13 @@ else
 fi
 
 dtc -I dtb -O dts "${DTB}" > "${OUTDIR}/verify-dtb.dts" 2>/dev/null || true
-if grep -q 'compatible = "simple-framebuffer"' "${OUTDIR}/verify-dtb.dts"; then
-	ok "DTB has simple-framebuffer"
+if grep -q 'compatible = "simple-framebuffer"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'compatible = "maxim,max77705-typec"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'compatible = "maxim,max77705-charger"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'compatible = "samsung,exynos850-usi"' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB has simple-framebuffer, USI, MAX77705 Type-C, and charger"
 else
-	bad "DTB missing simple-framebuffer"
+	bad "DTB missing required nodes (simple-framebuffer/USI/MAX77705)"
 fi
 
 section "initramfs contents"
