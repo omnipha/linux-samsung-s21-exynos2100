@@ -326,6 +326,42 @@
 		samsung,pin-pud = <0>;
 		samsung,pin-drv = <0>;
 	};
+
+	tsp_irq: tsp-irq-pins {
+		samsung,pins = "gpa1-0";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+&usi_1 {
+	status = "okay";
+};
+
+&hsi2c_1 {
+	status = "okay";
+
+	s2dos05_pmic@60 {
+		compatible = "samsung,s2dos05";
+		reg = <0x60>;
+
+		regulators {
+			tsp_io: ldo2 {
+				regulator-name = "tsp_io";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-boot-on;
+			};
+
+			tsp_avdd: ldo3 {
+				regulator-name = "tsp_avdd";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-boot-on;
+			};
+		};
+	};
 };
 
 &usi_2 {
@@ -354,6 +390,27 @@
 		usb-role-switch = <&usb_dwc3>;
 		orientation-switch = <&usbdrd_phy>;
 		vbus-supply = <&otg_vbus>;
+	};
+};
+
+&usi_tsp {
+	status = "okay";
+};
+
+&hsi2c_tsp {
+	status = "okay";
+
+	touchscreen@48 {
+		compatible = "samsung,s6sy792", "samsung,s6sy761";
+		reg = <0x48>;
+		interrupt-parent = <&gpa1>;
+		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&tsp_irq>;
+		touchscreen-size-x = <4096>;
+		touchscreen-size-y = <4096>;
+		vdd-supply = <&tsp_io>;
+		avdd-supply = <&tsp_avdd>;
 	};
 };
 
