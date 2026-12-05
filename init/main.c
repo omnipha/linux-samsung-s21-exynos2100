@@ -14,7 +14,6 @@
 
 #include <linux/types.h>
 #include <linux/export.h>
-#include <linux/p3s_diag.h>
 #include <linux/extable.h>
 #include <linux/module.h>
 #include <linux/proc_fs.h>
@@ -990,8 +989,6 @@ void start_kernel(void)
 	char *command_line;
 	char *after_dashes;
 
-	p3s_band_early(640, 0xffffff00); /* C1: yellow, start_kernel entry */
-
 	set_task_stack_end_magic(&init_task);
 	smp_setup_processor_id();
 	debug_objects_early_init();
@@ -1010,7 +1007,6 @@ void start_kernel(void)
 	page_address_init();
 	pr_notice("%s", linux_banner);
 	setup_arch(&command_line);
-	p3s_band_early(768, 0xff00ffff); /* C2: cyan, setup_arch returned */
 	mm_core_init_early();
 	/* Static keys and static calls are needed by LSMs */
 	jump_label_init();
@@ -1051,7 +1047,6 @@ void start_kernel(void)
 	sort_main_extable();
 	trap_init();
 	mm_core_init();
-	p3s_late_init();
 	maple_tree_init();
 	poking_init();
 	ftrace_init();
@@ -1133,7 +1128,6 @@ void start_kernel(void)
 	if (panic_later)
 		panic("Too many boot %s vars at `%s'", panic_later,
 		      panic_param);
-	p3s_band_early(896, 0xffffa500); /* C3: orange, console_init returned */
 
 	lockdep_init();
 
@@ -1478,7 +1472,6 @@ static void __init do_pre_smp_initcalls(void)
 static int run_init_process(const char *init_filename)
 {
 	const char *const *p;
-	int ret;
 
 	argv_init[0] = init_filename;
 	pr_info("Run %s as init process\n", init_filename);
@@ -1488,11 +1481,7 @@ static int run_init_process(const char *init_filename)
 	pr_debug("  with environment:\n");
 	for (p = envp_init; *p; p++)
 		pr_debug("    %s\n", *p);
-	p3s_band(2688, 0xffffc0cb); /* C8: pink, /init exec attempted */
-	ret = kernel_execve(init_filename, argv_init, envp_init);
-	if (ret)
-		p3s_band(2688, 0xff8b0000); /* dark red, /init exec failed */
-	return ret;
+	return kernel_execve(init_filename, argv_init, envp_init);
 }
 
 static int try_to_run_init_process(const char *init_filename)
@@ -1684,7 +1673,6 @@ static noinline void __init kernel_init_freeable(void)
 	page_alloc_init_late();
 
 	do_basic_setup();
-	p3s_band(1024, 0xff80ff00); /* C4: chartreuse, do_basic_setup done */
 
 	kunit_run_all_tests();
 

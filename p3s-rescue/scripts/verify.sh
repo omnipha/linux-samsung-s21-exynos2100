@@ -56,25 +56,30 @@ for s in ARCH_EXYNOS ARM64_VA_BITS_48 BUILTIN_DTB BUILTIN_DTB_FORCE INITRAMFS_FO
          EXYNOS_ACPM_PROTOCOL REGULATOR_S2MPS2X_ACPM EXYNOS_PM_DOMAINS \
          PINCTRL_SAMSUNG PINCTRL_EXYNOS_ARM64 \
          USB_GADGET USB_CONFIGFS USB_CONFIGFS_NCM USB_CONFIGFS_RNDIS \
-         USB_CONFIGFS_ACM U_SERIAL_CONSOLE USB_DWC3 USB_DWC3_DUAL_ROLE \
-         USB_DWC3_EXYNOS PHY_EXYNOS5_USBDRD USB_ROLE_SWITCH USB_XHCI_HCD \
-         TYPEC TYPEC_MAX77705 I2C_EXYNOS5 EXYNOS_USI CHARGER_MAX77705 \
+         USB_CONFIGFS_ACM U_SERIAL_CONSOLE USB_DWC3 USB_DWC3_GADGET \
+         USB_DWC3_EXYNOS PHY_EXYNOS5_USBDRD \
          NET PACKET UNIX INET DEVTMPFS TMPFS BLK_DEV_INITRD RD_GZIP \
          DRM DRM_SIMPLEDRM DRM_FBDEV_EMULATION FB FRAMEBUFFER_CONSOLE \
          FONTS FONT_TER16x32 INPUT_EVDEV KEYBOARD_GPIO \
-         PSTORE PSTORE_CONSOLE PSTORE_PMSG PSTORE_CONSOLE_TO_PMSG PSTORE_RAM \
-         P3S_DIAG IKCONFIG IKCONFIG_PROC; do
+         PSTORE PSTORE_CONSOLE PSTORE_PMSG PSTORE_CONSOLE_TO_PMSG PSTORE_RAM IKCONFIG IKCONFIG_PROC; do
 	require_cfg "$s" y
 done
 require_cfg ARM64_TEXT_OFFSET "0x80000"
 require_cfg BUILTIN_DTB_NAME "exynos/exynos2100-p3s"
 require_cfg BUILTIN_DTB_COMPAT "samsung,p3s"
 require_cfg LOCALVERSION "-p3s-rescue"
-if grep -qE "^CONFIG_USB_CDC_COMPOSITE=y" "${CONFIG}" 2>/dev/null; then
-	bad "CONFIG_USB_CDC_COMPOSITE=y (conflicts with 18d1:4ee2 ConfigFS NCM+ACM gadget)"
+if grep -qE "^CONFIG_MODULES=y" "${CONFIG}" 2>/dev/null; then
+	bad "CONFIG_MODULES=y (must be built-in only)"
 else
-	ok "CONFIG_USB_CDC_COMPOSITE is not set (18d1:4ee2 ConfigFS uncontested)"
+	ok "CONFIG_MODULES is not set"
 fi
+for off in P3S_DIAG USB_CDC_COMPOSITE TYPEC_MAX77705 MFD_MAX77705 CHARGER_MAX77705 USB_ROLE_SWITCH; do
+	if grep -qE "^CONFIG_${off}=y" "${CONFIG}" 2>/dev/null; then
+		bad "CONFIG_${off}=y (must be disabled in #20-only build)"
+	else
+		ok "CONFIG_${off} is not set"
+	fi
+done
 
 section "embedded initramfs and DTB"
 if cmp -s "${KBUILD}/initramfs.cpio.gz" "${INITRAMFS}" \
@@ -98,14 +103,14 @@ else
 	bad "Image header text_offset != 0x80000"
 fi
 if grep -q 'compatible = "simple-framebuffer"' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'samsung,decon-trig' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'no-map;' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'compatible = "maxim,max77705-typec"' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'compatible = "maxim,max77705-charger"' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'compatible = "samsung,exynos850-usi"' "${OUTDIR}/verify-dtb.dts"; then
-	ok "DTB has simple-framebuffer, DECON0 trig, no-map ramoops, USI, MAX77705 Type-C, and charger"
+   && grep -q 'dr_mode = "peripheral";' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'orientation-switch' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'decon-trig' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'max77705' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB has simple-framebuffer, no-map ramoops, static peripheral USB (no MAX77705/orientation-switch/decon-trig)"
 else
-	bad "DTB missing required nodes (simple-framebuffer/DECON0/USI/MAX77705)"
+	bad "DTB failed #20-only peripheral isolation check"
 fi
 
 section "initramfs contents"
@@ -136,29 +141,19 @@ fi
 rm -rf "${CPIO_DIR}"
 
 section "hardened kernel symbols"
-if grep -q "eth_note_gadget" "${OUTDIR}/verify-vmlinux.syms"; then
-	ok "vmlinux includes u_ether eth_note_gadget guard"
+if grep -q "eth_note_gadget" "${OUTDIR}/verify-vmlinux.syms" \
+   && ! grep -q "p3s_band" "${OUTDIR}/verify-vmlinux.syms" \
+   && ! grep -q "cdc_bind" "${OUTDIR}/verify-vmlinux.syms" \
+   && ! grep -q "max77705_typec" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes u_ether eth_note_gadget and excludes p3s_diag, g_cdc, max77705_typec"
 else
-	bad "vmlinux missing u_ether eth_note_gadget guard"
-fi
-if grep -qE "^CONFIG_MODULES=y" "${CONFIG}" 2>/dev/null; then
-	bad "CONFIG_MODULES=y (must be built-in only)"
-else
-	ok "CONFIG_MODULES is not set"
-fi
-if grep -q "p3s_band_early" "${OUTDIR}/verify-vmlinux.syms" \
-   && grep -q "p3s_late_init" "${OUTDIR}/verify-vmlinux.syms" \
-   && grep -q "p3s_band" "${OUTDIR}/verify-vmlinux.syms" \
-   && ! grep -q "cdc_bind" "${OUTDIR}/verify-vmlinux.syms"; then
-	ok "vmlinux includes p3s_diag milestone ladder and leaves UDC uncontested for 18d1:4ee2 ConfigFS"
-else
-	bad "vmlinux missing p3s_diag milestone symbols or unexpectedly includes legacy cdc_bind"
+	bad "vmlinux symbol isolation check failed"
 fi
 if grep -q "dma_set_mask_and_coherent" "${REPO_DIR}/drivers/gpu/drm/sysfb/simpledrm.c" \
-   && grep -q "simpledrm_unmask_exynos_decon" "${REPO_DIR}/drivers/gpu/drm/sysfb/simpledrm.c"; then
-	ok "simpledrm_probe sets 64-bit DMA mask and DECON0 TE trigger unmask"
+   && ! grep -q "simpledrm_unmask_exynos_decon" "${REPO_DIR}/drivers/gpu/drm/sysfb/simpledrm.c"; then
+	ok "simpledrm_probe sets 64-bit DMA mask without DECON0 unmask (#11 excluded)"
 else
-	bad "simpledrm_probe missing 64-bit DMA mask or DECON0 TE trigger unmask"
+	bad "simpledrm_probe check failed"
 fi
 
 section "p3s-gadget.sh host simulation"
@@ -169,13 +164,12 @@ cat <<'EOF' > "${SIM_DIR}/run-sim.sh"
 set -e
 export P3S_CONFIGFS="$1/cfg"
 export P3S_UDC_DIR="$1/udc"
-export P3S_NET_DIR="$1/net"
 export P3S_LOG="$1/gadget.log"
 export P3S_BIND_TRIES=1
 export P3S_UDC_TRIES=1
 . "$2"
 p3s_gadget_setup
-echo "status=$P3S_GADGET_STATUS stage=$P3S_GADGET_STAGE udc=$P3S_GADGET_UDC linked=$P3S_GADGET_LINKED net=$P3S_NCM_IF"
+echo "status=$P3S_GADGET_STATUS stage=$P3S_GADGET_STAGE udc=$P3S_GADGET_UDC linked=$P3S_GADGET_LINKED"
 EOF
 if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" | grep -q "status=0 stage=bound udc=10e00000.usb" \
    && [ "$(cat "${SIM_DIR}/cfg/usb_gadget/p3s/functions/ncm.usb0/dev_addr" 2>/dev/null)" = "02:50:33:50:00:01" ] \
@@ -183,13 +177,6 @@ if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-
 	ok "p3s-gadget.sh binds ACM+NCM+RNDIS with deterministic MACs to fake UDC"
 else
 	bad "p3s-gadget.sh simulation failed"
-fi
-echo "g_cdc" > "${SIM_DIR}/udc/10e00000.usb/function"
-mkdir -p "${SIM_DIR}/net/usb0"
-if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" | grep -q "status=0 stage=kernel-bound udc=10e00000.usb linked=g_cdc net=usb0"; then
-	ok "p3s-gadget.sh reuses pre-bound kernel gadget (g_cdc / usb0) cleanly"
-else
-	bad "p3s-gadget.sh kernel-bound reuse simulation failed"
 fi
 rm -rf "${SIM_DIR}"
 

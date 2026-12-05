@@ -10,7 +10,6 @@
 
 #include <linux/kernel.h>
 #include <linux/module.h>
-#include <linux/p3s_diag.h>
 #include <linux/device.h>
 #include <linux/list.h>
 #include <linux/idr.h>
@@ -1468,7 +1467,6 @@ int usb_add_gadget(struct usb_gadget *gadget)
 	if (ret)
 		goto err_del_gadget;
 
-	p3s_band(2304, 0xff008080); /* C5: teal, UDC gadget registered */
 	return 0;
 
  err_del_gadget:
@@ -1680,7 +1678,6 @@ static int gadget_bind_driver(struct device *dev)
 	mutex_unlock(&udc->connect_lock);
 
 	kobject_uevent(&udc->dev.kobj, KOBJ_CHANGE);
-	p3s_band(2432, 0xff9400d3); /* C6: violet, gadget bound + connected */
 	return 0;
 
  err_connect_control:
@@ -1695,7 +1692,6 @@ static int gadget_bind_driver(struct device *dev)
 	driver->unbind(udc->gadget);
 
  err_bind:
-	p3s_band(2432, 0xff8b0000); /* C6 fail: dark red, gadget bind failed */
 	if (ret != -EISNAM)
 		dev_err(&udc->dev, "failed to start %s: %d\n",
 			driver->function, ret);

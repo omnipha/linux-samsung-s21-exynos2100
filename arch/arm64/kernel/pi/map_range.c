@@ -93,15 +93,9 @@ asmlinkage phys_addr_t __init create_init_idmap(pgd_t *pg_dir, ptval_t clrmask)
 	phys_addr_t ptep = (phys_addr_t)pg_dir + PAGE_SIZE; /* MMU is off */
 	pgprot_t text_prot = PAGE_KERNEL_ROX;
 	pgprot_t data_prot = PAGE_KERNEL;
-#ifdef CONFIG_P3S_DIAG
-	pgprot_t dev_prot = __pgprot(PROT_DEVICE_nGnRE);
-#endif
 
 	pgprot_val(text_prot) &= ~clrmask;
 	pgprot_val(data_prot) &= ~clrmask;
-#ifdef CONFIG_P3S_DIAG
-	pgprot_val(dev_prot) &= ~clrmask;
-#endif
 
 	/* MMU is off; pointer casts to phys_addr_t are safe */
 	map_range(&ptep, (u64)_stext, (u64)__initdata_begin,
@@ -110,15 +104,6 @@ asmlinkage phys_addr_t __init create_init_idmap(pgd_t *pg_dir, ptval_t clrmask)
 	map_range(&ptep, (u64)__initdata_begin, (u64)_end,
 		  (phys_addr_t)__initdata_begin, data_prot, IDMAP_ROOT_LEVEL,
 		  (pte_t *)pg_dir, false, 0);
-
-#ifdef CONFIG_P3S_DIAG
-	map_range(&ptep, 0xfa000000ULL, 0xfa000000ULL + 0x1194000ULL,
-		  0xfa000000ULL, data_prot, IDMAP_ROOT_LEVEL,
-		  (pte_t *)pg_dir, false, 0);
-	map_range(&ptep, 0x19f00000ULL, 0x19f00000ULL + PAGE_SIZE,
-		  0x19f00000ULL, dev_prot, IDMAP_ROOT_LEVEL,
-		  (pte_t *)pg_dir, false, 0);
-#endif
 
 	return ptep;
 }
