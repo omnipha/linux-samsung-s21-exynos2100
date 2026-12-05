@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Samsung Galaxy S21 Ultra 5G (p3s / SM-G998B) device tree source
+ *
+ * Memory map, static firmware reservations, and bootloader framebuffer
+ * verified from live TWRP DTB (/sys/firmware/fdt) and /proc/iomem on
+ * unit mb011 (12 GiB DRAM, s3cfb.bootloaderfb=0xfa000000, 1440x3200).
+ */
+
+/dts-v1/;
+#include "exynos2100.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	model = "Samsung Galaxy S21 Ultra 5G (SM-G998B)";
+	compatible = "samsung,p3s", "samsung,exynos2100";
+	chassis-type = "handset";
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		bootargs = "console=tty0 loglevel=8 ignore_loglevel clk_ignore_unused pd_ignore_unused panic=10";
+
+		framebuffer: framebuffer {
+			compatible = "simple-framebuffer";
+			memory-region = <&cont_splash_mem>;
+			width = <1440>;
+			height = <3200>;
+			stride = <(1440 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		pinctrl-0 = <&key_voldown &key_volup>;
+		pinctrl-names = "default";
+
+		voldown-key {
+			label = "Volume Down";
+			gpios = <&gpa0 4 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <15>;
+		};
+
+		volup-key {
+			label = "Volume Up";
+			gpios = <&gpa0 3 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+		};
+	};
+
+	/*
+	 * 12 GiB DRAM map as populated by sboot on SM-G998B (mb011).
+	 * Low 2 GiB (0x80000000..0xffffffff) minus secure carveouts;
+	 * High 10 GiB (0x880000000..0xaffffffff) in 512 MiB banks.
+	 */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x00 0x80000000 0x38a00000>;
+	};
+
+	memory@c1400000 {
+		device_type = "memory";
+		reg = <0x00 0xc1400000 0x1ec00000>;
+	};
+
+	memory@e1300000 {
+		device_type = "memory";
+		reg = <0x00 0xe1300000 0x1ed00000>;
+	};
+
+	memory@880000000 {
+		device_type = "memory";
+		reg = <0x08 0x80000000 0x20000000>;
+	};
+
+	memory@8a0000000 {
+		device_type = "memory";
+		reg = <0x08 0xa0000000 0x20000000>;
+	};
+
+	memory@8c0000000 {
+		device_type = "memory";
+		reg = <0x08 0xc0000000 0x20000000>;
+	};
+
+	memory@8e0000000 {
+		device_type = "memory";
+		reg = <0x08 0xe0000000 0x20000000>;
+	};
+
+	memory@900000000 {
+		device_type = "memory";
+		reg = <0x09 0x00000000 0x20000000>;
+	};
+
+	memory@920000000 {
+		device_type = "memory";
+		reg = <0x09 0x20000000 0x20000000>;
+	};
+
+	memory@940000000 {
+		device_type = "memory";
+		reg = <0x09 0x40000000 0x20000000>;
+	};
+
+	memory@960000000 {
+		device_type = "memory";
+		reg = <0x09 0x60000000 0x20000000>;
+	};
+
+	memory@980000000 {
+		device_type = "memory";
+		reg = <0x09 0x80000000 0x20000000>;
+	};
+
+	memory@9a0000000 {
+		device_type = "memory";
+		reg = <0x09 0xa0000000 0x20000000>;
+	};
+
+	memory@9c0000000 {
+		device_type = "memory";
+		reg = <0x09 0xc0000000 0x20000000>;
+	};
+
+	memory@9e0000000 {
+		device_type = "memory";
+		reg = <0x09 0xe0000000 0x20000000>;
+	};
+
+	memory@a00000000 {
+		device_type = "memory";
+		reg = <0x0a 0x00000000 0x20000000>;
+	};
+
+	memory@a20000000 {
+		device_type = "memory";
+		reg = <0x0a 0x20000000 0x20000000>;
+	};
+
+	memory@a40000000 {
+		device_type = "memory";
+		reg = <0x0a 0x40000000 0x20000000>;
+	};
+
+	memory@a60000000 {
+		device_type = "memory";
+		reg = <0x0a 0x60000000 0x20000000>;
+	};
+
+	memory@a80000000 {
+		device_type = "memory";
+		reg = <0x0a 0x80000000 0x20000000>;
+	};
+
+	memory@aa0000000 {
+		device_type = "memory";
+		reg = <0x0a 0xa0000000 0x20000000>;
+	};
+
+	memory@ac0000000 {
+		device_type = "memory";
+		reg = <0x0a 0xc0000000 0x20000000>;
+	};
+
+	memory@ae0000000 {
+		device_type = "memory";
+		reg = <0x0a 0xe0000000 0x20000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/* Static firmware / secure-world carveouts (live vendor DT) */
+		ram_base@80000000 {
+			reg = <0x00 0x80000000 0x1000>;
+			no-map;
+		};
+
+		kaslr@80001000 {
+			reg = <0x00 0x80001000 0x1000>;
+			no-map;
+		};
+
+		ramoops@8f000000 {
+			compatible = "ramoops";
+			reg = <0x00 0x8f000000 0x40000>;
+			record-size = <0x20000>;
+			pmsg-size = <0x20000>;
+		};
+
+		ect_binary@90000000 {
+			reg = <0x00 0x90000000 0x3a000>;
+			no-map;
+		};
+
+		sec_debug_next@91200000 {
+			reg = <0x00 0x91200000 0x1000000>;
+			no-map;
+		};
+
+		secure_camera@96000000 {
+			reg = <0x00 0x96000000 0x38b0000>;
+			no-map;
+		};
+
+		el3mon@bff80000 {
+			reg = <0x00 0xbff80000 0x80000>;
+			no-map;
+		};
+
+		el2_code@c1400000 {
+			reg = <0x00 0xc1400000 0x200000>;
+			no-map;
+		};
+
+		s2mpu_table@c1800000 {
+			reg = <0x00 0xc1800000 0x800000>;
+			no-map;
+		};
+
+		seclog@c3000000 {
+			reg = <0x00 0xc3000000 0x80000>;
+			no-map;
+		};
+
+		camera_rmem@ed210000 {
+			reg = <0x00 0xed210000 0x100000>;
+			no-map;
+		};
+
+		debug_snapshot@f0000000 {
+			reg = <0x00 0xf0000000 0x3550000>;
+			no-map;
+		};
+
+		log_teegris@f4b00000 {
+			reg = <0x00 0xf4b00000 0x10000>;
+			no-map;
+		};
+
+		/* Bootloader framebuffer (s3cfb.bootloaderfb=0xfa000000, 1440x3200x32) */
+		cont_splash_mem: framebuffer@fa000000 {
+			reg = <0x00 0xfa000000 (1440 * 3200 * 4)>;
+			no-map;
+		};
+
+		log_bcm_llc_ppc@ff000000 {
+			reg = <0x00 0xff000000 0xd00000>;
+			no-map;
+		};
+
+		/* High-DRAM static firmware / modem / audio / EL2 carveouts */
+		cp_rmem@880000000 {
+			reg = <0x08 0x80000000 0xd800000>;
+			no-map;
+		};
+
+		abox_rmem@88d800000 {
+			reg = <0x08 0x8d800000 0x2800000>;
+			no-map;
+		};
+
+		cp_rmem1@890000000 {
+			reg = <0x08 0x90000000 0xa000000>;
+			no-map;
+		};
+
+		memlog_region@89a000000 {
+			reg = <0x08 0x9a000000 0x800000>;
+			no-map;
+		};
+
+		abox_slog@89a800000 {
+			reg = <0x08 0x9a800000 0x2800000>;
+			no-map;
+		};
+
+		sec_rdx_bootdev@8b0000000 {
+			reg = <0x08 0xb0000000 0xb600000>;
+			no-map;
+		};
+
+		el2_earlymem@afe800000 {
+			reg = <0x0a 0xfe800000 0x1800000>;
+			no-map;
+		};
+	};
+};
+
+&pinctrl_cmgpeint {
+	key_voldown: key-voldown-pins {
+		samsung,pins = "gpa0-4";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <3>;
+	};
+
+	key_volup: key-volup-pins {
+		samsung,pins = "gpa0-3";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <3>;
+	};
+};
