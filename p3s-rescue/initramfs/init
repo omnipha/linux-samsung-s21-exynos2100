@@ -34,10 +34,14 @@ mount -t pstore   pstore   /sys/fs/pstore 2>/dev/null || true
 hostname p3s-rescue
 
 if [ -c /dev/pmsg0 ]; then
-    {
-        echo "=== p3s-rescue $(uname -r) ==="
-    } > /dev/pmsg0 2>/dev/null || true
-    cat /proc/kmsg > /dev/pmsg0 2>/dev/null &
+    # When PSTORE_CONSOLE_TO_PMSG is enabled, pstore console already mirrors
+    # all printk and /dev/kmsg lines into pmsg-ramoops-0 cleanly without racing.
+    if ! grep -q "ramoops" /sys/module/pstore/parameters/backend 2>/dev/null; then
+        {
+            echo "=== p3s-rescue $(uname -r) ==="
+        } > /dev/pmsg0 2>/dev/null || true
+        cat /proc/kmsg > /dev/pmsg0 2>/dev/null &
+    fi
 fi
 
 log "init start: $(uname -r) cpus=$(nproc 2>/dev/null || echo ?)"

@@ -2575,6 +2575,25 @@ config BUILTIN_DTB_COMPAT
 	  If non-empty and the bootloader-supplied FDT does not match this
 	  root compatible string, fall back to the built-in DTB.
 
+config BUILTIN_DTB_FORCE
+	bool "Always use built-in device tree without reading bootloader FDT"
+	depends on BUILTIN_DTB
+	default n
+	help
+	  Ignore the bootloader-supplied FDT pointer completely during both
+	  early PI kernel mapping and setup_machine_fdt(), unconditionally
+	  using the embedded built-in DTB. Useful for vendor bootloaders
+	  where vendor_boot/x0 FDT pointers should not be dereferenced.
+
+config ARM64_TEXT_OFFSET
+	hex "Image header load offset from DRAM start"
+	default 0x0
+	help
+	  Value placed in the text_offset field of the ARM64 kernel Image
+	  header. Standard mainline kernels leave this at 0x0, whereas some
+	  vendor bootloaders (such as Samsung Exynos S-Boot) reserve the
+	  bottom pages of DRAM and expect 0x80000.
+
 config EFI_STUB
 	bool
 

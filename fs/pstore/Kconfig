@@ -52,6 +52,16 @@ config PSTORE_PMSG
 
 	  If unsure, say N.
 
+config PSTORE_CONSOLE_TO_PMSG
+	bool "Mirror console logs into pmsg when console-size is zero"
+	depends on PSTORE_CONSOLE && PSTORE_PMSG && PSTORE_RAM
+	default n
+	help
+	  Route kernel console output into the ramoops pmsg buffer whenever
+	  console-size is 0 and pmsg-size is non-zero, so boot console logs
+	  are still preserved in pmsg-ramoops-0 for recovery environments
+	  whose fixed DT only configures dmesg and pmsg zones.
+
 config PSTORE_FTRACE
 	bool "Persistent function tracer"
 	depends on PSTORE
