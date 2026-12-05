@@ -55,14 +55,15 @@ require_cfg() {
 for s in ARCH_EXYNOS ARM64_VA_BITS_48 BUILTIN_DTB BUILTIN_DTB_FORCE INITRAMFS_FORCE CMDLINE_FORCE \
          EXYNOS_ACPM_PROTOCOL REGULATOR_S2MPS2X_ACPM EXYNOS_PM_DOMAINS \
          PINCTRL_SAMSUNG PINCTRL_EXYNOS_ARM64 \
-         USB_GADGET USB_CONFIGFS USB_CONFIGFS_NCM USB_CONFIGFS_RNDIS \
+         USB_GADGET USB_CDC_COMPOSITE USB_CONFIGFS USB_CONFIGFS_NCM USB_CONFIGFS_RNDIS \
          USB_CONFIGFS_ACM U_SERIAL_CONSOLE USB_DWC3 USB_DWC3_DUAL_ROLE \
          USB_DWC3_EXYNOS PHY_EXYNOS5_USBDRD USB_ROLE_SWITCH USB_XHCI_HCD \
          TYPEC TYPEC_MAX77705 I2C_EXYNOS5 EXYNOS_USI CHARGER_MAX77705 \
          NET PACKET UNIX INET DEVTMPFS TMPFS BLK_DEV_INITRD RD_GZIP \
          DRM DRM_SIMPLEDRM DRM_FBDEV_EMULATION FB FRAMEBUFFER_CONSOLE \
          FONTS FONT_TER16x32 INPUT_EVDEV KEYBOARD_GPIO \
-         PSTORE PSTORE_CONSOLE PSTORE_PMSG PSTORE_CONSOLE_TO_PMSG PSTORE_RAM IKCONFIG IKCONFIG_PROC; do
+         PSTORE PSTORE_CONSOLE PSTORE_PMSG PSTORE_CONSOLE_TO_PMSG PSTORE_RAM \
+         P3S_DIAG IKCONFIG IKCONFIG_PROC; do
 	require_cfg "$s" y
 done
 require_cfg ARM64_TEXT_OFFSET "0x80000"
@@ -140,6 +141,14 @@ if grep -q "eth_note_gadget" "${OUTDIR}/verify-vmlinux.syms"; then
 else
 	bad "vmlinux missing u_ether eth_note_gadget guard"
 fi
+if grep -q "p3s_band_early" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "p3s_late_init" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "p3s_band" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "cdc_bind" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes p3s_diag milestone ladder and early g_cdc gadget"
+else
+	bad "vmlinux missing p3s_diag milestone symbols or cdc_bind"
+fi
 if grep -q "dma_set_mask_and_coherent" "${REPO_DIR}/drivers/gpu/drm/sysfb/simpledrm.c" \
    && grep -q "simpledrm_unmask_exynos_decon" "${REPO_DIR}/drivers/gpu/drm/sysfb/simpledrm.c"; then
 	ok "simpledrm_probe sets 64-bit DMA mask and DECON0 TE trigger unmask"
@@ -155,12 +164,13 @@ cat <<'EOF' > "${SIM_DIR}/run-sim.sh"
 set -e
 export P3S_CONFIGFS="$1/cfg"
 export P3S_UDC_DIR="$1/udc"
+export P3S_NET_DIR="$1/net"
 export P3S_LOG="$1/gadget.log"
 export P3S_BIND_TRIES=1
 export P3S_UDC_TRIES=1
 . "$2"
 p3s_gadget_setup
-echo "status=$P3S_GADGET_STATUS stage=$P3S_GADGET_STAGE udc=$P3S_GADGET_UDC linked=$P3S_GADGET_LINKED"
+echo "status=$P3S_GADGET_STATUS stage=$P3S_GADGET_STAGE udc=$P3S_GADGET_UDC linked=$P3S_GADGET_LINKED net=$P3S_NCM_IF"
 EOF
 if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" | grep -q "status=0 stage=bound udc=10e00000.usb" \
    && [ "$(cat "${SIM_DIR}/cfg/usb_gadget/p3s/functions/ncm.usb0/dev_addr" 2>/dev/null)" = "02:50:33:50:00:01" ] \
@@ -168,6 +178,13 @@ if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-
 	ok "p3s-gadget.sh binds ACM+NCM+RNDIS with deterministic MACs to fake UDC"
 else
 	bad "p3s-gadget.sh simulation failed"
+fi
+echo "g_cdc" > "${SIM_DIR}/udc/10e00000.usb/function"
+mkdir -p "${SIM_DIR}/net/usb0"
+if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" | grep -q "status=0 stage=kernel-bound udc=10e00000.usb linked=g_cdc net=usb0"; then
+	ok "p3s-gadget.sh reuses pre-bound kernel gadget (g_cdc / usb0) cleanly"
+else
+	bad "p3s-gadget.sh kernel-bound reuse simulation failed"
 fi
 rm -rf "${SIM_DIR}"
 
