@@ -191,6 +191,14 @@ if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-
 else
 	bad "p3s-gadget.sh kernel-bound reuse simulation failed"
 fi
+mkdir -p "${SIM_DIR}/empty/cfg/usb_gadget" "${SIM_DIR}/empty/udc/10e00000.usb/gadget/driver"
+: > "${SIM_DIR}/empty/udc/10e00000.usb/function"
+if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}/empty" "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" | grep -q "status=0 stage=bound udc=10e00000.usb" \
+   && [ "$(cat "${SIM_DIR}/empty/cfg/usb_gadget/p3s/UDC" 2>/dev/null)" = "10e00000.usb" ]; then
+	ok "p3s-gadget.sh ignores empty function / gadget/driver and binds ConfigFS"
+else
+	bad "p3s-gadget.sh empty-function UDC simulation failed"
+fi
 rm -rf "${SIM_DIR}"
 
 section "packaged boot.img (if present)"

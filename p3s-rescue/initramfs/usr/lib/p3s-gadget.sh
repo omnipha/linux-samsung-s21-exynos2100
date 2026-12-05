@@ -55,14 +55,21 @@ p3s_gadget_setup() {
 
     # If a built-in kernel composite gadget (e.g. g_cdc) already bound a UDC
     # before /init ran, reuse its interfaces instead of colliding in configfs.
+    # Require a non-empty <udc>/function: an unbound dwc3 UDC can expose an
+    # empty function attribute and/or gadget/driver entry.
     for _udc_path in "${P3S_UDC_DIR}"/*; do
         [ -d "${_udc_path}" ] || continue
         _udc="${_udc_path##*/}"
-        if [ -s "${_udc_path}/function" ] || [ -e "${_udc_path}/gadget/driver" ]; then
+        _func=$(cat "${_udc_path}/function" 2> /dev/null || true)
+        case "${_func}" in
+            *[![:space:]]*) ;;
+            *) _func="" ;;
+        esac
+        if [ -n "${_func}" ]; then
             P3S_GADGET_STATUS=0
             P3S_GADGET_STAGE="kernel-bound"
             P3S_GADGET_UDC="${_udc}"
-            P3S_GADGET_LINKED=$(cat "${_udc_path}/function" 2> /dev/null || echo "kernel")
+            P3S_GADGET_LINKED="${_func}"
             [ -d "${P3S_NET_DIR}/usb0" ] && P3S_NCM_IF="usb0"
             p3s_glog "gadget stage=0:${P3S_GADGET_STAGE} udc=${_udc} driver=${P3S_GADGET_LINKED} net=${P3S_NCM_IF:-none}"
             return 0
