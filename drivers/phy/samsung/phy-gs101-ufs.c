@@ -9,6 +9,7 @@
 #include "phy-samsung-ufs.h"
 
 #define TENSOR_GS101_PHY_CTRL		0x3ec8
+#define EXYNOS2100_PHY_CTRL		0x728
 #define TENSOR_GS101_PHY_CTRL_MASK	0x1
 #define TENSOR_GS101_PHY_CTRL_EN	BIT(0)
 #define PHY_GS101_LANE_OFFSET		0x200
@@ -200,6 +201,37 @@ const struct samsung_ufs_phy_drvdata tensor_gs101_ufs_phy = {
 	.cfgs_hibern8 = tensor_gs101_hibern8_cfgs,
 	.isol = {
 		.offset = TENSOR_GS101_PHY_CTRL,
+		.mask = TENSOR_GS101_PHY_CTRL_MASK,
+		.en = TENSOR_GS101_PHY_CTRL_EN,
+	},
+	.clk_list = tensor_gs101_ufs_phy_clks,
+	.num_clks = ARRAY_SIZE(tensor_gs101_ufs_phy_clks),
+	.wait_for_cal = gs101_phy_wait_for_calibration,
+	.wait_for_cdr = gs101_phy_wait_for_cdr_lock,
+};
+
+/*
+ * Exynos 2100 uses the same Samsung UFS MPHY register sequence as gs101
+ * (verified against vendor ufs-cal-2100.h), with END_UFS_PHY_CFG termination
+ * on the pre-power HS table and PMU PHY isolation at offset 0x728.
+ */
+static const struct samsung_ufs_phy_cfg exynos2100_pre_pwr_hs_config[] = {
+	PHY_TRSV_REG_CFG_GS101(0x369, 0x11, PWR_MODE_ANY),
+	PHY_TRSV_REG_CFG_GS101(0x246, 0x03, PWR_MODE_ANY),
+	END_UFS_PHY_CFG,
+};
+
+static const struct samsung_ufs_phy_cfg *exynos2100_ufs_phy_cfgs[CFG_TAG_MAX] = {
+	[CFG_PRE_INIT]		= tensor_gs101_pre_init_cfg,
+	[CFG_PRE_PWR_HS]	= exynos2100_pre_pwr_hs_config,
+	[CFG_POST_PWR_HS]	= tensor_gs101_post_pwr_hs_config,
+};
+
+const struct samsung_ufs_phy_drvdata exynos2100_ufs_phy = {
+	.cfgs = exynos2100_ufs_phy_cfgs,
+	.cfgs_hibern8 = tensor_gs101_hibern8_cfgs,
+	.isol = {
+		.offset = EXYNOS2100_PHY_CTRL,
 		.mask = TENSOR_GS101_PHY_CTRL_MASK,
 		.en = TENSOR_GS101_PHY_CTRL_EN,
 	},

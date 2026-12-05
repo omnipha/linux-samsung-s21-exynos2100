@@ -35,6 +35,7 @@
 
 #include <linux/bio-integrity.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/fs.h>
 #include <linux/kernel.h>
 #include <linux/mm.h>
@@ -3056,6 +3057,16 @@ sd_read_write_protect_flag(struct scsi_disk *sdkp, unsigned char *buffer)
 	int old_wp = sdkp->write_prot;
 
 	set_disk_ro(sdkp->disk, 0);
+	if (sdp->host->dma_dev &&
+	    of_property_read_bool(sdp->host->dma_dev->of_node,
+				  "samsung,ufs-read-only")) {
+		sdkp->write_prot = 1;
+		set_disk_ro(sdkp->disk, 1);
+		if (sdkp->first_scan || old_wp != sdkp->write_prot)
+			sd_printk(KERN_NOTICE, sdkp,
+				  "Write Protect forced on (samsung,ufs-read-only)\n");
+		return;
+	}
 	if (sdp->skip_ms_page_3f) {
 		sd_first_printk(KERN_NOTICE, sdkp, "Assuming Write Enabled\n");
 		return;

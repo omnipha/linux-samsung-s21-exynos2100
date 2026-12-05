@@ -147,8 +147,10 @@ case "${GADGET_STATUS}" in
     ;;
 esac
 
+BLOCKMAP_MAPPED=0
 if [ -x /usr/sbin/p3s-blockmap ]; then
     p3s-blockmap >/dev/kmsg 2>&1 || true
+    [ -e /dev/block/by-name/boot ] && BLOCKMAP_MAPPED=1
 fi
 
 mode=$(RESCUE_MENU_TIMEOUT="${RESCUE_MENU_TIMEOUT:-5}" rescue-menu 2>>/dev/kmsg)
@@ -221,6 +223,12 @@ while :; do
         else
             TELNETD_PID=""
         fi
+    fi
+
+    if [ "${BLOCKMAP_MAPPED}" = "0" ] && [ -x /usr/sbin/p3s-blockmap ] \
+       && [ -d /sys/class/block/sda ]; then
+        p3s-blockmap >/dev/kmsg 2>&1 || true
+        BLOCKMAP_MAPPED=1
     fi
 
     sleep 1

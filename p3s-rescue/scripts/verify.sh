@@ -207,6 +207,43 @@ else
 fi
 rm -rf "${SIM_DIR}"
 
+section "UFS read-only storage, clocks, Note 20 / S10 guards (#14, v11)"
+for sym in CONFIG_SCSI_UFSHCD CONFIG_SCSI_UFSHCD_PLATFORM CONFIG_SCSI_UFS_EXYNOS \
+	   CONFIG_PHY_SAMSUNG_UFS CONFIG_SCSI_UFS_CRYPTO CONFIG_SWIOTLB; do
+	require_cfg "${sym#CONFIG_}" y
+done
+if grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -q 'clk_ignore_unused' \
+   && grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -q 'pd_ignore_unused'; then
+	ok "CONFIG_CMDLINE preserves clk_ignore_unused and pd_ignore_unused (USB/DECON safe)"
+else
+	bad "CONFIG_CMDLINE missing clk_ignore_unused or pd_ignore_unused"
+fi
+for node in 'clock-controller@1a330000' 'clock-controller@11000000' \
+	    'syscon@11020000' 'pinctrl@10730000' 'pinctrl@11040000' \
+	    'phy@13104000' 'ufs@13100000' 'regulator-ufs-vcc' \
+	    'samsung,exynos2100-ufs' 'samsung,exynos2100-ufs-phy' \
+	    'samsung,ufs-read-only' 'limit-hs-gear = <0x03>'; do
+	if grep -q "${node}" "${OUTDIR}/verify-dtb.dts"; then
+		ok "DTB has ${node}"
+	else
+		bad "DTB missing ${node}"
+	fi
+done
+for sym in exynos_ufs_set_dma_mask exynos_ufs_async_probe_work \
+	   ufshcd_queuecommand __of_table_exynos2100_cmu_top exynos2100_cmu_probe; do
+	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
+		ok "vmlinux has ${sym}"
+	else
+		bad "vmlinux missing ${sym}"
+	fi
+done
+if grep -q "ufshcd_is_write_cdb" "${REPO_DIR}/drivers/ufs/core/ufshcd.c" \
+   && grep -q "samsung,ufs-read-only" "${REPO_DIR}/drivers/scsi/sd.c"; then
+	ok "SCSI sd and ufshcd enforce samsung,ufs-read-only write blocking"
+else
+	bad "missing samsung,ufs-read-only write-blocking guard"
+fi
+
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"

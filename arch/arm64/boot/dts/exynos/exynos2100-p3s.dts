@@ -62,6 +62,16 @@
 		charge-full-design-microamp-hours = <5000000>;
 	};
 
+	ufs_vcc: regulator-ufs-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "ufs-vcc";
+		gpio = <&gpg2 0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ufs_boot_ldo>;
+	};
+
 	/*
 	 * 12 GiB DRAM map as populated by sboot on SM-G998B (mb011).
 	 * Low 2 GiB (0x80000000..0xffffffff) minus secure carveouts;
@@ -370,6 +380,17 @@
 	dr_mode = "otg";
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";
+	status = "okay";
+};
+
+&ufs_phy {
+	status = "okay";
+};
+
+&ufs {
+	vcc-supply = <&ufs_vcc>;
+	limit-hs-gear = <3>;
+	samsung,ufs-read-only;
 	status = "okay";
 };
 
