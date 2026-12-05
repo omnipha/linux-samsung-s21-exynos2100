@@ -197,6 +197,19 @@ while :; do
         start_dropbear
     fi
 
+    if [ "${GADGET_STATUS}" = "0" ]; then
+        for _pair in "${P3S_NCM_IF}:${RESCUE_NCM_ADDR}" \
+                     "${P3S_RNDIS_IF}:${RESCUE_RNDIS_ADDR}"; do
+            _if="${_pair%%:*}"
+            _addr="${_pair#*:}"
+            [ -n "${_if}" ] && [ -d "/sys/class/net/${_if}" ] || continue
+            if ! ip addr show dev "${_if}" 2>/dev/null | grep -q " ${_addr}/"; then
+                ip addr add "${_addr}/${RESCUE_PREFIX}" dev "${_if}" 2>/dev/null || true
+                ip link set "${_if}" up 2>/dev/null || true
+            fi
+        done
+    fi
+
     if [ -n "$TELNETD_PID" ] && ! kill -0 "$TELNETD_PID" 2>/dev/null; then
         if telnet_armed; then
             log "telnetd exited; restarting"

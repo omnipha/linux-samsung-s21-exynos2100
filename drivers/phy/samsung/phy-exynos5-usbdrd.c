@@ -531,6 +531,7 @@ struct exynos5_usbdrd_phy {
 
 	struct typec_switch_dev *sw;
 	enum typec_orientation orientation;
+	enum phy_mode mode;
 };
 
 static inline
@@ -1765,9 +1766,66 @@ static int exynos5_usbdrd_gs101_phy_exit(struct phy *phy)
 				      phy_drd->regulators);
 }
 
+static int exynos850_usbdrd_phy_set_mode(struct phy *phy, enum phy_mode mode,
+				       int submode)
+{
+	struct phy_usb_instance *inst = phy_get_drvdata(phy);
+	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
+	void __iomem *regs_base = phy_drd->reg_phy;
+	u32 utmi, hsp;
+	int ret;
+
+	if (inst->phy_cfg->id != EXYNOS5_DRDPHY_UTMI)
+		return 0;
+
+	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
+	if (ret)
+		return ret;
+
+	scoped_guard(mutex, &phy_drd->phy_mutex) {
+		phy_drd->mode = mode;
+		utmi = readl(regs_base + EXYNOS850_DRD_UTMI);
+		hsp = readl(regs_base + EXYNOS850_DRD_HSP);
+
+		switch (mode) {
+		case PHY_MODE_USB_HOST:
+			utmi |= UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN;
+			utmi &= ~(UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID);
+			hsp &= ~(HSP_VBUSVLDEXTSEL | HSP_VBUSVLDEXT);
+			break;
+		case PHY_MODE_USB_DEVICE:
+		case PHY_MODE_USB_OTG:
+			utmi &= ~(UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN);
+			if (!phy_drd->sw ||
+			    phy_drd->orientation != TYPEC_ORIENTATION_NONE) {
+				utmi |= UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID;
+				hsp |= HSP_VBUSVLDEXTSEL | HSP_VBUSVLDEXT;
+			} else {
+				utmi &= ~(UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID);
+				hsp |= HSP_VBUSVLDEXTSEL;
+				hsp &= ~HSP_VBUSVLDEXT;
+			}
+			break;
+		default:
+			ret = -EINVAL;
+			break;
+		}
+
+		if (!ret) {
+			writel(utmi, regs_base + EXYNOS850_DRD_UTMI);
+			writel(hsp, regs_base + EXYNOS850_DRD_HSP);
+		}
+	}
+
+	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
+
+	return ret;
+}
+
 static const struct phy_ops gs101_usbdrd_phy_ops = {
 	.init		= exynos5_usbdrd_gs101_phy_init,
 	.exit		= exynos5_usbdrd_gs101_phy_exit,
+	.set_mode	= exynos850_usbdrd_phy_set_mode,
 	.owner		= THIS_MODULE,
 };
 
@@ -1854,26 +1912,28 @@ static int exynos5_usbdrd_orien_sw_set(struct typec_switch_dev *sw,
 		void __iomem * const regs_base = phy_drd->reg_phy;
 		unsigned int reg;
 
-		if (orientation == TYPEC_ORIENTATION_NONE) {
-			reg = readl(regs_base + EXYNOS850_DRD_UTMI);
-			reg &= ~(UTMI_FORCE_VBUSVALID | UTMI_FORCE_BVALID);
-			writel(reg, regs_base +  EXYNOS850_DRD_UTMI);
-
-			reg = readl(regs_base + EXYNOS850_DRD_HSP);
-			reg |= HSP_VBUSVLDEXTSEL;
-			reg &= ~HSP_VBUSVLDEXT;
-			writel(reg, regs_base + EXYNOS850_DRD_HSP);
-		} else {
-			reg = readl(regs_base + EXYNOS850_DRD_UTMI);
-			reg |= UTMI_FORCE_VBUSVALID | UTMI_FORCE_BVALID;
-			writel(reg, regs_base +  EXYNOS850_DRD_UTMI);
-
-			reg = readl(regs_base + EXYNOS850_DRD_HSP);
-			reg |= HSP_VBUSVLDEXTSEL | HSP_VBUSVLDEXT;
-			writel(reg, regs_base + EXYNOS850_DRD_HSP);
-		}
-
 		phy_drd->orientation = orientation;
+
+		if (phy_drd->mode != PHY_MODE_USB_HOST) {
+			if (orientation == TYPEC_ORIENTATION_NONE) {
+				reg = readl(regs_base + EXYNOS850_DRD_UTMI);
+				reg &= ~(UTMI_FORCE_VBUSVALID | UTMI_FORCE_BVALID);
+				writel(reg, regs_base +  EXYNOS850_DRD_UTMI);
+
+				reg = readl(regs_base + EXYNOS850_DRD_HSP);
+				reg |= HSP_VBUSVLDEXTSEL;
+				reg &= ~HSP_VBUSVLDEXT;
+				writel(reg, regs_base + EXYNOS850_DRD_HSP);
+			} else {
+				reg = readl(regs_base + EXYNOS850_DRD_UTMI);
+				reg |= UTMI_FORCE_VBUSVALID | UTMI_FORCE_BVALID;
+				writel(reg, regs_base +  EXYNOS850_DRD_UTMI);
+
+				reg = readl(regs_base + EXYNOS850_DRD_HSP);
+				reg |= HSP_VBUSVLDEXTSEL | HSP_VBUSVLDEXT;
+				writel(reg, regs_base + EXYNOS850_DRD_HSP);
+			}
+		}
 	}
 
 	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
