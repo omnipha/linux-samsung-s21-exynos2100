@@ -1,0 +1,351 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
+#
+# Build the p3s rescue kernel Image, exynos2100-p3s.dtb, and initramfs.cpio.gz.
+# External binaries (dropbear, busybox-static, sudo-rs/musl/pam apks) are
+# verified by SHA-256 and staged outside the git repository.
+#
+# Usage:
+#   p3s-rescue/scripts/build.sh [--outdir DIR] [--jobs N] [--defconfig NAME]
+
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+RESCUE_DIR=$(cd -- "${SCRIPT_DIR}/.." && pwd)
+REPO_DIR=$(cd -- "${RESCUE_DIR}/.." && pwd)
+
+OUTDIR="${P3S_OUTDIR:-/tmp/p3s-out}"
+DEFCONFIG="${P3S_DEFCONFIG:-p3s_rescue_defconfig}"
+JOBS="${P3S_JOBS:-4}"
+if [ "${JOBS}" -gt 4 ]; then
+	JOBS=4
+fi
+
+DROPBEAR_TARBALL="${P3S_DROPBEAR_TARBALL:-/home/gregor/sm7635-build/dropbear-2026.94.tar.bz2}"
+DROPBEAR_SHA256="e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81"
+BUSYBOX_DEB="${P3S_BUSYBOX_DEB:-/home/gregor/sm7635-build/busybox-static_1.37.0-7ubuntu1_arm64.deb}"
+BUSYBOX_SHA256="fcf50794faf920455895d7ef103d1c54b9ebf7f18d2e52982dbf3903b7769592"
+
+APK_CACHE="${P3S_APK_CACHE:-/home/gregor/.local/var/pmbootstrap/cache_apk_aarch64}"
+SUDO_APK="${P3S_SUDO_APK:-${APK_CACHE}/sudo-rs-0.2.15-r0.bcafb1b7.apk}"
+MUSL_APK="${P3S_MUSL_APK:-${APK_CACHE}/musl-1.2.6-r5.d19d0925.apk}"
+PAM_APK="${P3S_PAM_APK:-${APK_CACHE}/linux-pam-1.7.1-r4.bc52af14.apk}"
+LIBGCC_APK="${P3S_LIBGCC_APK:-${APK_CACHE}/libgcc-15.2.0-r9.5b41dc3c.apk}"
+SUDO_APK_SHA256="${P3S_SUDO_APK_SHA256:-2d8dcc3726c5401b6ec28b8632aa038810452c48df9966d067c0fc27e9ff2698}"
+MUSL_APK_SHA256="${P3S_MUSL_APK_SHA256:-d59b8eecf8bd212162171bd816861c19319a5616e33380ae68fa9fcb7d2f4d1b}"
+PAM_APK_SHA256="${P3S_PAM_APK_SHA256:-ca2f422ac08d0b06496900b93e24d83294fa8ae523abafca7cac24b90e1234b8}"
+LIBGCC_APK_SHA256="${P3S_LIBGCC_APK_SHA256:-23653103b2adf85dab73e4e35047f64b8671cd654e2d0291f44bec549084afd1}"
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--outdir) OUTDIR="$2"; shift 2 ;;
+	--jobs)   JOBS="$2";   shift 2 ;;
+	--defconfig) DEFCONFIG="$2"; shift 2 ;;
+	-h|--help)
+		sed -n '2,12p' "$0"; exit 0 ;;
+	*) echo "unknown argument: $1" >&2; exit 2 ;;
+	esac
+done
+
+if [ "${JOBS}" -gt 4 ]; then
+	JOBS=4
+fi
+
+if [ ! -f "${REPO_DIR}/arch/arm64/configs/${DEFCONFIG}" ]; then
+	echo "ERROR: no such defconfig: ${REPO_DIR}/arch/arm64/configs/${DEFCONFIG}" >&2
+	exit 2
+fi
+
+LOG="${OUTDIR}/build.log"
+mkdir -p "${OUTDIR}"
+: > "${LOG}"
+
+step() {
+	echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) :: $*" | tee -a "${LOG}"
+}
+
+run() {
+	local desc="$1"; shift
+	echo "+ $*" | tee -a "${LOG}"
+	set +e
+	"$@" >> "${LOG}" 2>&1
+	local rc=$?
+	set -e
+	echo "--- exit ${rc}: ${desc}" | tee -a "${LOG}"
+	if [ "${rc}" -ne 0 ]; then
+		echo "FAILED: ${desc} (see ${LOG})" >&2
+		exit "${rc}"
+	fi
+	return 0
+}
+
+sha256_of() {
+	sha256sum "$1" | cut -d' ' -f1
+}
+
+step "environment"
+{
+	echo "date:        $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	echo "repo:        ${REPO_DIR}"
+	echo "git rev:     $(git -C "${REPO_DIR}" rev-parse HEAD)"
+	echo "host:        $(uname -srm)"
+	echo "gcc:         $(aarch64-linux-gnu-gcc --version | head -n1)"
+	echo "make:        $(make --version | head -n1)"
+	echo "dtc:         $(dtc --version)"
+	echo "out dir:     ${OUTDIR}"
+	echo "defconfig:   ${DEFCONFIG}"
+	echo "jobs:        ${JOBS}"
+} | tee -a "${LOG}"
+
+step "verifying external dependencies"
+for f in "${DROPBEAR_TARBALL}" "${BUSYBOX_DEB}" \
+         "${SUDO_APK}" "${MUSL_APK}" "${PAM_APK}" "${LIBGCC_APK}"; do
+	if [ ! -f "$f" ]; then
+		echo "missing external dependency: $f" >&2
+		exit 1
+	fi
+done
+echo "${DROPBEAR_SHA256}  ${DROPBEAR_TARBALL}" | sha256sum -c - | tee -a "${LOG}"
+echo "${BUSYBOX_SHA256}  ${BUSYBOX_DEB}" | sha256sum -c - | tee -a "${LOG}"
+echo "${SUDO_APK_SHA256}  ${SUDO_APK}" | sha256sum -c - | tee -a "${LOG}"
+echo "${MUSL_APK_SHA256}  ${MUSL_APK}" | sha256sum -c - | tee -a "${LOG}"
+echo "${PAM_APK_SHA256}  ${PAM_APK}" | sha256sum -c - | tee -a "${LOG}"
+echo "${LIBGCC_APK_SHA256}  ${LIBGCC_APK}" | sha256sum -c - | tee -a "${LOG}"
+
+WORK="${OUTDIR}/work"
+rm -rf "${WORK}"
+mkdir -p "${WORK}"
+
+step "extracting busybox (arm64, static)"
+run "busybox dpkg-deb -x" dpkg-deb -x "${BUSYBOX_DEB}" "${WORK}/busybox"
+BUSYBOX_SRC="${WORK}/busybox/usr/bin/busybox"
+if [ ! -x "${BUSYBOX_SRC}" ]; then
+	echo "busybox not found at ${BUSYBOX_SRC}" >&2
+	exit 1
+fi
+echo "busybox sha256: $(sha256_of "${BUSYBOX_SRC}")" | tee -a "${LOG}"
+
+step "extracting sudo-rs and runtime libraries"
+APKROOT="${WORK}/apkroot"
+mkdir -p "${APKROOT}"
+for apk in "${SUDO_APK}" "${MUSL_APK}" "${PAM_APK}" "${LIBGCC_APK}"; do
+	run "extract ${apk##*/}" tar -xzf "${apk}" -C "${APKROOT}"
+done
+SUDO_BIN="${APKROOT}/usr/bin/sudo"
+MUSL_LOADER="${APKROOT}/lib/ld-musl-aarch64.so.1"
+PAM_LIB="${APKROOT}/usr/lib/libpam.so.0.85.1"
+PAM_PERMIT="${APKROOT}/usr/lib/security/pam_permit.so"
+LIBGCC_S="${APKROOT}/usr/lib/libgcc_s.so.1"
+for f in "${SUDO_BIN}" "${MUSL_LOADER}" "${PAM_LIB}" "${PAM_PERMIT}" "${LIBGCC_S}"; do
+	if [ ! -e "$f" ]; then
+		echo "apk payload missing: $f" >&2
+		exit 1
+	fi
+done
+
+step "building dropbear (aarch64, static, pubkey-only)"
+mkdir -p "${WORK}/dropbear-src"
+run "dropbear untar" tar -xf "${DROPBEAR_TARBALL}" -C "${WORK}/dropbear-src" --strip-components=1
+cp "${RESCUE_DIR}/dropbear/localoptions.h" "${WORK}/dropbear-src/localoptions.h"
+(
+	cd "${WORK}/dropbear-src"
+	./configure \
+		--host=aarch64-linux-gnu \
+		--prefix=/usr \
+		--enable-static \
+		--disable-zlib \
+		--disable-utmp
+	make -j"${JOBS}" PROGRAMS="dropbear dropbearkey"
+) >> "${LOG}" 2>&1 || { echo "FAILED: dropbear build" >&2; exit 1; }
+DROPBEAR_BIN="${WORK}/dropbear-src/dropbear"
+DROPBEARKEY_BIN="${WORK}/dropbear-src/dropbearkey"
+echo "dropbear sha256: $(sha256_of "${DROPBEAR_BIN}")" | tee -a "${LOG}"
+
+step "building rescue-menu-keys (aarch64, static)"
+KEYS_SRC="${RESCUE_DIR}/src/rescue-menu-keys.c"
+run "rescue-menu-keys compile" aarch64-linux-gnu-gcc \
+	-O2 -Wall -Wextra -static -s \
+	-o "${WORK}/rescue-menu-keys" "${KEYS_SRC}"
+
+ROOT="${WORK}/root"
+mkdir -p "${ROOT}/bin" "${ROOT}/sbin" "${ROOT}/usr/bin" "${ROOT}/usr/sbin" \
+         "${ROOT}/usr/lib/security" "${ROOT}/lib" \
+         "${ROOT}/etc/sudoers.d" "${ROOT}/etc/pam.d" \
+         "${ROOT}/root/.ssh" "${ROOT}/home/rescue/.ssh" \
+         "${ROOT}/dev" "${ROOT}/proc" "${ROOT}/sys/kernel/config" \
+         "${ROOT}/tmp" "${ROOT}/run"
+
+cp "${BUSYBOX_SRC}" "${ROOT}/bin/busybox"
+chmod 0755 "${ROOT}/bin/busybox"
+APPLETS="sh ash mount umount mkdir rmdir mknod ln ls cat cp mv rm dmesg sleep \
+hostname ip ifconfig route grep sed awk vi less more head tail cut tr sort \
+kill killall pidof ps top setsid cttyhack telnet telnetd udhcpc udhcpd nc \
+netstat sysctl login passwd printf test chmod chown stat dd tar gzip gunzip \
+uname env date echo expr find xargs tee touch which timeout od nproc \
+id whoami groups sha256sum readlink basename sync blockdev df wc reboot devmem \
+switch_root findfs"
+for a in ${APPLETS}; do
+	ln -sf /bin/busybox "${ROOT}/bin/${a}"
+done
+
+cp "${DROPBEAR_BIN}" "${ROOT}/usr/sbin/dropbear"
+cp "${DROPBEARKEY_BIN}" "${ROOT}/usr/bin/dropbearkey"
+chmod 0755 "${ROOT}/usr/sbin/dropbear" "${ROOT}/usr/bin/dropbearkey"
+
+cp "${RESCUE_DIR}/initramfs/init" "${ROOT}/init"
+chmod 0755 "${ROOT}/init"
+cp "${RESCUE_DIR}/initramfs/etc/passwd" "${ROOT}/etc/passwd"
+cp "${RESCUE_DIR}/initramfs/etc/group" "${ROOT}/etc/group"
+cp "${RESCUE_DIR}/initramfs/etc/shells" "${ROOT}/etc/shells"
+cp "${RESCUE_DIR}/initramfs/etc/issue" "${ROOT}/etc/issue"
+cp "${RESCUE_DIR}/initramfs/etc/rescue.conf" "${ROOT}/etc/rescue.conf"
+cp "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" "${ROOT}/usr/lib/p3s-gadget.sh"
+cp "${RESCUE_DIR}/initramfs/usr/bin/rescue-telnet" "${ROOT}/usr/bin/rescue-telnet"
+cp "${RESCUE_DIR}/initramfs/usr/bin/rescue-menu" "${ROOT}/usr/bin/rescue-menu"
+cp "${WORK}/rescue-menu-keys" "${ROOT}/usr/bin/rescue-menu-keys"
+cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-blockmap" "${ROOT}/usr/sbin/p3s-blockmap"
+cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-reboot-recovery" "${ROOT}/usr/sbin/p3s-reboot-recovery"
+
+cp "${SUDO_BIN}" "${ROOT}/usr/bin/sudo"
+cp "${MUSL_LOADER}" "${ROOT}/lib/ld-musl-aarch64.so.1"
+cp "${PAM_LIB}" "${ROOT}/usr/lib/libpam.so.0.85.1"
+cp "${PAM_PERMIT}" "${ROOT}/usr/lib/security/pam_permit.so"
+cp "${LIBGCC_S}" "${ROOT}/usr/lib/libgcc_s.so.1"
+cp "${RESCUE_DIR}/initramfs/etc/sudoers" "${ROOT}/etc/sudoers"
+cp "${RESCUE_DIR}/initramfs/etc/sudoers.d/90-rescue" "${ROOT}/etc/sudoers.d/90-rescue"
+cp "${RESCUE_DIR}/initramfs/etc/pam.d/sudo" "${ROOT}/etc/pam.d/sudo"
+
+AUTHKEYS="${P3S_AUTHORIZED_KEYS:-}"
+if [ -n "${AUTHKEYS}" ] && [ -f "${AUTHKEYS}" ]; then
+	cp "${AUTHKEYS}" "${ROOT}/root/.ssh/authorized_keys"
+	cp "${AUTHKEYS}" "${ROOT}/home/rescue/.ssh/authorized_keys"
+	echo "authorized_keys installed from ${AUTHKEYS} (root + rescue)" | tee -a "${LOG}"
+else
+	echo "NOTE: no P3S_AUTHORIZED_KEYS given; dropbear will not start until authorized_keys is supplied" | tee -a "${LOG}"
+fi
+
+step "generating initramfs cpio list"
+LIST="${WORK}/cpio.list"
+{
+	echo "# p3s rescue initramfs"
+	echo "dir /bin 0755 0 0"
+	echo "dir /sbin 0755 0 0"
+	echo "dir /usr 0755 0 0"
+	echo "dir /usr/bin 0755 0 0"
+	echo "dir /usr/lib 0755 0 0"
+	echo "dir /usr/lib/security 0755 0 0"
+	echo "dir /usr/sbin 0755 0 0"
+	echo "dir /lib 0755 0 0"
+	echo "dir /etc 0755 0 0"
+	echo "dir /etc/sudoers.d 0755 0 0"
+	echo "dir /etc/pam.d 0755 0 0"
+	echo "dir /root 0700 0 0"
+	echo "dir /root/.ssh 0700 0 0"
+	echo "dir /home 0755 0 0"
+	echo "dir /home/rescue 0700 1000 1000"
+	echo "dir /home/rescue/.ssh 0700 1000 1000"
+	echo "dir /dev 0755 0 0"
+	echo "dir /proc 0755 0 0"
+	echo "dir /sys 0755 0 0"
+	echo "dir /tmp 1777 0 0"
+	echo "dir /run 0755 0 0"
+	echo "file /init ${ROOT}/init 0755 0 0"
+	echo "file /bin/busybox ${ROOT}/bin/busybox 0755 0 0"
+	echo "file /usr/sbin/dropbear ${ROOT}/usr/sbin/dropbear 0755 0 0"
+	echo "file /usr/bin/dropbearkey ${ROOT}/usr/bin/dropbearkey 0755 0 0"
+	echo "file /etc/passwd ${ROOT}/etc/passwd 0600 0 0"
+	echo "file /etc/group ${ROOT}/etc/group 0600 0 0"
+	echo "file /etc/shells ${ROOT}/etc/shells 0644 0 0"
+	echo "file /etc/issue ${ROOT}/etc/issue 0644 0 0"
+	echo "file /etc/rescue.conf ${ROOT}/etc/rescue.conf 0644 0 0"
+	echo "file /usr/lib/p3s-gadget.sh ${ROOT}/usr/lib/p3s-gadget.sh 0644 0 0"
+	echo "file /usr/bin/rescue-telnet ${ROOT}/usr/bin/rescue-telnet 0755 0 0"
+	echo "file /usr/bin/rescue-menu ${ROOT}/usr/bin/rescue-menu 0755 0 0"
+	echo "file /usr/bin/rescue-menu-keys ${ROOT}/usr/bin/rescue-menu-keys 0755 0 0"
+	echo "file /usr/sbin/p3s-blockmap ${ROOT}/usr/sbin/p3s-blockmap 0755 0 0"
+	echo "file /usr/sbin/p3s-reboot-recovery ${ROOT}/usr/sbin/p3s-reboot-recovery 0755 0 0"
+	echo "file /usr/bin/sudo ${ROOT}/usr/bin/sudo 04755 0 0"
+	echo "file /lib/ld-musl-aarch64.so.1 ${ROOT}/lib/ld-musl-aarch64.so.1 0755 0 0"
+	echo "slink /lib/libc.musl-aarch64.so.1 /lib/ld-musl-aarch64.so.1 0755 0 0"
+	echo "slink /usr/lib/libc.musl-aarch64.so.1 /lib/ld-musl-aarch64.so.1 0755 0 0"
+	echo "file /usr/lib/libpam.so.0.85.1 ${ROOT}/usr/lib/libpam.so.0.85.1 0755 0 0"
+	echo "slink /usr/lib/libpam.so.0 libpam.so.0.85.1 0755 0 0"
+	echo "file /usr/lib/security/pam_permit.so ${ROOT}/usr/lib/security/pam_permit.so 0755 0 0"
+	echo "file /usr/lib/libgcc_s.so.1 ${ROOT}/usr/lib/libgcc_s.so.1 0755 0 0"
+	echo "file /etc/sudoers ${ROOT}/etc/sudoers 0440 0 0"
+	echo "file /etc/sudoers.d/90-rescue ${ROOT}/etc/sudoers.d/90-rescue 0440 0 0"
+	echo "file /etc/pam.d/sudo ${ROOT}/etc/pam.d/sudo 0644 0 0"
+	for a in ${APPLETS}; do
+		echo "slink /bin/${a} /bin/busybox 0755 0 0"
+	done
+	echo "slink /sbin/init /init 0755 0 0"
+	echo "slink /sbin/switch_root /bin/busybox 0755 0 0"
+	echo "nod /dev/console 0600 0 0 c 5 1"
+	if [ -f "${ROOT}/root/.ssh/authorized_keys" ]; then
+		echo "file /root/.ssh/authorized_keys ${ROOT}/root/.ssh/authorized_keys 0600 0 0"
+	fi
+	if [ -f "${ROOT}/home/rescue/.ssh/authorized_keys" ]; then
+		echo "file /home/rescue/.ssh/authorized_keys ${ROOT}/home/rescue/.ssh/authorized_keys 0600 1000 1000"
+	fi
+} > "${LIST}"
+
+SCRATCH="${WORK}/scratch"
+mkdir -p "${SCRATCH}/usr"
+cp "${REPO_DIR}/usr/gen_initramfs.sh" "${SCRATCH}/usr/"
+cp "${REPO_DIR}/usr/gen_init_cpio.c" "${SCRATCH}/usr/"
+(
+	cd "${SCRATCH}/usr"
+	cc -O2 -o gen_init_cpio gen_init_cpio.c
+)
+
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "${REPO_DIR}" log -1 --format=%ct 2>/dev/null || echo 1796494800)}"
+echo "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" | tee -a "${LOG}"
+run "generate initramfs" env -C "${SCRATCH}" \
+	"${REPO_DIR}/usr/gen_initramfs.sh" -o "${WORK}/initramfs.cpio" \
+	-d "@${SOURCE_DATE_EPOCH}" -u squash -g squash "${LIST}"
+gzip -9 -n -c "${WORK}/initramfs.cpio" > "${WORK}/initramfs.cpio.gz"
+echo "initramfs.cpio.gz sha256: $(sha256_of "${WORK}/initramfs.cpio.gz")" | tee -a "${LOG}"
+
+step "configuring and building kernel"
+KBUILD="${OUTDIR}/kbuild"
+mkdir -p "${KBUILD}"
+run "make ${DEFCONFIG}" make -C "${REPO_DIR}" O="${KBUILD}" \
+	ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- "${DEFCONFIG}"
+
+cp "${WORK}/initramfs.cpio.gz" "${KBUILD}/initramfs.cpio.gz"
+run "scripts/config --set-str INITRAMFS_SOURCE" \
+	"${REPO_DIR}/scripts/config" --file "${KBUILD}/.config" \
+	--set-str INITRAMFS_SOURCE "initramfs.cpio.gz"
+run "make olddefconfig" make -C "${REPO_DIR}" O="${KBUILD}" \
+	ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+export KBUILD_BUILD_VERSION=1
+export KBUILD_BUILD_TIMESTAMP="${SOURCE_DATE_EPOCH}"
+export KBUILD_BUILD_USER="p3s-rescue"
+export KBUILD_BUILD_HOST="p3s-rescue"
+export LOCALVERSION=""
+
+run "make dtbs" make -C "${REPO_DIR}" O="${KBUILD}" \
+	ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"${JOBS}" dtbs
+run "make Image" make -C "${REPO_DIR}" O="${KBUILD}" \
+	ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"${JOBS}" Image
+
+IMAGE="${KBUILD}/arch/arm64/boot/Image"
+DTB="${KBUILD}/arch/arm64/boot/dts/exynos/exynos2100-p3s.dtb"
+
+step "build results"
+{
+	echo "Image:      ${IMAGE}"
+	echo "  size:     $(stat -c %s "${IMAGE}") bytes"
+	echo "  sha256:   $(sha256_of "${IMAGE}")"
+	echo "DTB:        ${DTB}"
+	echo "  size:     $(stat -c %s "${DTB}") bytes"
+	echo "  sha256:   $(sha256_of "${DTB}")"
+	echo "initramfs:  ${WORK}/initramfs.cpio.gz"
+	echo "  size:     $(stat -c %s "${WORK}/initramfs.cpio.gz") bytes"
+	echo "  sha256:   $(sha256_of "${WORK}/initramfs.cpio.gz")"
+	echo "  cpio:     $(sha256_of "${WORK}/initramfs.cpio")"
+	echo "log:        ${LOG}"
+} | tee "${OUTDIR}/build-record.txt" | tee -a "${LOG}"
+
+step "done"

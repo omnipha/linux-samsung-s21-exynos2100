@@ -1,0 +1,143 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
+#
+# Verify the p3s rescue build artifacts on the build host.
+#
+# Usage:
+#   p3s-rescue/scripts/verify.sh [OUTDIR]
+
+set -uo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+RESCUE_DIR=$(cd -- "${SCRIPT_DIR}/.." && pwd)
+REPO_DIR=$(cd -- "${RESCUE_DIR}/.." && pwd)
+OUTDIR="${1:-${P3S_OUTDIR:-/tmp/p3s-out}}"
+KBUILD="${OUTDIR}/kbuild"
+WORK="${OUTDIR}/work"
+IMAGE="${KBUILD}/arch/arm64/boot/Image"
+DTB="${KBUILD}/arch/arm64/boot/dts/exynos/exynos2100-p3s.dtb"
+INITRAMFS="${WORK}/initramfs.cpio.gz"
+
+FAIL=0
+PASS=0
+
+ok()   { echo "PASS: $*"; PASS=$((PASS+1)); }
+bad()  { echo "FAIL: $*"; FAIL=$((FAIL+1)); }
+
+section() { echo; echo "### $*"; }
+
+section "artifacts exist"
+for f in "${IMAGE}" "${DTB}" "${INITRAMFS}" "${OUTDIR}/build-record.txt"; do
+	if [ -s "$f" ]; then ok "exists: ${f##*/}"; else bad "missing: $f"; fi
+done
+
+IMG_SIZE=$(stat -c %s "${IMAGE}" 2>/dev/null || echo 0)
+# sboot loads Image at 0x80008000 and dtb at 0x81f00000 (30.97 MiB window)
+if [ "${IMG_SIZE}" -gt 0 ] && [ "${IMG_SIZE}" -lt 29360128 ]; then
+	ok "Image size ${IMG_SIZE} bytes fits below 0x81f00000 DTB load address"
+else
+	bad "Image size ${IMG_SIZE} bytes exceeds safe 28 MiB window"
+fi
+
+section "kernel config"
+CONFIG="${KBUILD}/.config"
+require_cfg() {
+	local sym="$1" want="${2:-y}"
+	local got
+	got=$(grep -E "^CONFIG_${sym}=" "${CONFIG}" 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '"')
+	if [ "${got}" = "${want}" ]; then
+		ok "CONFIG_${sym}=${want}"
+	else
+		bad "CONFIG_${sym}: want ${want}, got '${got:-<unset>}'"
+	fi
+}
+
+for s in ARCH_EXYNOS BUILTIN_DTB INITRAMFS_FORCE CMDLINE_FORCE \
+         EXYNOS_ACPM_PROTOCOL REGULATOR_S2MPS2X_ACPM EXYNOS_PM_DOMAINS \
+         PINCTRL_SAMSUNG PINCTRL_EXYNOS_ARM64 \
+         USB_GADGET USB_CONFIGFS USB_CONFIGFS_NCM USB_CONFIGFS_RNDIS \
+         USB_CONFIGFS_ACM U_SERIAL_CONSOLE USB_DWC3 USB_DWC3_GADGET \
+         USB_DWC3_EXYNOS PHY_EXYNOS5_USBDRD \
+         NET PACKET UNIX INET DEVTMPFS TMPFS BLK_DEV_INITRD RD_GZIP \
+         DRM DRM_SIMPLEDRM DRM_FBDEV_EMULATION FB FRAMEBUFFER_CONSOLE \
+         FONTS FONT_TER16x32 INPUT_EVDEV KEYBOARD_GPIO \
+         PSTORE PSTORE_CONSOLE PSTORE_PMSG PSTORE_RAM IKCONFIG IKCONFIG_PROC; do
+	require_cfg "$s" y
+done
+require_cfg BUILTIN_DTB_NAME "exynos/exynos2100-p3s"
+require_cfg BUILTIN_DTB_COMPAT "samsung,p3s"
+require_cfg LOCALVERSION "-p3s-rescue"
+if grep -qE "^CONFIG_MODULES=y" "${CONFIG}" 2>/dev/null; then
+	bad "CONFIG_MODULES=y (must be built-in only)"
+else
+	ok "CONFIG_MODULES is not set"
+fi
+
+section "embedded initramfs and DTB"
+if cmp -s "${KBUILD}/initramfs.cpio.gz" "${INITRAMFS}" \
+   && cmp -s "${KBUILD}/usr/initramfs_inc_data" "${INITRAMFS}"; then
+	ok "initramfs archive embedded into Image verbatim"
+else
+	bad "embedded initramfs differs from ${INITRAMFS}"
+fi
+
+aarch64-linux-gnu-nm "${KBUILD}/vmlinux" > "${OUTDIR}/verify-vmlinux.syms" 2>/dev/null || true
+if grep -q "__dtb_exynos2100_p3s_begin" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux embeds __dtb_exynos2100_p3s_begin"
+else
+	bad "vmlinux missing __dtb_exynos2100_p3s_begin"
+fi
+
+dtc -I dtb -O dts "${DTB}" > "${OUTDIR}/verify-dtb.dts" 2>/dev/null || true
+if grep -q 'compatible = "simple-framebuffer"' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB has simple-framebuffer"
+else
+	bad "DTB missing simple-framebuffer"
+fi
+
+section "initramfs contents"
+CPIO_DIR=$(mktemp -d)
+(cd "${CPIO_DIR}" && gzip -dc "${INITRAMFS}" | cpio -idm --no-absolute-filenames >/dev/null 2>&1)
+for f in init bin/busybox usr/sbin/dropbear usr/bin/dropbearkey usr/bin/sudo \
+         usr/lib/p3s-gadget.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
+         usr/bin/rescue-telnet usr/sbin/p3s-blockmap etc/rescue.conf etc/sudoers; do
+	if [ -e "${CPIO_DIR}/${f}" ]; then
+		ok "cpio has /${f}"
+	else
+		bad "cpio missing /${f}"
+	fi
+done
+if grep -q 'RESCUE_NCM_ADDR="172.16.42.2"' "${CPIO_DIR}/etc/rescue.conf" \
+   && grep -q "0x18d1" "${CPIO_DIR}/usr/lib/p3s-gadget.sh" \
+   && grep -q "0x4ee2" "${CPIO_DIR}/usr/lib/p3s-gadget.sh"; then
+	ok "gadget configured for 18d1:4ee2 and NCM 172.16.42.2"
+else
+	bad "gadget VID:PID or NCM IP mismatch"
+fi
+rm -rf "${CPIO_DIR}"
+
+section "p3s-gadget.sh host simulation"
+SIM_DIR=$(mktemp -d)
+mkdir -p "${SIM_DIR}/cfg/usb_gadget" "${SIM_DIR}/udc/10e00000.usb"
+cat <<'EOF' > "${SIM_DIR}/run-sim.sh"
+#!/bin/sh
+set -e
+export P3S_CONFIGFS="$1/cfg"
+export P3S_UDC_DIR="$1/udc"
+export P3S_LOG="$1/gadget.log"
+export P3S_BIND_TRIES=1
+export P3S_UDC_TRIES=1
+. "$2"
+p3s_gadget_setup
+echo "status=$P3S_GADGET_STATUS stage=$P3S_GADGET_STAGE udc=$P3S_GADGET_UDC linked=$P3S_GADGET_LINKED"
+EOF
+if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" | grep -q "status=0 stage=bound udc=10e00000.usb"; then
+	ok "p3s-gadget.sh binds ACM+NCM+RNDIS to fake UDC"
+else
+	bad "p3s-gadget.sh simulation failed"
+fi
+rm -rf "${SIM_DIR}"
+
+echo
+echo "Summary: ${PASS} passed, ${FAIL} failed"
+[ "${FAIL}" -eq 0 ]
