@@ -3,7 +3,6 @@
 #include <linux/aperture.h>
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
-#include <linux/io.h>
 #include <linux/minmax.h>
 #include <linux/of_address.h>
 #include <linux/of_clk.h>
@@ -922,53 +921,6 @@ static int simpledrm_pm_resume(struct device *dev)
 
 static DEFINE_SIMPLE_DEV_PM_OPS(simpledrm_pm_ops, simpledrm_pm_suspend, simpledrm_pm_resume);
 
-/* Exynos 2100 DECON0 registers (cal_2100/regs-decon.h) */
-#define EXYNOS_DECON_GLOBAL_CON		0x0020
-#define EXYNOS_DECON_GLOBAL_EN		BIT(1)
-#define EXYNOS_DECON_HW_TRIG_MASK	BIT(4)
-#define EXYNOS_DECON_HW_TRIG_EN		BIT(0)
-
-static void simpledrm_unmask_exynos_decon(struct platform_device *pdev)
-{
-	struct device_node *np = pdev->dev.of_node;
-	u32 vals[3];
-	phys_addr_t phys;
-	void __iomem *base;
-	u32 global, trig, new_trig;
-
-	if (!np || of_property_read_u32_array(np, "samsung,decon-trig", vals, 3))
-		return;
-
-	phys = ((phys_addr_t)vals[0] << 32) | vals[1];
-	base = ioremap(phys, 0x100);
-	if (!base) {
-		dev_warn(&pdev->dev, "failed to map DECON0 at %pa\n", &phys);
-		return;
-	}
-
-	global = readl(base + EXYNOS_DECON_GLOBAL_CON);
-	if (!(global & EXYNOS_DECON_GLOBAL_EN)) {
-		dev_warn(&pdev->dev, "DECON0 disabled (GLOBAL_CON=0x%08x)\n", global);
-		goto out_unmap;
-	}
-
-	trig = readl(base + vals[2]);
-	if ((trig & EXYNOS_DECON_HW_TRIG_MASK) || !(trig & EXYNOS_DECON_HW_TRIG_EN)) {
-		new_trig = (trig & ~EXYNOS_DECON_HW_TRIG_MASK) | EXYNOS_DECON_HW_TRIG_EN;
-		writel(new_trig, base + vals[2]);
-		dev_info(&pdev->dev,
-			 "DECON0 TE trigger unmasked (GLOBAL_CON=0x%08x TRIG=0x%08x -> 0x%08x)\n",
-			 global, trig, readl(base + vals[2]));
-	} else {
-		dev_info(&pdev->dev,
-			 "DECON0 TE trigger active (GLOBAL_CON=0x%08x TRIG=0x%08x)\n",
-			 global, trig);
-	}
-
-out_unmap:
-	iounmap(base);
-}
-
 static int simpledrm_probe(struct platform_device *pdev)
 {
 	struct simpledrm_device *sdev;
@@ -991,8 +943,6 @@ static int simpledrm_probe(struct platform_device *pdev)
 		return PTR_ERR(sdev);
 	sysfb = &sdev->sysfb;
 	dev = &sysfb->dev;
-
-	simpledrm_unmask_exynos_decon(pdev);
 
 	ret = drm_dev_register(dev, 0);
 	if (ret)

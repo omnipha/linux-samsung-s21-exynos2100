@@ -133,14 +133,6 @@
 		};
 	};
 
-	/* Fixed until there is a CMU_PERIC0 driver; enabled by the boot firmware. */
-	clk_usi_200m: clock-usi-200m {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <200000000>;
-		clock-output-names = "usi_200m";
-	};
-
 	/* Fixed until there is a CMU_APM driver; enabled by the boot firmware. */
 	clk_apm_mbox: clock-apm-mbox {
 		compatible = "fixed-clock";
@@ -308,45 +300,6 @@
 				#gpio-cells = <2>;
 				interrupt-controller;
 				#interrupt-cells = <2>;
-			};
-
-			hsi2c_2_bus: hsi2c-2-bus-pins {
-				samsung,pins = "gpp1-0", "gpp1-1";
-				samsung,pin-function = <2>;
-				samsung,pin-pud = <0>;
-				samsung,pin-drv = <0>;
-			};
-		};
-
-		sysreg_peric0: syscon@10421000 {
-			compatible = "samsung,exynos2100-sysreg-peri", "syscon";
-			reg = <0x10421000 0x100>;
-		};
-
-		usi_2: usi@105700c0 {
-			compatible = "samsung,exynos850-usi";
-			reg = <0x105700c0 0x20>;
-			samsung,sysreg = <&sysreg_peric0 0x0c>;
-			samsung,mode = <USI_MODE_I2C>;
-			clocks = <&clk_usi_200m>, <&clk_usi_200m>;
-			clock-names = "pclk", "ipclk";
-			#address-cells = <1>;
-			#size-cells = <1>;
-			ranges;
-			status = "disabled";
-
-			hsi2c_2: i2c@10570000 {
-				compatible = "samsung,exynosautov9-hsi2c";
-				reg = <0x10570000 0xc0>;
-				interrupts = <GIC_SPI 518 IRQ_TYPE_LEVEL_HIGH>;
-				clocks = <&clk_usi_200m>, <&clk_usi_200m>;
-				clock-names = "hsi2c", "hsi2c_pclk";
-				pinctrl-names = "default";
-				pinctrl-0 = <&hsi2c_2_bus>;
-				clock-frequency = <400000>;
-				#address-cells = <1>;
-				#size-cells = <0>;
-				status = "disabled";
 			};
 		};
 

@@ -11,7 +11,6 @@
 
 #include <linux/kernel.h>
 #include <linux/module.h>
-#include <linux/p3s_diag.h>
 #include <linux/gfp.h>
 #include <linux/device.h>
 #include <linux/ctype.h>
@@ -1197,7 +1196,6 @@ struct net_device *gether_connect(struct gether *link)
 		spin_unlock(&dev->lock);
 
 		netif_carrier_on(dev->net);
-		p3s_band(2560, 0xff00ff7f); /* C7: spring green, USB carrier on */
 		if (netif_running(dev->net))
 			eth_start(dev, GFP_ATOMIC);
 

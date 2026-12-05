@@ -33,7 +33,6 @@
 #include <linux/sched/task.h>
 #include <linux/scs.h>
 #include <linux/mm.h>
-#include <linux/p3s_diag.h>
 
 #include <asm/acpi.h>
 #include <asm/fixmap.h>
@@ -344,7 +343,6 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 * point to zero page to avoid speculatively fetching new entries.
 	 */
 	cpu_uninstall_idmap();
-	p3s_mark_idmap_gone();
 
 	xen_early_init();
 	efi_init();
@@ -359,7 +357,6 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	arm64_memblock_init();
 
 	paging_init();
-	p3s_mark_linear_ready();
 
 	acpi_table_upgrade();
 
