@@ -1,11 +1,16 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0
-# Sync storage and request reboot.
-echo "p3s-reboot-recovery: syncing and requesting reboot..."
+# Sync storage and request reboot to recovery (or specified mode) via RESTART2.
+MODE="${1:-recovery}"
+echo "p3s-reboot-recovery: syncing and requesting reboot (${MODE})..."
 sync
 
+if [ -x /usr/sbin/p3s-reboot-mode ]; then
+    exec /usr/sbin/p3s-reboot-mode "${MODE}"
+fi
+
 if command -v reboot >/dev/null 2>&1; then
-    reboot recovery 2>/dev/null || reboot -f 2>/dev/null || busybox reboot -f
+    reboot "${MODE}" 2>/dev/null || reboot -f 2>/dev/null || busybox reboot -f
 else
     echo b > /proc/sysrq-trigger
 fi

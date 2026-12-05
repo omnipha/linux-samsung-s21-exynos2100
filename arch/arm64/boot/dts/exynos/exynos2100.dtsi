@@ -677,6 +677,21 @@
 				mask = <0x100>;
 				value = <0x0>;
 			};
+
+			/*
+			 * Samsung reboot mode from vendor p3s DTBO (sec-reboot
+			 * panic-inform = <0x80c>), verified against TWRP
+			 * recovery_dtbo and android_kernel_samsung_universal2100
+			 * drivers/samsung/sec_reboot.c (SEC_RESET_REASON_*).
+			 */
+			reboot_mode: reboot-mode {
+				compatible = "syscon-reboot-mode";
+				offset = <0x80c>;
+				mode-normal = <0x12345600>;
+				mode-download = <0x12345601>;
+				mode-recovery = <0x12345604>;
+				mode-bootloader = <0x1234560d>;
+			};
 		};
 
 		pd_hsi0: power-domain@15862480 {
