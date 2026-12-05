@@ -1,0 +1,5 @@
+# /etc/sudoers - sudo-rs configuration for the p3s rescue image.
+#
+# sudo-rs requires an active @includedir and root/0440 permissions on
+# /etc/sudoers and /etc/sudoers.d/*.
+@includedir /etc/sudoers.d
