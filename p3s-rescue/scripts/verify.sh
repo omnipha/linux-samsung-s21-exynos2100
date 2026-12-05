@@ -55,7 +55,7 @@ require_cfg() {
 for s in ARCH_EXYNOS ARM64_VA_BITS_48 BUILTIN_DTB BUILTIN_DTB_FORCE INITRAMFS_FORCE CMDLINE_FORCE \
          EXYNOS_ACPM_PROTOCOL REGULATOR_S2MPS2X_ACPM EXYNOS_PM_DOMAINS \
          PINCTRL_SAMSUNG PINCTRL_EXYNOS_ARM64 \
-         USB_GADGET USB_CDC_COMPOSITE USB_CONFIGFS USB_CONFIGFS_NCM USB_CONFIGFS_RNDIS \
+         USB_GADGET USB_CONFIGFS USB_CONFIGFS_NCM USB_CONFIGFS_RNDIS \
          USB_CONFIGFS_ACM U_SERIAL_CONSOLE USB_DWC3 USB_DWC3_DUAL_ROLE \
          USB_DWC3_EXYNOS PHY_EXYNOS5_USBDRD USB_ROLE_SWITCH USB_XHCI_HCD \
          TYPEC TYPEC_MAX77705 I2C_EXYNOS5 EXYNOS_USI CHARGER_MAX77705 \
@@ -70,10 +70,10 @@ require_cfg ARM64_TEXT_OFFSET "0x80000"
 require_cfg BUILTIN_DTB_NAME "exynos/exynos2100-p3s"
 require_cfg BUILTIN_DTB_COMPAT "samsung,p3s"
 require_cfg LOCALVERSION "-p3s-rescue"
-if grep -qE "^CONFIG_MODULES=y" "${CONFIG}" 2>/dev/null; then
-	bad "CONFIG_MODULES=y (must be built-in only)"
+if grep -qE "^CONFIG_USB_CDC_COMPOSITE=y" "${CONFIG}" 2>/dev/null; then
+	bad "CONFIG_USB_CDC_COMPOSITE=y (conflicts with 18d1:4ee2 ConfigFS NCM+ACM gadget)"
 else
-	ok "CONFIG_MODULES is not set"
+	ok "CONFIG_USB_CDC_COMPOSITE is not set (18d1:4ee2 ConfigFS uncontested)"
 fi
 
 section "embedded initramfs and DTB"
@@ -141,13 +141,18 @@ if grep -q "eth_note_gadget" "${OUTDIR}/verify-vmlinux.syms"; then
 else
 	bad "vmlinux missing u_ether eth_note_gadget guard"
 fi
+if grep -qE "^CONFIG_MODULES=y" "${CONFIG}" 2>/dev/null; then
+	bad "CONFIG_MODULES=y (must be built-in only)"
+else
+	ok "CONFIG_MODULES is not set"
+fi
 if grep -q "p3s_band_early" "${OUTDIR}/verify-vmlinux.syms" \
    && grep -q "p3s_late_init" "${OUTDIR}/verify-vmlinux.syms" \
    && grep -q "p3s_band" "${OUTDIR}/verify-vmlinux.syms" \
-   && grep -q "cdc_bind" "${OUTDIR}/verify-vmlinux.syms"; then
-	ok "vmlinux includes p3s_diag milestone ladder and early g_cdc gadget"
+   && ! grep -q "cdc_bind" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes p3s_diag milestone ladder and leaves UDC uncontested for 18d1:4ee2 ConfigFS"
 else
-	bad "vmlinux missing p3s_diag milestone symbols or cdc_bind"
+	bad "vmlinux missing p3s_diag milestone symbols or unexpectedly includes legacy cdc_bind"
 fi
 if grep -q "dma_set_mask_and_coherent" "${REPO_DIR}/drivers/gpu/drm/sysfb/simpledrm.c" \
    && grep -q "simpledrm_unmask_exynos_decon" "${REPO_DIR}/drivers/gpu/drm/sysfb/simpledrm.c"; then
