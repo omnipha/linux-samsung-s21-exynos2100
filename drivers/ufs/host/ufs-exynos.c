@@ -13,6 +13,7 @@
 #include <linux/arm-smccc.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/dma-mapping.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
@@ -20,6 +21,9 @@
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
+#include <linux/regulator/consumer.h>
+#include <linux/slab.h>
+#include <linux/workqueue.h>
 
 #include <ufs/ufshcd.h>
 #include "ufshcd-pltfrm.h"
@@ -101,6 +105,7 @@
 #define UFS_EXYNOSAUTOV920_RD_SHARABLE	BIT(2)
 #define UFS_EXYNOSAUTOV920_SHARABLE	(UFS_EXYNOSAUTOV920_WR_SHARABLE |\
 					 UFS_EXYNOSAUTOV920_RD_SHARABLE)
+#define UFS_EXYNOS2100_SHARABLE		(BIT(21) | BIT(20))
 #define UFS_GS101_WR_SHARABLE		BIT(1)
 #define UFS_GS101_RD_SHARABLE		BIT(0)
 #define UFS_GS101_SHARABLE		(UFS_GS101_WR_SHARABLE | \
@@ -230,8 +235,9 @@ static int gs101_ufs_drv_init(struct exynos_ufs *ufs)
 	struct ufs_hba *hba = ufs->hba;
 	u32 reg;
 
-	/* Enable WriteBooster */
-	hba->caps |= UFSHCD_CAP_WB_EN;
+	/* Enable WriteBooster unless DT forces read-only mode */
+	if (!of_property_read_bool(hba->dev->of_node, "samsung,ufs-read-only"))
+		hba->caps |= UFSHCD_CAP_WB_EN;
 
 	/* Enable clock gating and hibern8 */
 	hba->caps |= UFSHCD_CAP_CLK_GATING | UFSHCD_CAP_HIBERN8_WITH_CLK_GATING;
@@ -899,7 +905,12 @@ static void exynos_ufs_config_sync_pattern_mask(struct exynos_ufs *ufs,
 
 static u32 exynos_ufs_get_hs_gear(struct ufs_hba *hba)
 {
+	u32 limit_gear;
 	u8 major;
+
+	if (hba->dev->of_node &&
+	    !of_property_read_u32(hba->dev->of_node, "limit-hs-gear", &limit_gear))
+		return limit_gear;
 
 	major = FIELD_GET(UFS_HW_VER_MAJOR_MASK, hba->ufs_version);
 
@@ -1833,6 +1844,8 @@ static int exynos_ufs_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
 	if (!ufshcd_is_link_active(hba))
 		phy_power_on(ufs->phy);
 
+	/* sysreg IOCC shareability may be lost across SoC sleep */
+	exynos_ufs_shareability(ufs);
 	exynos_ufs_config_smu(ufs);
 	exynos_ufs_fmp_resume(hba);
 	return 0;
@@ -2101,10 +2114,30 @@ static int gs101_ufs_pre_pwr_change(struct exynos_ufs *ufs,
 	return 0;
 }
 
+static int exynos_ufs_set_dma_mask(struct ufs_hba *hba)
+{
+	/*
+	 * Exynos 2100 has highmem banks above 4 GiB (0x880000000+). Clamp UFS
+	 * DMA to 32 bits with SWIOTLB bounce buffers to avoid AXI bus fatal
+	 * errors (saved_err 0x20000), matching the Exynos 990 fix.
+	 */
+	if (of_device_is_compatible(hba->dev->of_node, "samsung,exynos2100-ufs")) {
+		dev_info(hba->dev, "UFS DMA mask 32\n");
+		return dma_set_mask_and_coherent(hba->dev, DMA_BIT_MASK(32));
+	}
+
+	if (hba->capabilities & MASK_64_ADDRESSING_SUPPORT) {
+		if (!dma_set_mask_and_coherent(hba->dev, DMA_BIT_MASK(64)))
+			return 0;
+	}
+	return dma_set_mask_and_coherent(hba->dev, DMA_BIT_MASK(32));
+}
+
 static const struct ufs_hba_variant_ops ufs_hba_exynos_ops = {
 	.name				= "exynos_ufs",
 	.init				= exynos_ufs_init,
 	.exit				= exynos_ufs_exit,
+	.set_dma_mask			= exynos_ufs_set_dma_mask,
 	.hce_enable_notify		= exynos_ufs_hce_enable_notify,
 	.link_startup_notify		= exynos_ufs_link_startup_notify,
 	.negotiate_pwr_mode		= exynos_ufs_negotiate_pwr_mode,
@@ -2124,6 +2157,66 @@ static struct ufs_hba_variant_ops ufs_hba_exynosauto_vh_ops = {
 	.link_startup_notify		= exynosauto_ufs_vh_link_startup_notify,
 };
 
+struct exynos_ufs_async_probe {
+	struct work_struct work;
+	struct platform_device *pdev;
+	const struct ufs_hba_variant_ops *vops;
+};
+
+static int exynos_ufs_check_deps(struct device *dev)
+{
+	struct clk *clk;
+	struct phy *phy;
+	struct regulator *reg;
+	struct regmap *sysreg;
+
+	clk = clk_get(dev, "core_clk");
+	if (IS_ERR(clk))
+		return PTR_ERR(clk);
+	clk_put(clk);
+
+	clk = clk_get(dev, "sclk_unipro_main");
+	if (IS_ERR(clk))
+		return PTR_ERR(clk);
+	clk_put(clk);
+
+	phy = phy_get(dev, "ufs-phy");
+	if (IS_ERR(phy))
+		return PTR_ERR(phy);
+	phy_put(dev, phy);
+
+	reg = regulator_get_optional(dev, "vcc");
+	if (IS_ERR(reg)) {
+		if (PTR_ERR(reg) != -ENODEV)
+			return PTR_ERR(reg);
+	} else {
+		regulator_put(reg);
+	}
+
+	sysreg = syscon_regmap_lookup_by_phandle(dev->of_node, "samsung,sysreg");
+	if (PTR_ERR(sysreg) == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+
+	return 0;
+}
+
+static void exynos_ufs_async_probe_work(struct work_struct *work)
+{
+	struct exynos_ufs_async_probe *ap =
+		container_of(work, struct exynos_ufs_async_probe, work);
+	struct platform_device *pdev = ap->pdev;
+	const struct ufs_hba_variant_ops *vops = ap->vops;
+	struct device *dev = &pdev->dev;
+	int err;
+
+	kfree(ap);
+
+	err = ufshcd_pltfrm_init(pdev, vops);
+	if (err)
+		dev_err(dev, "ufshcd_pltfrm_init() failed %d (USB/SSH unaffected)\n",
+			err);
+}
+
 static int exynos_ufs_probe(struct platform_device *pdev)
 {
 	int err;
@@ -2131,9 +2224,27 @@ static int exynos_ufs_probe(struct platform_device *pdev)
 	const struct ufs_hba_variant_ops *vops = &ufs_hba_exynos_ops;
 	const struct exynos_ufs_drv_data *drv_data =
 		device_get_match_data(dev);
+	struct exynos_ufs_async_probe *ap;
 
 	if (drv_data && drv_data->vops)
 		vops = drv_data->vops;
+
+	if (of_device_is_compatible(dev->of_node, "samsung,exynos2100-ufs")) {
+		err = exynos_ufs_check_deps(dev);
+		if (err)
+			return err;
+
+		ap = kzalloc(sizeof(*ap), GFP_KERNEL);
+		if (!ap)
+			return -ENOMEM;
+
+		ap->pdev = pdev;
+		ap->vops = vops;
+		INIT_WORK(&ap->work, exynos_ufs_async_probe_work);
+		dev_info(dev, "scheduling non-blocking async UFS probe\n");
+		queue_work(system_unbound_wq, &ap->work);
+		return 0;
+	}
 
 	err = ufshcd_pltfrm_init(pdev, vops);
 	if (err)
@@ -2144,7 +2255,8 @@ static int exynos_ufs_probe(struct platform_device *pdev)
 
 static void exynos_ufs_remove(struct platform_device *pdev)
 {
-	ufshcd_pltfrm_remove(pdev);
+	if (platform_get_drvdata(pdev))
+		ufshcd_pltfrm_remove(pdev);
 }
 
 static struct exynos_ufs_uic_attr exynos7_uic_attr = {
@@ -2275,6 +2387,25 @@ static const struct exynos_ufs_drv_data fsd_ufs_drvs = {
 	.suspend                = fsd_ufs_suspend,
 };
 
+static const struct exynos_ufs_drv_data exynos2100_ufs_drvs = {
+	.uic_attr		= &gs101_uic_attr,
+	.quirks			= UFSHCD_QUIRK_PRDT_BYTE_GRAN |
+				  UFSHCI_QUIRK_SKIP_RESET_INTR_AGGR |
+				  UFSHCI_QUIRK_BROKEN_REQ_LIST_CLR |
+				  UFSHCD_QUIRK_BROKEN_OCS_FATAL_ERROR |
+				  UFSHCI_QUIRK_SKIP_MANUAL_WB_FLUSH_CTRL |
+				  UFSHCD_QUIRK_SKIP_DEF_UNIPRO_TIMEOUT_SETTING,
+	.opts			= EXYNOS_UFS_OPT_SKIP_CONFIG_PHY_ATTR |
+				  EXYNOS_UFS_OPT_UFSPR_SECURE |
+				  EXYNOS_UFS_OPT_TIMER_TICK_SELECT,
+	.iocc_mask		= UFS_EXYNOS2100_SHARABLE,
+	.drv_init		= gs101_ufs_drv_init,
+	.pre_link		= gs101_ufs_pre_link,
+	.post_link		= gs101_ufs_post_link,
+	.pre_pwr_change		= gs101_ufs_pre_pwr_change,
+	.suspend		= gs101_ufs_suspend,
+};
+
 static const struct exynos_ufs_drv_data gs101_ufs_drvs = {
 	.uic_attr		= &gs101_uic_attr,
 	.quirks			= UFSHCD_QUIRK_PRDT_BYTE_GRAN |
@@ -2310,6 +2441,8 @@ static const struct exynos_ufs_drv_data exynosautov920_ufs_drvs = {
 };
 
 static const struct of_device_id exynos_ufs_of_match[] = {
+	{ .compatible = "samsung,exynos2100-ufs",
+	  .data	      = &exynos2100_ufs_drvs },
 	{ .compatible = "google,gs101-ufs",
 	  .data	      = &gs101_ufs_drvs },
 	{ .compatible = "samsung,exynos7-ufs",

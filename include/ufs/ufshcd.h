@@ -1250,6 +1250,7 @@ struct ufs_hba {
 	unsigned int nr_hw_queues;
 	unsigned int nr_queues[HCTX_MAX_TYPES];
 	bool complete_put;
+	bool force_ro;
 	bool scsi_host_added;
 	bool mcq_sup;
 	bool lsdb_sup;

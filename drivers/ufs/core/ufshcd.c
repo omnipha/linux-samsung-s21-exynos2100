@@ -3089,6 +3089,29 @@ static int ufshcd_init_cmd_priv(struct Scsi_Host *host, struct scsi_cmnd *cmd)
  *
  * Return: 0 for success, non-zero in case of failure.
  */
+static bool ufshcd_is_write_cdb(u8 op)
+{
+	switch (op) {
+	case WRITE_6:
+	case WRITE_10:
+	case WRITE_12:
+	case WRITE_16:
+	case WRITE_VERIFY:
+	case WRITE_VERIFY_16:
+	case WRITE_SAME:
+	case WRITE_SAME_16:
+	case UNMAP:
+	case FORMAT_UNIT:
+	case WRITE_LONG:
+	case WRITE_LONG_2:
+	case WRITE_BUFFER:
+	case SECURITY_PROTOCOL_OUT:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 					       struct scsi_cmnd *cmd)
 {
@@ -3096,6 +3119,15 @@ static enum scsi_qc_status ufshcd_queuecommand(struct Scsi_Host *host,
 	int tag = scsi_cmd_to_rq(cmd)->tag;
 	int err = 0;
 	struct ufs_hw_queue *hwq = NULL;
+
+	if (hba->force_ro && ufshcd_is_write_cdb(cmd->cmnd[0])) {
+		dev_warn_ratelimited(hba->dev,
+				     "blocked write CDB 0x%02x (read-only mode)\n",
+				     cmd->cmnd[0]);
+		scsi_build_sense(cmd, 0, DATA_PROTECT, 0x27, 0x00);
+		scsi_done(cmd);
+		return 0;
+	}
 
 	switch (hba->ufshcd_state) {
 	case UFSHCD_STATE_OPERATIONAL:
@@ -11207,6 +11239,11 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 
 	/* Get Interrupt bit mask per version */
 	hba->intr_mask = ufshcd_get_intr_mask(hba);
+
+	hba->force_ro = dev->of_node &&
+		of_property_read_bool(dev->of_node, "samsung,ufs-read-only");
+	if (hba->force_ro)
+		dev_info(dev, "UFS read-only guard active: write CDBs blocked\n");
 
 	err = ufshcd_set_dma_mask(hba);
 	if (err) {
