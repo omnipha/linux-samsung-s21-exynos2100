@@ -2875,8 +2875,32 @@ static const struct exynos5_usbdrd_phy_drvdata gs101_usbd31rd_phy = {
 	.n_regulators			= ARRAY_SIZE(gs101_regulator_names),
 };
 
+/*
+ * Exynos 2100: same USB 3.1 DRD PHY block (ctrl/PCS/PMA) as gs101, PMU
+ * isolation control for the USB2 and USBDP parts at 0x72c / 0x730.
+ */
+#define EXYNOS2100_PHY_CTRL_USB20		0x72c
+#define EXYNOS2100_PHY_CTRL_USBDP		0x730
+
+static const struct exynos5_usbdrd_phy_drvdata exynos2100_usbd31rd_phy = {
+	.phy_cfg			= phy_cfg_gs101,
+	.phy_tunes			= gs101_tunes,
+	.phy_ops			= &gs101_usbdrd_phy_ops,
+	.pmu_offset_usbdrd0_phy		= EXYNOS2100_PHY_CTRL_USB20,
+	.pmu_offset_usbdrd0_phy_ss	= EXYNOS2100_PHY_CTRL_USBDP,
+	.clk_names			= gs101_clk_names,
+	.n_clks				= ARRAY_SIZE(gs101_clk_names),
+	.core_clk_names			= exynos5_core_clk_names,
+	.n_core_clks			= ARRAY_SIZE(exynos5_core_clk_names),
+	.regulator_names		= gs101_regulator_names,
+	.n_regulators			= ARRAY_SIZE(gs101_regulator_names),
+};
+
 static const struct of_device_id exynos5_usbdrd_phy_of_match[] = {
 	{
+		.compatible = "samsung,exynos2100-usb31drd-phy",
+		.data = &exynos2100_usbd31rd_phy
+	}, {
 		.compatible = "google,gs101-usb31drd-phy",
 		.data = &gs101_usbd31rd_phy
 	}, {

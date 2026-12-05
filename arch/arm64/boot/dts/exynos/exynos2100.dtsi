@@ -141,6 +141,21 @@
 		clock-output-names = "apm_mbox_pclk";
 	};
 
+	/* HSI0 clocks as left on by the boot firmware; no CMU_HSI0 driver yet. */
+	clk_hsi0_26m: clock-hsi0-26m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+		clock-output-names = "hsi0_usb_ref";
+	};
+
+	clk_hsi0_bus: clock-hsi0-bus {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <177000000>;
+		clock-output-names = "hsi0_bus";
+	};
+
 	firmware {
 		acpm_ipc: power-management {
 			compatible = "samsung,exynos2100-acpm-ipc";
@@ -420,6 +435,35 @@
 			compatible = "samsung,exynos2100-pd";
 			reg = <0x15862480 0x20>;
 			#power-domain-cells = <0>;
+		};
+
+		usbdrd_phy: phy@10c00000 {
+			compatible = "samsung,exynos2100-usb31drd-phy";
+			reg = <0x10c00000 0x200>,
+			      <0x10af0000 0x800>,
+			      <0x10ae0000 0x2800>;
+			reg-names = "phy", "pcs", "pma";
+			clocks = <&clk_hsi0_bus>, <&clk_hsi0_26m>, <&clk_hsi0_bus>,
+				 <&clk_hsi0_bus>, <&clk_hsi0_bus>;
+			clock-names = "phy", "ref", "ctrl_aclk", "ctrl_pclk", "scl_pclk";
+			#phy-cells = <1>;
+			power-domains = <&pd_hsi0>;
+			samsung,pmu-syscon = <&pmu_system_controller>;
+			status = "disabled";
+		};
+
+		usb_dwc3: usb@10e00000 {
+			compatible = "snps,dwc3";
+			reg = <0x10e00000 0x10000>;
+			interrupts = <GIC_SPI 352 IRQ_TYPE_LEVEL_HIGH>;
+			phys = <&usbdrd_phy 0>;
+			phy-names = "usb2-phy";
+			power-domains = <&pd_hsi0>;
+			maximum-speed = "high-speed";
+			snps,has-lpm-erratum;
+			snps,dis_u2_susphy_quirk;
+			snps,dis_u3_susphy_quirk;
+			status = "disabled";
 		};
 	};
 };
