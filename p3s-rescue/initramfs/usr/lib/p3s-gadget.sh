@@ -44,6 +44,13 @@ p3s_bind_udc() {
     return 1
 }
 
+p3s_udc_attr() {
+    _val=$(cat "$1" 2> /dev/null || true)
+    case "${_val}" in
+        *[![:space:]]*) printf '%s' "${_val}" ;;
+    esac
+}
+
 p3s_gadget_setup() {
     cfg="${P3S_CONFIGFS}/usb_gadget/p3s"
     P3S_GADGET_STATUS=1
@@ -57,24 +64,25 @@ p3s_gadget_setup() {
     # before /init ran, reuse its interfaces instead of colliding in configfs.
     # Require a non-empty <udc>/function: an unbound dwc3 UDC can expose an
     # empty function attribute and/or gadget/driver entry.
+    _pre_udc_logged=0
     for _udc_path in "${P3S_UDC_DIR}"/*; do
         [ -d "${_udc_path}" ] || continue
         _udc="${_udc_path##*/}"
-        _func=$(cat "${_udc_path}/function" 2> /dev/null || true)
-        case "${_func}" in
-            *[![:space:]]*) ;;
-            *) _func="" ;;
-        esac
+        _func=$(p3s_udc_attr "${_udc_path}/function")
+        _udc_state=$(p3s_udc_attr "${_udc_path}/state")
         if [ -n "${_func}" ]; then
             P3S_GADGET_STATUS=0
             P3S_GADGET_STAGE="kernel-bound"
             P3S_GADGET_UDC="${_udc}"
             P3S_GADGET_LINKED="${_func}"
             [ -d "${P3S_NET_DIR}/usb0" ] && P3S_NCM_IF="usb0"
-            p3s_glog "gadget stage=0:${P3S_GADGET_STAGE} udc=${_udc} driver=${P3S_GADGET_LINKED} net=${P3S_NCM_IF:-none}"
+            p3s_glog "gadget branch=kernel-bound stage=0:${P3S_GADGET_STAGE} udc=${_udc} state=${_udc_state:-unknown} driver=${P3S_GADGET_LINKED} net=${P3S_NCM_IF:-none}"
             return 0
         fi
+        p3s_glog "gadget branch=configfs udc=${_udc} function=empty state=${_udc_state:-unknown}"
+        _pre_udc_logged=1
     done
+    [ "${_pre_udc_logged}" -eq 0 ] && p3s_glog "gadget branch=configfs udc=none state=absent"
 
     mkdir -p "${cfg}" || {
         p3s_glog "gadget stage=${P3S_GADGET_STATUS}:${P3S_GADGET_STAGE} cannot create ${cfg}"
@@ -157,10 +165,11 @@ p3s_gadget_setup() {
         P3S_GADGET_STATUS=0
         P3S_GADGET_STAGE="bound"
         P3S_GADGET_UDC="${_udc}"
-        p3s_glog "gadget stage=${P3S_GADGET_STATUS}:${P3S_GADGET_STAGE} udc=${_udc} linked=[${P3S_GADGET_LINKED}]"
+        _udc_state=$(p3s_udc_attr "${P3S_UDC_DIR}/${_udc}/state")
+        p3s_glog "gadget branch=configfs stage=${P3S_GADGET_STATUS}:${P3S_GADGET_STAGE} udc=${_udc} state=${_udc_state:-unknown} linked=[${P3S_GADGET_LINKED}]"
     else
         _ret=$?
-        p3s_glog "gadget stage=${P3S_GADGET_STATUS}:bind-failed-full udc=${_udc} ret=${_ret}; retrying ACM only"
+        p3s_glog "gadget branch=configfs stage=${P3S_GADGET_STATUS}:bind-failed-full udc=${_udc} ret=${_ret}; retrying ACM only"
         for _f in "${cfg}/configs/c.1/ncm.usb0" "${cfg}/configs/c.1/rndis.usb1"; do
             [ -L "${_f}" ] && rm -f "${_f}"
         done
@@ -169,12 +178,14 @@ p3s_gadget_setup() {
             P3S_GADGET_STATUS=0
             P3S_GADGET_STAGE="bound-acm-fallback"
             P3S_GADGET_UDC="${_udc}"
-            p3s_glog "gadget stage=${P3S_GADGET_STATUS}:${P3S_GADGET_STAGE} udc=${_udc} linked=[${P3S_GADGET_LINKED}]"
+            _udc_state=$(p3s_udc_attr "${P3S_UDC_DIR}/${_udc}/state")
+            p3s_glog "gadget branch=configfs stage=${P3S_GADGET_STATUS}:${P3S_GADGET_STAGE} udc=${_udc} state=${_udc_state:-unknown} linked=[${P3S_GADGET_LINKED}]"
         else
             _ret=$?
             P3S_GADGET_STATUS=3
             P3S_GADGET_STAGE="bind-failed-all"
-            p3s_glog "gadget stage=${P3S_GADGET_STATUS}:${P3S_GADGET_STAGE} udc=${_udc} ret=${_ret}"
+            _udc_state=$(p3s_udc_attr "${P3S_UDC_DIR}/${_udc}/state")
+            p3s_glog "gadget branch=configfs stage=${P3S_GADGET_STATUS}:${P3S_GADGET_STAGE} udc=${_udc} state=${_udc_state:-unknown} ret=${_ret}"
             return "${P3S_GADGET_STATUS}"
         fi
     fi

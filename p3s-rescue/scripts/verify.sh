@@ -177,25 +177,31 @@ export P3S_UDC_TRIES=1
 p3s_gadget_setup
 echo "status=$P3S_GADGET_STATUS stage=$P3S_GADGET_STAGE udc=$P3S_GADGET_UDC linked=$P3S_GADGET_LINKED net=$P3S_NCM_IF"
 EOF
+echo "configured" > "${SIM_DIR}/udc/10e00000.usb/state"
 if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" | grep -q "status=0 stage=bound udc=10e00000.usb" \
+   && grep -q "branch=configfs" "${SIM_DIR}/gadget.log" \
+   && grep -q "state=configured" "${SIM_DIR}/gadget.log" \
    && [ "$(cat "${SIM_DIR}/cfg/usb_gadget/p3s/functions/ncm.usb0/dev_addr" 2>/dev/null)" = "02:50:33:50:00:01" ] \
    && [ "$(cat "${SIM_DIR}/cfg/usb_gadget/p3s/functions/ncm.usb0/host_addr" 2>/dev/null)" = "02:50:33:50:00:02" ]; then
-	ok "p3s-gadget.sh binds ACM+NCM+RNDIS with deterministic MACs to fake UDC"
+	ok "p3s-gadget.sh binds ACM+NCM+RNDIS with deterministic MACs and logs branch/state"
 else
 	bad "p3s-gadget.sh simulation failed"
 fi
 echo "g_cdc" > "${SIM_DIR}/udc/10e00000.usb/function"
 mkdir -p "${SIM_DIR}/net/usb0"
-if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" | grep -q "status=0 stage=kernel-bound udc=10e00000.usb linked=g_cdc net=usb0"; then
+if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}" "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" | grep -q "status=0 stage=kernel-bound udc=10e00000.usb linked=g_cdc net=usb0" \
+   && grep -q "branch=kernel-bound .*state=configured" "${SIM_DIR}/gadget.log"; then
 	ok "p3s-gadget.sh reuses pre-bound kernel gadget (g_cdc / usb0) cleanly"
 else
 	bad "p3s-gadget.sh kernel-bound reuse simulation failed"
 fi
 mkdir -p "${SIM_DIR}/empty/cfg/usb_gadget" "${SIM_DIR}/empty/udc/10e00000.usb/gadget/driver"
 : > "${SIM_DIR}/empty/udc/10e00000.usb/function"
+echo "not attached" > "${SIM_DIR}/empty/udc/10e00000.usb/state"
 if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}/empty" "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" | grep -q "status=0 stage=bound udc=10e00000.usb" \
+   && grep -q "branch=configfs udc=10e00000.usb function=empty state=not attached" "${SIM_DIR}/empty/gadget.log" \
    && [ "$(cat "${SIM_DIR}/empty/cfg/usb_gadget/p3s/UDC" 2>/dev/null)" = "10e00000.usb" ]; then
-	ok "p3s-gadget.sh ignores empty function / gadget/driver and binds ConfigFS"
+	ok "p3s-gadget.sh ignores empty function / gadget/driver, logs UDC state, and binds ConfigFS"
 else
 	bad "p3s-gadget.sh empty-function UDC simulation failed"
 fi
