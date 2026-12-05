@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * LDO regulators of the Samsung S2MPS23 (main) and S2MPS24 (sub) PMICs as
+ * found on Exynos 2100 boards, accessed through the APM firmware (ACPM).
+ *
+ * The AP has no direct bus to these PMICs: every register access is an ACPM
+ * IPC call on the PMIC channel, addressed by speedy channel (0 = S2MPS23,
+ * 1 = S2MPS24), block type (1 = PMIC registers) and register.
+ *
+ * Every LDOx_CTRL register is laid out as
+ *   [7:6] enable mode (00 = off, 01 = on, 10 = follows PWREN, 11 = ...)
+ *   [5:0] voltage selector
+ *
+ * Only on/off is offered for now: the voltage tables of the sub PMIC are not
+ * all known, so the selector programmed by the boot firmware / OTP is kept
+ * and merely reported where the table is known (S2MPS23).
+ *
+ * Register map and voltage groups from Samsung's s2mps23/s2mps24 drivers.
+ */
+
+#include <linux/firmware/samsung/exynos-acpm-protocol.h>
+#include <linux/mod_devicetable.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/regmap.h>
+#include <linux/regulator/driver.h>
+#include <linux/regulator/of_regulator.h>
+
+#define S2MPS2X_ACPM_TYPE_PMIC	1
+#define S2MPS2X_ENABLE_MASK	GENMASK(7, 6)
+#define S2MPS2X_ENABLE_ON	BIT(6)
+#define S2MPS2X_VSEL_MASK	GENMASK(5, 0)
+
+struct s2mps2x_ldo {
+	const char *name;
+	u8 reg;
+	u8 group;		/* index into the variant's voltage groups, 0 = unknown */
+};
+
+struct s2mps2x_group {
+	unsigned int min_uV;
+	unsigned int step_uV;
+};
+
+struct s2mps2x_variant {
+	u8 speedy;
+	unsigned int acpm_chan;
+	const struct s2mps2x_ldo *ldos;
+	unsigned int num_ldos;
+	const struct s2mps2x_group *groups;	/* [1..4] */
+};
+
+struct s2mps2x_ctx {
+	struct acpm_handle *acpm;
+	const struct s2mps2x_variant *var;
+};
+
+static int s2mps2x_reg_read(void *context, unsigned int reg, unsigned int *val)
+{
+	struct s2mps2x_ctx *ctx = context;
+	u8 v;
+	int ret;
+
+	ret = ctx->acpm->ops->pmic.read_reg(ctx->acpm, ctx->var->acpm_chan,
+					    S2MPS2X_ACPM_TYPE_PMIC, reg,
+					    ctx->var->speedy, &v);
+	if (!ret)
+		*val = v;
+	return ret;
+}
+
+static int s2mps2x_reg_write(void *context, unsigned int reg, unsigned int val)
+{
+	struct s2mps2x_ctx *ctx = context;
+
+	return ctx->acpm->ops->pmic.write_reg(ctx->acpm, ctx->var->acpm_chan,
+					      S2MPS2X_ACPM_TYPE_PMIC, reg,
+					      ctx->var->speedy, val);
+}
+
+static const struct regmap_config s2mps2x_regmap_config = {
+	.reg_bits = 8,
+	.val_bits = 8,
+	.max_register = 0xff,
+	.reg_read = s2mps2x_reg_read,
+	.reg_write = s2mps2x_reg_write,
+	.cache_type = REGCACHE_NONE,
+};
+
+static const struct regulator_ops s2mps2x_ldo_ops = {
+	.enable = regulator_enable_regmap,
+	.disable = regulator_disable_regmap,
+	.is_enabled = regulator_is_enabled_regmap,
+	.list_voltage = regulator_list_voltage_linear,
+	.get_voltage_sel = regulator_get_voltage_sel_regmap,
+};
+
+static const struct regulator_ops s2mps2x_ldo_switch_ops = {
+	.enable = regulator_enable_regmap,
+	.disable = regulator_disable_regmap,
+	.is_enabled = regulator_is_enabled_regmap,
+};
+
+/* S2MPS23 */
+static const struct s2mps2x_group s2mps23_groups[] = {
+	[1] = { 725000, 12500 },
+	[2] = { 425000, 12500 },
+	[3] = { 300000, 25000 },
+	[4] = { 700000, 25000 },
+};
+
+#define LDO(_n, _reg, _g) { .name = "ldo" #_n, .reg = _reg, .group = _g }
+static const struct s2mps2x_ldo s2mps23_ldos[] = {
+	LDO(1, 0x43, 1),  LDO(2, 0x44, 4),  LDO(3, 0x45, 2),  LDO(4, 0x46, 3),
+	LDO(5, 0x47, 3),  LDO(6, 0x49, 3),  LDO(7, 0x4a, 1),  LDO(8, 0x4b, 1),
+	LDO(9, 0x4c, 1),  LDO(10, 0x4d, 1), LDO(11, 0x4e, 4), LDO(12, 0x4f, 4),
+	LDO(13, 0x50, 1), LDO(14, 0x51, 1), LDO(15, 0x52, 4), LDO(16, 0x53, 4),
+	LDO(17, 0x54, 3), LDO(18, 0x55, 3), LDO(19, 0x57, 4), LDO(20, 0x58, 4),
+	LDO(21, 0x59, 4), LDO(22, 0x5a, 4), LDO(23, 0x5b, 4), LDO(24, 0x5c, 4),
+	LDO(25, 0x5d, 4), LDO(26, 0x5e, 4), LDO(27, 0x5f, 4), LDO(28, 0x60, 4),
+	LDO(29, 0x61, 4), LDO(30, 0x62, 4), LDO(31, 0x63, 4), LDO(32, 0x64, 4),
+	LDO(33, 0x65, 3),
+};
+
+/* S2MPS24: LDO1S..LDO23S at 0x40..0x56, voltage groups not mapped yet */
+#define LDOS(_n) { .name = "ldo" #_n "s", .reg = 0x3f + (_n), .group = 0 }
+static const struct s2mps2x_ldo s2mps24_ldos[] = {
+	LDOS(1),  LDOS(2),  LDOS(3),  LDOS(4),  LDOS(5),  LDOS(6),
+	LDOS(7),  LDOS(8),  LDOS(9),  LDOS(10), LDOS(11), LDOS(12),
+	LDOS(13), LDOS(14), LDOS(15), LDOS(16), LDOS(17), LDOS(18),
+	LDOS(19), LDOS(20), LDOS(21), LDOS(22), LDOS(23),
+};
+
+static const struct s2mps2x_variant s2mps23_variant = {
+	.speedy = 0,
+	.acpm_chan = 2,
+	.ldos = s2mps23_ldos,
+	.num_ldos = ARRAY_SIZE(s2mps23_ldos),
+	.groups = s2mps23_groups,
+};
+
+static const struct s2mps2x_variant s2mps24_variant = {
+	.speedy = 1,
+	.acpm_chan = 2,
+	.ldos = s2mps24_ldos,
+	.num_ldos = ARRAY_SIZE(s2mps24_ldos),
+};
+
+static int s2mps2x_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	const struct s2mps2x_variant *var = of_device_get_match_data(dev);
+	struct regulator_config cfg = { .dev = dev };
+	struct regulator_desc *descs;
+	struct s2mps2x_ctx *ctx;
+	struct regmap *regmap;
+	unsigned int i;
+
+	ctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
+	if (!ctx)
+		return -ENOMEM;
+	ctx->var = var;
+
+	ctx->acpm = devm_acpm_get_by_node(dev, dev->parent->of_node);
+	if (IS_ERR(ctx->acpm))
+		return dev_err_probe(dev, PTR_ERR(ctx->acpm), "failed to get ACPM\n");
+
+	regmap = devm_regmap_init(dev, NULL, ctx, &s2mps2x_regmap_config);
+	if (IS_ERR(regmap))
+		return dev_err_probe(dev, PTR_ERR(regmap), "regmap init failed\n");
+	cfg.regmap = regmap;
+
+	descs = devm_kcalloc(dev, var->num_ldos, sizeof(*descs), GFP_KERNEL);
+	if (!descs)
+		return -ENOMEM;
+
+	for (i = 0; i < var->num_ldos; i++) {
+		const struct s2mps2x_ldo *ldo = &var->ldos[i];
+		struct regulator_desc *d = &descs[i];
+		struct regulator_dev *rdev;
+
+		d->name = ldo->name;
+		d->of_match = ldo->name;
+		d->regulators_node = "regulators";
+		d->id = i;
+		d->type = REGULATOR_VOLTAGE;
+		d->owner = THIS_MODULE;
+		d->enable_reg = ldo->reg;
+		d->enable_mask = S2MPS2X_ENABLE_MASK;
+		d->enable_val = S2MPS2X_ENABLE_ON;
+		d->disable_val = 0;
+		d->enable_time = 200;
+		if (ldo->group && var->groups) {
+			d->ops = &s2mps2x_ldo_ops;
+			d->min_uV = var->groups[ldo->group].min_uV;
+			d->uV_step = var->groups[ldo->group].step_uV;
+			d->n_voltages = S2MPS2X_VSEL_MASK + 1;
+			d->vsel_reg = ldo->reg;
+			d->vsel_mask = S2MPS2X_VSEL_MASK;
+		} else {
+			d->ops = &s2mps2x_ldo_switch_ops;
+		}
+
+		rdev = devm_regulator_register(dev, d, &cfg);
+		if (IS_ERR(rdev))
+			return dev_err_probe(dev, PTR_ERR(rdev),
+					     "failed to register %s\n", d->name);
+	}
+
+	return 0;
+}
+
+static const struct of_device_id s2mps2x_of_match[] = {
+	{ .compatible = "samsung,s2mps23-acpm-regulator", .data = &s2mps23_variant },
+	{ .compatible = "samsung,s2mps24-acpm-regulator", .data = &s2mps24_variant },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, s2mps2x_of_match);
+
+static struct platform_driver s2mps2x_driver = {
+	.driver = {
+		.name = "s2mps2x-acpm-regulator",
+		.of_match_table = s2mps2x_of_match,
+		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
+	},
+	.probe = s2mps2x_probe,
+};
+module_platform_driver(s2mps2x_driver);
+
+MODULE_DESCRIPTION("Samsung S2MPS23/S2MPS24 LDO regulators via Exynos ACPM");
+MODULE_LICENSE("GPL");
