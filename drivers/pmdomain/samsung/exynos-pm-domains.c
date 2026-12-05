@@ -146,9 +146,6 @@ static int exynos_pd_probe(struct platform_device *pdev)
 
 	on = readl_relaxed(pd->base + 0x4) & pd->local_pwr_cfg;
 
-	if (of_property_read_bool(np, "samsung,always-on"))
-		pd->pd.flags |= GENPD_FLAG_ALWAYS_ON;
-
 	pm_genpd_init(&pd->pd, NULL, !on);
 	ret = of_genpd_add_provider_simple(np, &pd->pd);
 

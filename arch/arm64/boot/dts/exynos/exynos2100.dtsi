@@ -22,9 +22,7 @@
 		/* Index must match exynos2100_pin_ctrl[] in pinctrl-exynos-arm64.c */
 		pinctrl0 = &pinctrl_alive;
 		pinctrl2 = &pinctrl_cmgpeint;
-		pinctrl3 = &pinctrl_hsi1;
 		pinctrl4 = &pinctrl_peric0;
-		pinctrl5 = &pinctrl_peric1;
 	};
 
 	cpus {
@@ -143,12 +141,49 @@
 		clock-output-names = "oscclk";
 	};
 
+	/* Fixed CMU_TOP -> CMU_PERIC0 feeds until CMU_TOP lands in #14. */
+	clk_peric0_bus: clock-peric0-bus {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <200000000>;
+		clock-output-names = "dout_cmu_peric0_bus";
+	};
+
+	clk_peric0_ip0: clock-peric0-ip0 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <200000000>;
+		clock-output-names = "dout_cmu_peric0_ip0";
+	};
+
+	clk_peric0_ip1: clock-peric0-ip1 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <200000000>;
+		clock-output-names = "dout_cmu_peric0_ip1";
+	};
+
 	/* Fixed until there is a CMU_APM driver; enabled by the boot firmware. */
 	clk_apm_mbox: clock-apm-mbox {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
 		clock-frequency = <100000000>;
 		clock-output-names = "apm_mbox_pclk";
+	};
+
+	/* HSI0 clocks as left on by the boot firmware; no CMU_HSI0 driver yet. */
+	clk_hsi0_26m: clock-hsi0-26m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+		clock-output-names = "hsi0_usb_ref";
+	};
+
+	clk_hsi0_bus: clock-hsi0-bus {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <177000000>;
+		clock-output-names = "hsi0_bus";
 	};
 
 	firmware {
@@ -323,10 +358,8 @@
 			compatible = "samsung,exynos2100-cmu-peric0";
 			reg = <0x10400000 0x8000>;
 			#clock-cells = <1>;
-			clocks = <&cmu_top CLK_DOUT_CMU_PERIC0_BUS>,
-				 <&cmu_top CLK_DOUT_CMU_PERIC0_IP0>,
-				 <&cmu_top CLK_DOUT_CMU_PERIC0_IP1>,
-				 <&oscclk>;
+			clocks = <&clk_peric0_bus>, <&clk_peric0_ip0>,
+				 <&clk_peric0_ip1>, <&oscclk>;
 			clock-names = "bus", "ip0", "ip1", "oscclk";
 		};
 
@@ -420,208 +453,6 @@
 				#size-cells = <0>;
 				status = "disabled";
 			};
-		};
-
-		pinctrl_peric1: pinctrl@10730000 {
-			compatible = "samsung,exynos2100-pinctrl";
-			reg = <0x10730000 0x1000>;
-			interrupts = <GIC_SPI 534 IRQ_TYPE_LEVEL_HIGH>;
-
-			gpb3: gpb3-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpb4: gpb4-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpp11: gpp11-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpp12: gpp12-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpp16: gpp16-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpp17: gpp17-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpp18: gpp18-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpg1: gpg1-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpg2: gpg2-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpb0: gpb0-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpb1: gpb1-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpb2: gpb2-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			ufs_boot_ldo: ufs-boot-ldo-pins {
-				samsung,pins = "gpg2-0";
-				samsung,pin-function = <1>;
-				samsung,pin-pud = <0>;
-			};
-		};
-
-		cmu_hsi0: clock-controller@10a00000 {
-			compatible = "samsung,exynos2100-cmu-hsi0";
-			reg = <0x10a00000 0x8000>;
-			#clock-cells = <1>;
-			clocks = <&cmu_top CLK_DOUT_CMU_HSI0_BUS>,
-				 <&cmu_top CLK_DOUT_CMU_HSI0_USB31DRD>,
-				 <&cmu_top CLK_DOUT_CMU_HSI0_DPGTC>,
-				 <&oscclk>;
-			clock-names = "bus", "usb31drd", "dpgtc", "oscclk";
-		};
-
-		cmu_hsi1: clock-controller@11000000 {
-			compatible = "samsung,exynos2100-cmu-hsi1";
-			reg = <0x11000000 0x8000>;
-			#clock-cells = <1>;
-			clocks = <&cmu_top CLK_DOUT_CMU_HSI1_BUS>,
-				 <&cmu_top CLK_DOUT_CMU_HSI1_UFS_EMBD>,
-				 <&oscclk>;
-			clock-names = "bus", "ufs_embd", "oscclk";
-		};
-
-		sysreg_hsi1: syscon@11020000 {
-			compatible = "samsung,exynos2100-sysreg-hsi1", "syscon";
-			reg = <0x11020000 0x1000>;
-		};
-
-		pinctrl_hsi1: pinctrl@11040000 {
-			compatible = "samsung,exynos2100-pinctrl";
-			reg = <0x11040000 0x1000>;
-			interrupts = <GIC_SPI 356 IRQ_TYPE_LEVEL_HIGH>;
-
-			gpf0: gpf0-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpf1: gpf1-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			gpf2: gpf2-gpio-bank {
-				gpio-controller;
-				#gpio-cells = <2>;
-				interrupt-controller;
-				#interrupt-cells = <2>;
-			};
-
-			ufs_rst_n: ufs-rst-n-pins {
-				samsung,pins = "gpf2-1";
-				samsung,pin-function = <2>;
-				samsung,pin-pud = <0>;
-			};
-
-			ufs_refclk_out: ufs-refclk-out-pins {
-				samsung,pins = "gpf2-0";
-				samsung,pin-function = <2>;
-				samsung,pin-pud = <0>;
-				samsung,pin-drv = <1>;
-			};
-		};
-
-		ufs_phy: phy@13104000 {
-			compatible = "samsung,exynos2100-ufs-phy";
-			reg = <0x13104000 0x4000>;
-			reg-names = "phy-pma";
-			clocks = <&oscclk>;
-			clock-names = "ref_clk";
-			samsung,pmu-syscon = <&pmu_system_controller 0x728>;
-			#phy-cells = <0>;
-			status = "disabled";
-		};
-
-		ufs: ufs@13100000 {
-			compatible = "samsung,exynos2100-ufs";
-			reg = <0x13100000 0x200>,
-			      <0x13101100 0x200>,
-			      <0x13180000 0x8000>,
-			      <0x132a0000 0x100>;
-			reg-names = "hci", "vs_hci", "unipro", "ufsp";
-			interrupts = <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH>;
-			clocks = <&cmu_hsi1 CLK_GOUT_HSI1_UFS_EMBD_ACLK>,
-				 <&cmu_hsi1 CLK_GOUT_HSI1_UFS_EMBD_CLK_UNIPRO>;
-			clock-names = "core_clk", "sclk_unipro_main";
-			freq-table-hz = <0 0>, <0 0>;
-			pinctrl-names = "default";
-			pinctrl-0 = <&ufs_rst_n &ufs_refclk_out>;
-			phys = <&ufs_phy>;
-			phy-names = "ufs-phy";
-			samsung,sysreg = <&sysreg_hsi1 0x700>;
-			dma-coherent;
-			status = "disabled";
-		};
-
-		cmu_top: clock-controller@1a330000 {
-			compatible = "samsung,exynos2100-cmu-top";
-			reg = <0x1a330000 0x8000>;
-			#clock-cells = <1>;
-			clocks = <&oscclk>;
-			clock-names = "oscclk";
 		};
 
 		pinctrl_cmgpeint: pinctrl@14ec0000 {
@@ -756,8 +587,6 @@
 			compatible = "samsung,exynos2100-pd";
 			reg = <0x15862480 0x20>;
 			#power-domain-cells = <0>;
-			/* Keep HSI0/DPUB TZPC powered across USB idle and DECON scanout */
-			samsung,always-on;
 		};
 
 		usbdrd_phy: phy@10c00000 {
@@ -766,11 +595,8 @@
 			      <0x10af0000 0x800>,
 			      <0x10ae0000 0x2800>;
 			reg-names = "phy", "pcs", "pma";
-			clocks = <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_BUS_CLK_EARLY>,
-				 <&oscclk>,
-				 <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_ACLK_PHYCTRL>,
-				 <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_USBPCS_APB_CLK>,
-				 <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_USBDPPHY_SCL_APB>;
+			clocks = <&clk_hsi0_bus>, <&clk_hsi0_26m>, <&clk_hsi0_bus>,
+				 <&clk_hsi0_bus>, <&clk_hsi0_bus>;
 			clock-names = "phy", "ref", "ctrl_aclk", "ctrl_pclk", "scl_pclk";
 			#phy-cells = <1>;
 			power-domains = <&pd_hsi0>;
@@ -782,9 +608,6 @@
 			compatible = "snps,dwc3";
 			reg = <0x10e00000 0x10000>;
 			interrupts = <GIC_SPI 352 IRQ_TYPE_LEVEL_HIGH>;
-			clocks = <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_BUS_CLK_EARLY>,
-				 <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_REF_CLK_40>;
-			clock-names = "bus_early", "ref";
 			phys = <&usbdrd_phy 0>;
 			phy-names = "usb2-phy";
 			power-domains = <&pd_hsi0>;

@@ -177,43 +177,6 @@ else
 fi
 rm -rf "${SIM_DIR}"
 
-section "UFS storage & real CMU clocks (#14)"
-DTS14=$(mktemp)
-dtc -I dtb -O dts "${DTB}" > "${DTS14}" 2>/dev/null || true
-for sym in CONFIG_SCSI_UFSHCD CONFIG_SCSI_UFSHCD_PLATFORM CONFIG_SCSI_UFS_EXYNOS \
-	   CONFIG_PHY_SAMSUNG_UFS CONFIG_SCSI_UFS_CRYPTO; do
-	if grep -q "^${sym}=y" "${CONFIG}"; then
-		ok "${sym}=y"
-	else
-		bad "missing ${sym}=y in .config"
-	fi
-done
-if grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -qE 'clk_ignore_unused|pd_ignore_unused'; then
-	bad "CONFIG_CMDLINE still carries clk_ignore_unused or pd_ignore_unused"
-else
-	ok "CONFIG_CMDLINE retired clk_ignore_unused and pd_ignore_unused"
-fi
-if grep -qE 'clk_ignore_unused|pd_ignore_unused' "${DTS14}"; then
-	bad "DTB bootargs still carries clk_ignore_unused or pd_ignore_unused"
-else
-	ok "DTB bootargs retired clk_ignore_unused and pd_ignore_unused"
-fi
-for node in 'clock-controller@1a330000' 'clock-controller@10a00000' 'clock-controller@11000000' \
-	    'syscon@11020000' 'pinctrl@10730000' 'pinctrl@11040000' \
-	    'phy@13104000' 'ufs@13100000' 'regulator-ufs-vcc'; do
-	if grep -q "${node}" "${DTS14}"; then
-		ok "DTB has ${node}"
-	else
-		bad "DTB missing ${node}"
-	fi
-done
-if grep -q 'samsung,exynos2100-ufs' "${DTS14}" && grep -q 'samsung,exynos2100-ufs-phy' "${DTS14}"; then
-	ok "DTB enables samsung,exynos2100-ufs and samsung,exynos2100-ufs-phy"
-else
-	bad "DTB missing samsung,exynos2100-ufs or samsung,exynos2100-ufs-phy"
-fi
-rm -f "${DTS14}"
-
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"
