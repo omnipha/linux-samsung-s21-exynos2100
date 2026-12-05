@@ -1,0 +1,7 @@
+p3s rescue shell (Galaxy S21 Ultra SM-G998B, Exynos 2100).
+
+USB gadget (ACM console + NCM + RNDIS):
+  Linux/macOS (NCM):    172.16.42.1/24 -> ssh rescue@172.16.42.2 (or root@172.16.42.2)
+  Windows/other(RNDIS): 192.168.62.2/24 -> ssh rescue@192.168.62.1
+SSH: dropbear, public key only (password auth compiled out).
+Telnet: disabled by default; opt in with `rescue-telnet arm` or boot menu.

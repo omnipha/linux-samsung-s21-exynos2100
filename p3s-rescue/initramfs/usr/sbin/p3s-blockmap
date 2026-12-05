@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+# Create /dev/block/by-name/<partlabel> symlinks from GPT labels.
+set -e
+
+SYSFS="${P3S_SYSFS_DIR:-/sys}"
+DEVFS="${P3S_DEV_DIR:-/dev}"
+DEST="${DEVFS}/block/by-name"
+
+mkdir -p "${DEST}"
+
+count=0
+for uevent in "${SYSFS}"/class/block/*/uevent; do
+    [ -f "${uevent}" ] || continue
+    partname=""
+    devname=""
+    while IFS='=' read -r key val || [ -n "${key}" ]; do
+        case "${key}" in
+            PARTNAME) partname="${val}" ;;
+            DEVNAME) devname="${val}" ;;
+        esac
+    done < "${uevent}"
+
+    if [ -n "${partname}" ] && [ -n "${devname}" ]; then
+        ln -sf "${DEVFS}/${devname}" "${DEST}/${partname}"
+        count=$((count + 1))
+    fi
+done
+
+echo "p3s-blockmap: mapped ${count} partition(s) into ${DEST}"

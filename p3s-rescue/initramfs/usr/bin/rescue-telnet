@@ -1,0 +1,23 @@
+#!/bin/sh
+# Opt-in debug telnet on the NCM rescue interface.
+set -e
+. /etc/rescue.conf
+
+case "${1:-}" in
+arm)
+    : > /etc/enable-telnet
+    echo "telnet armed for this boot session"
+    echo "run: telnetd -F -b $RESCUE_NCM_ADDR:$RESCUE_TELNET_PORT -l /bin/sh -f /etc/issue"
+    ;;
+disarm)
+    rm -f /etc/enable-telnet
+    for p in $(pidof telnetd 2>/dev/null || true); do
+        kill "$p" 2>/dev/null || true
+    done
+    echo "telnet disarmed"
+    ;;
+*)
+    echo "usage: rescue-telnet arm|disarm" >&2
+    exit 2
+    ;;
+esac
