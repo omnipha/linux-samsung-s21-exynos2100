@@ -22,7 +22,7 @@
 		#size-cells = <1>;
 		ranges;
 
-		bootargs = "console=tty0 loglevel=8 ignore_loglevel clk_ignore_unused pd_ignore_unused panic=10";
+		bootargs = "console=tty0 loglevel=8 ignore_loglevel panic=10";
 
 		framebuffer: framebuffer {
 			compatible = "simple-framebuffer";
@@ -60,6 +60,16 @@
 		compatible = "simple-battery";
 		voltage-max-design-microvolt = <4400000>;
 		charge-full-design-microamp-hours = <5000000>;
+	};
+
+	ufs_vcc: regulator-ufs-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "ufs-vcc";
+		gpio = <&gpg2 0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ufs_boot_ldo>;
 	};
 
 	/*
@@ -427,6 +437,15 @@
 	dr_mode = "otg";
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";
+	status = "okay";
+};
+
+&ufs_phy {
+	status = "okay";
+};
+
+&ufs {
+	vcc-supply = <&ufs_vcc>;
 	status = "okay";
 };
 
