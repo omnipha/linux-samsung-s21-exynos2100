@@ -167,12 +167,29 @@ spawn_console_shell() {
 }
 spawn_console_shell
 
+ACM_SHELL_PID=""
+spawn_acm_shell() {
+    [ -c /dev/ttyGS0 ] || return 0
+    setsid cttyhack sh < /dev/ttyGS0 > /dev/ttyGS0 2>&1 &
+    ACM_SHELL_PID=$!
+}
+spawn_acm_shell
+
 log "init done, entering PID 1 supervision loop"
 
 while :; do
     if [ -n "$CONSOLE_PID" ] && ! kill -0 "$CONSOLE_PID" 2>/dev/null; then
         log "console shell exited; respawning"
         spawn_console_shell
+    fi
+
+    if [ -n "$ACM_SHELL_PID" ]; then
+        if ! kill -0 "$ACM_SHELL_PID" 2>/dev/null; then
+            log "ACM ttyGS0 shell exited; respawning"
+            spawn_acm_shell
+        fi
+    else
+        spawn_acm_shell
     fi
 
     if [ -n "$DROPBEAR_PID" ] && ! kill -0 "$DROPBEAR_PID" 2>/dev/null; then
