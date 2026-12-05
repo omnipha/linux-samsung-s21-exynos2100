@@ -138,6 +138,35 @@ else
 fi
 rm -rf "${SIM_DIR}"
 
+section "packaged boot.img (if present)"
+BOOTIMG="${OUTDIR}/boot.img"
+AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"
+if [ -s "${BOOTIMG}" ]; then
+	if [ "$(stat -c %s "${BOOTIMG}")" = "67108864" ]; then
+		ok "boot.img size is 67108864 bytes"
+	else
+		bad "boot.img size is $(stat -c %s "${BOOTIMG}"), expected 67108864"
+	fi
+	if [ -x "${AVBTOOL}" ] && "${AVBTOOL}" verify_image --image "${BOOTIMG}" >/dev/null 2>&1; then
+		ok "avbtool verify_image passed"
+	else
+		bad "avbtool verify_image failed"
+	fi
+	UNPACK_DIR=$(mktemp -d)
+	if unpack_bootimg --boot_img "${BOOTIMG}" --out "${UNPACK_DIR}" > "${UNPACK_DIR}/hdr.txt" 2>&1; then
+		if grep -q "boot image header version: 3" "${UNPACK_DIR}/hdr.txt" \
+		   && cmp -s "${UNPACK_DIR}/kernel" "${IMAGE}" \
+		   && cmp -s "${UNPACK_DIR}/ramdisk" "${INITRAMFS}"; then
+			ok "boot.img header v3 matches built Image and initramfs"
+		else
+			bad "boot.img header or payloads differ from built artifacts"
+		fi
+	else
+		bad "unpack_bootimg failed on ${BOOTIMG}"
+	fi
+	rm -rf "${UNPACK_DIR}"
+fi
+
 echo
 echo "Summary: ${PASS} passed, ${FAIL} failed"
 [ "${FAIL}" -eq 0 ]
