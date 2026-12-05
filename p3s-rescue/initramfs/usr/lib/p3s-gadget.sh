@@ -10,6 +10,7 @@
 
 P3S_CONFIGFS="${P3S_CONFIGFS:-/sys/kernel/config}"
 P3S_UDC_DIR="${P3S_UDC_DIR:-/sys/class/udc}"
+P3S_NET_DIR="${P3S_NET_DIR:-/sys/class/net}"
 P3S_BIND_TRIES="${P3S_BIND_TRIES:-5}"
 P3S_BIND_DELAY="${P3S_BIND_DELAY:-1}"
 P3S_UDC_TRIES="${P3S_UDC_TRIES:-10}"
@@ -51,6 +52,22 @@ p3s_gadget_setup() {
     P3S_GADGET_UDC=""
     P3S_NCM_IF=""
     P3S_RNDIS_IF=""
+
+    # If a built-in kernel composite gadget (e.g. g_cdc) already bound a UDC
+    # before /init ran, reuse its interfaces instead of colliding in configfs.
+    for _udc_path in "${P3S_UDC_DIR}"/*; do
+        [ -d "${_udc_path}" ] || continue
+        _udc="${_udc_path##*/}"
+        if [ -s "${_udc_path}/function" ] || [ -e "${_udc_path}/gadget/driver" ]; then
+            P3S_GADGET_STATUS=0
+            P3S_GADGET_STAGE="kernel-bound"
+            P3S_GADGET_UDC="${_udc}"
+            P3S_GADGET_LINKED=$(cat "${_udc_path}/function" 2> /dev/null || echo "kernel")
+            [ -d "${P3S_NET_DIR}/usb0" ] && P3S_NCM_IF="usb0"
+            p3s_glog "gadget stage=0:${P3S_GADGET_STAGE} udc=${_udc} driver=${P3S_GADGET_LINKED} net=${P3S_NCM_IF:-none}"
+            return 0
+        fi
+    done
 
     mkdir -p "${cfg}" || {
         p3s_glog "gadget stage=${P3S_GADGET_STATUS}:${P3S_GADGET_STAGE} cannot create ${cfg}"

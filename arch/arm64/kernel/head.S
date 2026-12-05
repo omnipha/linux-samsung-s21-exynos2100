@@ -82,7 +82,95 @@
 	 *  x20        primary_entry() .. __primary_switch()    CPU boot mode
 	 *  x21        primary_entry() .. start_kernel()        FDT pointer passed at boot in x0
 	 */
+#ifdef CONFIG_P3S_DIAG
+/*
+ * Paint a 128-row solid horizontal band into p3s bootloader framebuffer
+ * (0xfa000000, stride 5760 B, a8r8g8b8). Preserves x0..x3 and x19..x21.
+ */
+	.macro	p3s_paint_band, c_low, c_high, off_hi, off_lo, flush, lbl
+	movz	x4, #\c_low
+	movk	x4, #\c_high, lsl #16
+	movk	x4, #\c_low, lsl #32
+	movk	x4, #\c_high, lsl #48
+	movz	x9, #5760			// stride in bytes
+	mov	x10, #128			// band height in rows
+	movz	x5, #0xfa00, lsl #16		// cont_splash_mem 0xfa000000
+	.if (\off_hi != 0) || (\off_lo != 0)
+	movz	x11, #\off_hi, lsl #16
+	movk	x11, #\off_lo
+	add	x5, x5, x11
+	.endif
+	mov	x8, x5
+	mov	x12, x10
+.Lp3s_\lbl\()_row:
+	mov	x6, x8
+	mov	x7, #360			// 5760 / 16
+.Lp3s_\lbl\()_col:
+	stp	x4, x4, [x6], #16
+	subs	x7, x7, #1
+	b.ne	.Lp3s_\lbl\()_col
+	add	x8, x8, x9
+	subs	x12, x12, #1
+	b.ne	.Lp3s_\lbl\()_row
+	.if \flush
+	mov	x6, x5
+	mov	x12, #11520			// 0xb4000 / 64 cache lines
+.Lp3s_\lbl\()_flush:
+	dc	civac, x6
+	add	x6, x6, #64
+	subs	x12, x12, #1
+	b.ne	.Lp3s_\lbl\()_flush
+	.endif
+	dsb	sy
+	.endm
+
+/*
+ * Push painted framebuffer bands to the command-mode DSI panel via Exynos 2100
+ * DECON0 (0x19f00000; GLOBAL_CON=0x20, TRIG_CON=0x30, SHD_REG_UP_REQ=0x50).
+ */
+	.macro	p3s_decon_refresh, id
+	movz	x4, #0x19f0, lsl #16
+	ldr	w5, [x4, #0x50]
+	orr	w5, w5, #0x3f
+	str	w5, [x4, #0x50]
+	ldr	w5, [x4, #0x20]
+	orr	w5, w5, #0x3
+	str	w5, [x4, #0x20]
+	ldr	w5, [x4, #0x50]
+	orr	w5, w5, #0x80000000
+	str	w5, [x4, #0x50]
+	mov	x6, #0x4000
+.Lp3s_run_wait_\id:
+	ldr	w5, [x4, #0x20]
+	tbnz	w5, #4, .Lp3s_run_ok_\id
+	subs	x6, x6, #1
+	b.ne	.Lp3s_run_wait_\id
+.Lp3s_run_ok_\id:
+	ldr	w5, [x4, #0x30]
+	bic	w5, w5, #0x10
+	orr	w5, w5, #0x1
+	str	w5, [x4, #0x30]
+	mov	x6, #0x4000
+.Lp3s_upd_wait_\id:
+	ldr	w5, [x4, #0x50]
+	cbz	w5, .Lp3s_upd_ok_\id
+	subs	x6, x6, #1
+	b.ne	.Lp3s_upd_wait_\id
+.Lp3s_upd_ok_\id:
+	ldr	w5, [x4, #0x30]
+	bic	w5, w5, #0x1
+	orr	w5, w5, #0x10
+	str	w5, [x4, #0x30]
+	dsb	sy
+	.endm
+#endif
+
 SYM_CODE_START(primary_entry)
+#ifdef CONFIG_P3S_DIAG
+	/* M1: rows 0..127 white (MMU off, entry reached) */
+	p3s_paint_band 0xffff, 0xffff, 0, 0, 0, m1
+	p3s_decon_refresh m1
+#endif
 	bl	record_mmu_state
 	bl	preserve_boot_args
 
@@ -116,7 +204,12 @@ SYM_CODE_START(primary_entry)
 	adr_l	x2, dcache_clean_poc
 	blr	x2
 
-1:	mov	x0, x19
+1:
+#ifdef CONFIG_P3S_DIAG
+	/* M1b: rows 256..383 green (idmap created, M1 DECON refresh returned) */
+	p3s_paint_band 0xff00, 0xff00, 0x16, 0x8000, 0, m1b
+#endif
+	mov	x0, x19
 	bl	init_kernel_el			// w0=cpu_boot_mode
 	mov	x20, x0
 
@@ -218,6 +311,11 @@ SYM_CODE_END(preserve_boot_args)
  *   x0 = __pa(KERNEL_START)
  */
 SYM_FUNC_START_LOCAL(__primary_switched)
+#ifdef CONFIG_P3S_DIAG
+	/* M2: rows 128..255 red (MMU on, TTBR1 kernel active) + panel refresh */
+	p3s_paint_band 0x0000, 0xffff, 0x0b, 0x4000, 1, m2
+	p3s_decon_refresh m2
+#endif
 	adr_l	x4, init_task
 	init_cpu_task x4, x5, x6
 
@@ -510,12 +608,22 @@ SYM_FUNC_START_LOCAL(__primary_switch)
 	adrp	x2, __pi_init_idmap_pg_dir
 	bl	__enable_mmu
 
+#ifdef CONFIG_P3S_DIAG
+	/* M3: rows 384..511 blue (MMU enabled with ID map) */
+	p3s_paint_band 0x00ff, 0xff00, 0x21, 0xc000, 1, m3
+#endif
+
 	adrp	x1, early_init_stack
 	mov	sp, x1
 	mov	x29, xzr
 	mov	x0, x20				// pass the full boot status
 	mov	x1, x21				// pass the FDT
 	bl	__pi_early_map_kernel		// Map and relocate the kernel
+
+#ifdef CONFIG_P3S_DIAG
+	/* M4: rows 512..639 magenta (kernel mapped and relocated) */
+	p3s_paint_band 0x00ff, 0xffff, 0x2d, 0x0000, 1, m4
+#endif
 
 	ldr	x8, =__primary_switched
 	adrp	x0, KERNEL_START		// __pa(KERNEL_START)

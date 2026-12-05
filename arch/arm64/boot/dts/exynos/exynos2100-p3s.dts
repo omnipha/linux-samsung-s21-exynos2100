@@ -22,7 +22,7 @@
 		#size-cells = <1>;
 		ranges;
 
-		bootargs = "console=tty0 loglevel=8 ignore_loglevel panic=10";
+		bootargs = "console=tty0 loglevel=8 ignore_loglevel clk_ignore_unused pd_ignore_unused panic=10";
 
 		framebuffer: framebuffer {
 			compatible = "simple-framebuffer";
@@ -60,16 +60,6 @@
 		compatible = "simple-battery";
 		voltage-max-design-microvolt = <4400000>;
 		charge-full-design-microamp-hours = <5000000>;
-	};
-
-	ufs_vcc: regulator-ufs-vcc {
-		compatible = "regulator-fixed";
-		regulator-name = "ufs-vcc";
-		gpio = <&gpg2 0 GPIO_ACTIVE_HIGH>;
-		enable-active-high;
-		regulator-boot-on;
-		pinctrl-names = "default";
-		pinctrl-0 = <&ufs_boot_ldo>;
 	};
 
 	/*
@@ -336,42 +326,6 @@
 		samsung,pin-pud = <0>;
 		samsung,pin-drv = <0>;
 	};
-
-	tsp_irq: tsp-irq-pins {
-		samsung,pins = "gpa1-0";
-		samsung,pin-function = <0xf>;
-		samsung,pin-pud = <0>;
-		samsung,pin-drv = <0>;
-	};
-};
-
-&usi_1 {
-	status = "okay";
-};
-
-&hsi2c_1 {
-	status = "okay";
-
-	s2dos05_pmic@60 {
-		compatible = "samsung,s2dos05";
-		reg = <0x60>;
-
-		regulators {
-			tsp_io: ldo2 {
-				regulator-name = "tsp_io";
-				regulator-min-microvolt = <1800000>;
-				regulator-max-microvolt = <1800000>;
-				regulator-boot-on;
-			};
-
-			tsp_avdd: ldo3 {
-				regulator-name = "tsp_avdd";
-				regulator-min-microvolt = <3000000>;
-				regulator-max-microvolt = <3000000>;
-				regulator-boot-on;
-			};
-		};
-	};
 };
 
 &usi_2 {
@@ -403,27 +357,6 @@
 	};
 };
 
-&usi_tsp {
-	status = "okay";
-};
-
-&hsi2c_tsp {
-	status = "okay";
-
-	touchscreen@48 {
-		compatible = "samsung,s6sy792", "samsung,s6sy761";
-		reg = <0x48>;
-		interrupt-parent = <&gpa1>;
-		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&tsp_irq>;
-		touchscreen-size-x = <4096>;
-		touchscreen-size-y = <4096>;
-		vdd-supply = <&tsp_io>;
-		avdd-supply = <&tsp_avdd>;
-	};
-};
-
 /* USB 2.0 dual-role with MAX77705 Type-C orientation + p3s PMIC rails */
 &usbdrd_phy {
 	dvdd-usb20-supply = <&usb_ldo10>;
@@ -437,20 +370,6 @@
 	dr_mode = "otg";
 	usb-role-switch;
 	role-switch-default-mode = "peripheral";
-	status = "okay";
-};
-
-&ufs_phy {
-	status = "okay";
-};
-
-&ufs {
-	vcc-supply = <&ufs_vcc>;
-	status = "okay";
-};
-
-/* PD_EMBEDDED_G3D is left powered on by the boot firmware. */
-&gpu {
 	status = "okay";
 };
 
