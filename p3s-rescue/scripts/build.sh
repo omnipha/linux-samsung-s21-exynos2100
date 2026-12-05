@@ -167,6 +167,12 @@ run "rescue-menu-keys compile" aarch64-linux-gnu-gcc \
 	-O2 -Wall -Wextra -static -s \
 	-o "${WORK}/rescue-menu-keys" "${KEYS_SRC}"
 
+step "building p3s-reboot-mode (aarch64, static)"
+REBOOT_SRC="${RESCUE_DIR}/src/p3s-reboot-mode.c"
+run "p3s-reboot-mode compile" aarch64-linux-gnu-gcc \
+	-O2 -Wall -Wextra -static -s \
+	-o "${WORK}/p3s-reboot-mode" "${REBOOT_SRC}"
+
 ROOT="${WORK}/root"
 mkdir -p "${ROOT}/bin" "${ROOT}/sbin" "${ROOT}/usr/bin" "${ROOT}/usr/sbin" \
          "${ROOT}/usr/lib/security" "${ROOT}/lib" \
@@ -204,7 +210,9 @@ cp "${RESCUE_DIR}/initramfs/usr/bin/rescue-telnet" "${ROOT}/usr/bin/rescue-telne
 cp "${RESCUE_DIR}/initramfs/usr/bin/rescue-menu" "${ROOT}/usr/bin/rescue-menu"
 cp "${WORK}/rescue-menu-keys" "${ROOT}/usr/bin/rescue-menu-keys"
 cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-blockmap" "${ROOT}/usr/sbin/p3s-blockmap"
+cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-boot" "${ROOT}/usr/sbin/p3s-flash-boot"
 cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-reboot-recovery" "${ROOT}/usr/sbin/p3s-reboot-recovery"
+cp "${WORK}/p3s-reboot-mode" "${ROOT}/usr/sbin/p3s-reboot-mode"
 
 cp "${SUDO_BIN}" "${ROOT}/usr/bin/sudo"
 cp "${MUSL_LOADER}" "${ROOT}/lib/ld-musl-aarch64.so.1"
@@ -263,7 +271,9 @@ LIST="${WORK}/cpio.list"
 	echo "file /usr/bin/rescue-menu ${ROOT}/usr/bin/rescue-menu 0755 0 0"
 	echo "file /usr/bin/rescue-menu-keys ${ROOT}/usr/bin/rescue-menu-keys 0755 0 0"
 	echo "file /usr/sbin/p3s-blockmap ${ROOT}/usr/sbin/p3s-blockmap 0755 0 0"
+	echo "file /usr/sbin/p3s-flash-boot ${ROOT}/usr/sbin/p3s-flash-boot 0755 0 0"
 	echo "file /usr/sbin/p3s-reboot-recovery ${ROOT}/usr/sbin/p3s-reboot-recovery 0755 0 0"
+	echo "file /usr/sbin/p3s-reboot-mode ${ROOT}/usr/sbin/p3s-reboot-mode 0755 0 0"
 	echo "file /usr/bin/sudo ${ROOT}/usr/bin/sudo 04755 0 0"
 	echo "file /lib/ld-musl-aarch64.so.1 ${ROOT}/lib/ld-musl-aarch64.so.1 0755 0 0"
 	echo "slink /lib/libc.musl-aarch64.so.1 /lib/ld-musl-aarch64.so.1 0755 0 0"

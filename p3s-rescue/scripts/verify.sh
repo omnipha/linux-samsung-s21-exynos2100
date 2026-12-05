@@ -113,7 +113,8 @@ CPIO_DIR=$(mktemp -d)
 (cd "${CPIO_DIR}" && gzip -dc "${INITRAMFS}" | cpio -idm --no-absolute-filenames >/dev/null 2>&1)
 for f in init bin/busybox usr/sbin/dropbear usr/bin/dropbearkey usr/bin/sudo \
          usr/lib/p3s-gadget.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
-         usr/bin/rescue-telnet usr/sbin/p3s-blockmap etc/rescue.conf etc/sudoers; do
+         usr/bin/rescue-telnet usr/sbin/p3s-blockmap usr/sbin/p3s-flash-boot \
+         usr/sbin/p3s-reboot-recovery usr/sbin/p3s-reboot-mode etc/rescue.conf etc/sudoers; do
 	if [ -e "${CPIO_DIR}/${f}" ]; then
 		ok "cpio has /${f}"
 	else
@@ -207,9 +208,10 @@ else
 fi
 rm -rf "${SIM_DIR}"
 
-section "UFS read-only storage, clocks, Note 20 / S10 guards (#14, v11)"
+section "UFS storage, clocks, Note 20 / S10 guards (#14, v12)"
 for sym in CONFIG_SCSI_UFSHCD CONFIG_SCSI_UFSHCD_PLATFORM CONFIG_SCSI_UFS_EXYNOS \
-	   CONFIG_PHY_SAMSUNG_UFS CONFIG_SCSI_UFS_CRYPTO CONFIG_SWIOTLB; do
+	   CONFIG_PHY_SAMSUNG_UFS CONFIG_SCSI_UFS_CRYPTO CONFIG_SWIOTLB \
+	   CONFIG_REBOOT_MODE CONFIG_SYSCON_REBOOT_MODE; do
 	require_cfg "${sym#CONFIG_}" y
 done
 if grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -q 'clk_ignore_unused' \
@@ -222,13 +224,19 @@ for node in 'clock-controller@1a330000' 'clock-controller@11000000' \
 	    'syscon@11020000' 'pinctrl@10730000' 'pinctrl@11040000' \
 	    'phy@13104000' 'ufs@13100000' 'regulator-ufs-vcc' \
 	    'samsung,exynos2100-ufs' 'samsung,exynos2100-ufs-phy' \
-	    'samsung,ufs-read-only' 'limit-hs-gear = <0x03>'; do
+	    'limit-hs-gear = <0x03>' 'syscon-reboot-mode' \
+	    'offset = <0x80c>' 'mode-recovery = <0x12345604>'; do
 	if grep -q "${node}" "${OUTDIR}/verify-dtb.dts"; then
 		ok "DTB has ${node}"
 	else
 		bad "DTB missing ${node}"
 	fi
 done
+if grep -q 'samsung,ufs-read-only' "${OUTDIR}/verify-dtb.dts"; then
+	bad "DTB unexpectedly retains samsung,ufs-read-only in v12"
+else
+	ok "DTB allows boot writes (samsung,ufs-read-only absent in v12)"
+fi
 for sym in exynos_ufs_set_dma_mask exynos_ufs_async_probe_work \
 	   ufshcd_queuecommand __of_table_exynos2100_cmu_top exynos2100_cmu_probe; do
 	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
@@ -239,10 +247,66 @@ for sym in exynos_ufs_set_dma_mask exynos_ufs_async_probe_work \
 done
 if grep -q "ufshcd_is_write_cdb" "${REPO_DIR}/drivers/ufs/core/ufshcd.c" \
    && grep -q "samsung,ufs-read-only" "${REPO_DIR}/drivers/scsi/sd.c"; then
-	ok "SCSI sd and ufshcd enforce samsung,ufs-read-only write blocking"
+	ok "SCSI sd and ufshcd write-blocking guard compiled in"
 else
 	bad "missing samsung,ufs-read-only write-blocking guard"
 fi
+
+section "p3s-flash-boot host simulation (v12)"
+FLASH_SIM=$(mktemp -d)
+mkdir -p "${FLASH_SIM}/dev/block/by-name" "${FLASH_SIM}/sys/class/block/sda1" "${FLASH_SIM}/run"
+dd if=/dev/zero of="${FLASH_SIM}/dev/sda1" bs=4096 count=1 status=none
+dd if=/dev/urandom of="${FLASH_SIM}/newboot.img" bs=4096 count=1 status=none
+NEW_SHA=$(sha256sum "${FLASH_SIM}/newboot.img" | awk '{print $1}')
+echo 8 > "${FLASH_SIM}/sys/class/block/sda1/size"
+printf 'DEVNAME=sda1\nPARTNAME=boot\n' > "${FLASH_SIM}/sys/class/block/sda1/uevent"
+ln -sf "${FLASH_SIM}/dev/sda1" "${FLASH_SIM}/dev/block/by-name/boot"
+if P3S_DEV_DIR="${FLASH_SIM}/dev" P3S_SYSFS_DIR="${FLASH_SIM}/sys" \
+   P3S_RUN_DIR="${FLASH_SIM}/run" P3S_EXPECTED_BOOT_SIZE=4096 \
+   P3S_TEST_AVAIL_BYTES=16777216 \
+   sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-boot" "${FLASH_SIM}/newboot.img" "${NEW_SHA}" >/dev/null 2>&1 \
+   && [ "$(sha256sum "${FLASH_SIM}/dev/sda1" | awk '{print $1}')" = "${NEW_SHA}" ]; then
+	ok "p3s-flash-boot writes valid PARTNAME=boot image and verifies readback"
+else
+	bad "p3s-flash-boot positive test failed"
+fi
+printf 'DEVNAME=sda1\nPARTNAME=recovery\n' > "${FLASH_SIM}/sys/class/block/sda1/uevent"
+if ! P3S_DEV_DIR="${FLASH_SIM}/dev" P3S_SYSFS_DIR="${FLASH_SIM}/sys" \
+     P3S_RUN_DIR="${FLASH_SIM}/run" P3S_EXPECTED_BOOT_SIZE=4096 \
+     P3S_TEST_AVAIL_BYTES=16777216 \
+     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-boot" "${FLASH_SIM}/newboot.img" "${NEW_SHA}" >/dev/null 2>&1; then
+	ok "p3s-flash-boot refuses PARTNAME=recovery target"
+else
+	bad "p3s-flash-boot failed to block PARTNAME=recovery"
+fi
+printf 'DEVNAME=sda1\nPARTNAME=boot\n' > "${FLASH_SIM}/sys/class/block/sda1/uevent"
+if ! P3S_DEV_DIR="${FLASH_SIM}/dev" P3S_SYSFS_DIR="${FLASH_SIM}/sys" \
+     P3S_RUN_DIR="${FLASH_SIM}/run" P3S_EXPECTED_BOOT_SIZE=4096 \
+     P3S_TEST_AVAIL_BYTES=16777216 \
+     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-boot" "${FLASH_SIM}/newboot.img" \
+     "0000000000000000000000000000000000000000000000000000000000000000" >/dev/null 2>&1; then
+	ok "p3s-flash-boot refuses mismatched pre-write sha256"
+else
+	bad "p3s-flash-boot failed to catch bad pre-write sha256"
+fi
+if ! P3S_DEV_DIR="${FLASH_SIM}/dev" P3S_SYSFS_DIR="${FLASH_SIM}/sys" \
+     P3S_RUN_DIR="${FLASH_SIM}/run" P3S_EXPECTED_BOOT_SIZE=8192 \
+     P3S_TEST_AVAIL_BYTES=16777216 \
+     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-boot" "${FLASH_SIM}/newboot.img" "${NEW_SHA}" >/dev/null 2>&1; then
+	ok "p3s-flash-boot refuses non-matching image size"
+else
+	bad "p3s-flash-boot failed to reject wrong image size"
+fi
+dd if=/dev/zero of="${FLASH_SIM}/badreadback.img" bs=4096 count=1 status=none
+if ! P3S_DEV_DIR="${FLASH_SIM}/dev" P3S_SYSFS_DIR="${FLASH_SIM}/sys" \
+     P3S_RUN_DIR="${FLASH_SIM}/run" P3S_EXPECTED_BOOT_SIZE=4096 \
+     P3S_TEST_AVAIL_BYTES=16777216 P3S_TEST_READBACK_DEV="${FLASH_SIM}/badreadback.img" \
+     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-boot" "${FLASH_SIM}/newboot.img" "${NEW_SHA}" >/dev/null 2>&1; then
+	ok "p3s-flash-boot detects readback sha256 mismatch"
+else
+	bad "p3s-flash-boot failed to detect readback mismatch"
+fi
+rm -rf "${FLASH_SIM}"
 
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
