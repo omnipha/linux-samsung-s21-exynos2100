@@ -2641,6 +2641,15 @@ config DMI
 
 endmenu # "Boot options"
 
+config P3S_DIAG
+	bool "p3s rescue early framebuffer diagnostic markers"
+	default n
+	help
+	  Diagnostic boot-ladder markers for SM-G998B (p3s). Paints coloured
+	  horizontal milestone bands into the bootloader splash framebuffer
+	  (0xfa000000) from head.S, early start_kernel(), and USB gadget sites,
+	  and kicks DECON0 (0x19f00000) to push each milestone to the panel.
+
 menu "Power management options"
 
 source "kernel/power/Kconfig"
