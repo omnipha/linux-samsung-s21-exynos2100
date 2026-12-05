@@ -52,7 +52,7 @@ require_cfg() {
 	fi
 }
 
-for s in ARCH_EXYNOS BUILTIN_DTB INITRAMFS_FORCE CMDLINE_FORCE \
+for s in ARCH_EXYNOS ARM64_VA_BITS_48 BUILTIN_DTB BUILTIN_DTB_FORCE INITRAMFS_FORCE CMDLINE_FORCE \
          EXYNOS_ACPM_PROTOCOL REGULATOR_S2MPS2X_ACPM EXYNOS_PM_DOMAINS \
          PINCTRL_SAMSUNG PINCTRL_EXYNOS_ARM64 \
          USB_GADGET USB_CONFIGFS USB_CONFIGFS_NCM USB_CONFIGFS_RNDIS \
@@ -62,9 +62,10 @@ for s in ARCH_EXYNOS BUILTIN_DTB INITRAMFS_FORCE CMDLINE_FORCE \
          NET PACKET UNIX INET DEVTMPFS TMPFS BLK_DEV_INITRD RD_GZIP \
          DRM DRM_SIMPLEDRM DRM_FBDEV_EMULATION FB FRAMEBUFFER_CONSOLE \
          FONTS FONT_TER16x32 INPUT_EVDEV KEYBOARD_GPIO \
-         PSTORE PSTORE_CONSOLE PSTORE_PMSG PSTORE_RAM IKCONFIG IKCONFIG_PROC; do
+         PSTORE PSTORE_CONSOLE PSTORE_PMSG PSTORE_CONSOLE_TO_PMSG PSTORE_RAM IKCONFIG IKCONFIG_PROC; do
 	require_cfg "$s" y
 done
+require_cfg ARM64_TEXT_OFFSET "0x80000"
 require_cfg BUILTIN_DTB_NAME "exynos/exynos2100-p3s"
 require_cfg BUILTIN_DTB_COMPAT "samsung,p3s"
 require_cfg LOCALVERSION "-p3s-rescue"
@@ -90,12 +91,18 @@ else
 fi
 
 dtc -I dtb -O dts "${DTB}" > "${OUTDIR}/verify-dtb.dts" 2>/dev/null || true
+if python3 -c "import struct,sys; d=open(sys.argv[1],'rb').read(64); sys.exit(0 if struct.unpack('<Q', d[8:16])[0]==0x80000 else 1)" "${IMAGE}"; then
+	ok "Image header text_offset == 0x80000"
+else
+	bad "Image header text_offset != 0x80000"
+fi
 if grep -q 'compatible = "simple-framebuffer"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'samsung,decon-trig' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'no-map;' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'compatible = "maxim,max77705-typec"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'compatible = "maxim,max77705-charger"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'compatible = "samsung,exynos850-usi"' "${OUTDIR}/verify-dtb.dts"; then
-	ok "DTB has simple-framebuffer, DECON0 trig, USI, MAX77705 Type-C, and charger"
+	ok "DTB has simple-framebuffer, DECON0 trig, no-map ramoops, USI, MAX77705 Type-C, and charger"
 else
 	bad "DTB missing required nodes (simple-framebuffer/DECON0/USI/MAX77705)"
 fi

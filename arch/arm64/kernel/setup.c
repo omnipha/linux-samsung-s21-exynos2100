@@ -186,7 +186,8 @@ static bool __init builtin_dtb_needed(const void *dt_virt)
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
-	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
+	void *dt_virt = IS_ENABLED(CONFIG_BUILTIN_DTB_FORCE) ?
+			NULL : fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
 	const char *name;
 
 	if (builtin_dtb_needed(dt_virt)) {

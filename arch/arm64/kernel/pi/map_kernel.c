@@ -203,6 +203,9 @@ static void *__init map_fdt(phys_addr_t fdt)
 	phys_addr_t efdt = fdt + MAX_FDT_SIZE;
 	phys_addr_t ptep = (phys_addr_t)ptes; /* We're idmapped when called */
 
+	if (!fdt || (fdt & (MIN_FDT_ALIGN - 1)))
+		return NULL;
+
 	/*
 	 * Map up to MAX_FDT_SIZE bytes, but avoid overlap with
 	 * the kernel image.
@@ -245,14 +248,17 @@ asmlinkage void __init early_map_kernel(u64 boot_status, phys_addr_t fdt)
 	u64 kaslr_offset = pa_base % MIN_KIMG_ALIGN;
 	int root_level = 4 - CONFIG_PGTABLE_LEVELS;
 	int va_bits = VA_BITS;
-	int chosen;
-	void *fdt_mapped = map_fdt(fdt);
+	int chosen = -1;
+	void *fdt_mapped = IS_ENABLED(CONFIG_BUILTIN_DTB_FORCE) ? NULL : map_fdt(fdt);
 
 	/* Clear BSS and the initial page tables */
 	memset(__bss_start, 0, (char *)init_pg_end - (char *)__bss_start);
 
 	/* Parse the command line for CPU feature overrides */
-	chosen = fdt_path_offset(fdt_mapped, chosen_str);
+	if (fdt_mapped && !fdt_check_header(fdt_mapped))
+		chosen = fdt_path_offset(fdt_mapped, chosen_str);
+	else
+		fdt_mapped = NULL;
 	init_feature_override(boot_status, fdt_mapped, chosen);
 
 	if (IS_ENABLED(CONFIG_ARM64_64K_PAGES) && !cpu_has_lva()) {

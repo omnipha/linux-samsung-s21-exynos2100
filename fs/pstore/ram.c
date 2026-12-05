@@ -316,9 +316,13 @@ static int notrace ramoops_pstore_write(struct pstore_record *record)
 	size_t size, hlen;
 
 	if (record->type == PSTORE_TYPE_CONSOLE) {
-		if (!cxt->cprz)
+		struct persistent_ram_zone *cprz = cxt->cprz;
+
+		if (!cprz && IS_ENABLED(CONFIG_PSTORE_CONSOLE_TO_PMSG))
+			cprz = cxt->mprz;
+		if (!cprz)
 			return -ENOMEM;
-		persistent_ram_write(cxt->cprz, record->buf, record->size);
+		persistent_ram_write(cprz, record->buf, record->size);
 		return 0;
 	} else if (record->type == PSTORE_TYPE_FTRACE) {
 		int zonenum;
@@ -734,6 +738,8 @@ static int ramoops_probe(struct platform_device *pdev)
 	 * probes.
 	 */
 	if (cxt->max_dump_cnt) {
+		if (dev_of_node(dev))
+			return -ENODEV;
 		pr_err("already initialized\n");
 		goto fail_out;
 	}
@@ -824,7 +830,8 @@ static int ramoops_probe(struct platform_device *pdev)
 		cxt->pstore.flags |= PSTORE_FLAGS_DMESG;
 		cxt->pstore.max_reason = pdata->max_reason;
 	}
-	if (cxt->console_size)
+	if (cxt->console_size ||
+	    (IS_ENABLED(CONFIG_PSTORE_CONSOLE_TO_PMSG) && cxt->pmsg_size))
 		cxt->pstore.flags |= PSTORE_FLAGS_CONSOLE;
 	if (cxt->max_ftrace_cnt)
 		cxt->pstore.flags |= PSTORE_FLAGS_FTRACE;
