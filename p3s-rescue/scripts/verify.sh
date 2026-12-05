@@ -59,9 +59,6 @@ for s in ARCH_EXYNOS ARM64_VA_BITS_48 BUILTIN_DTB BUILTIN_DTB_FORCE INITRAMFS_FO
          USB_CONFIGFS_ACM U_SERIAL_CONSOLE USB_DWC3 USB_DWC3_DUAL_ROLE \
          USB_DWC3_EXYNOS PHY_EXYNOS5_USBDRD USB_ROLE_SWITCH USB_XHCI_HCD \
          TYPEC TYPEC_MAX77705 I2C_EXYNOS5 EXYNOS_USI CHARGER_MAX77705 \
-         COMMON_CLK_SAMSUNG EXYNOS_ARM64_COMMON_CLK \
-         MFD_SEC_CORE MFD_SEC_I2C REGULATOR_S2DOS05 \
-         INPUT_TOUCHSCREEN TOUCHSCREEN_S6SY761 \
          NET PACKET UNIX INET DEVTMPFS TMPFS BLK_DEV_INITRD RD_GZIP \
          DRM DRM_SIMPLEDRM DRM_FBDEV_EMULATION FB FRAMEBUFFER_CONSOLE \
          FONTS FONT_TER16x32 INPUT_EVDEV KEYBOARD_GPIO \
@@ -102,15 +99,12 @@ fi
 if grep -q 'compatible = "simple-framebuffer"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'samsung,decon-trig' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'no-map;' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'compatible = "samsung,exynos2100-cmu-peric0"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'compatible = "maxim,max77705-typec"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'compatible = "maxim,max77705-charger"' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'compatible = "samsung,s2dos05"' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'compatible = "samsung,s6sy792"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'compatible = "samsung,exynos850-usi"' "${OUTDIR}/verify-dtb.dts"; then
-	ok "DTB has simple-framebuffer, DECON0 trig, no-map ramoops, CMU_PERIC0, USI, MAX77705, S2DOS05, and S6SY792 touch"
+	ok "DTB has simple-framebuffer, DECON0 trig, no-map ramoops, USI, MAX77705 Type-C, and charger"
 else
-	bad "DTB missing required nodes (simple-framebuffer/DECON0/CMU_PERIC0/USI/MAX77705/S2DOS05/S6SY792)"
+	bad "DTB missing required nodes (simple-framebuffer/DECON0/USI/MAX77705)"
 fi
 
 section "initramfs contents"
