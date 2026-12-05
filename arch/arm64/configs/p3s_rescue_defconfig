@@ -24,6 +24,9 @@ CONFIG_INITRAMFS_FORCE=y
 CONFIG_ARCH_EXYNOS=y
 CONFIG_CMDLINE="console=ttyGS0 loglevel=8 ignore_loglevel panic=10 panic_on_oops=1 fbcon=font:TER16x32 console=tty0 printk.devkmsg=on clk_ignore_unused pd_ignore_unused"
 CONFIG_CMDLINE_FORCE=y
+CONFIG_BUILTIN_DTB=y
+CONFIG_BUILTIN_DTB_NAME="exynos/exynos2100-p3s"
+CONFIG_BUILTIN_DTB_COMPAT="samsung,p3s"
 CONFIG_PANIC_TIMEOUT=10
 CONFIG_FONTS=y
 CONFIG_FONT_8x16=y

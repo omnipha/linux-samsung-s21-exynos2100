@@ -172,7 +172,7 @@ static void __init smp_build_mpidr_hash(void)
 static bool __init builtin_dtb_needed(const void *dt_virt)
 {
 #ifdef CONFIG_BUILTIN_DTB
-	if (__dtb_end == __dtb_start || fdt_check_header(__dtb_start))
+	if (&__dtb_end[0] == &__dtb_start[0] || fdt_check_header(__dtb_start))
 		return false;
 	if (!dt_virt || fdt_check_header(dt_virt))
 		return true;
