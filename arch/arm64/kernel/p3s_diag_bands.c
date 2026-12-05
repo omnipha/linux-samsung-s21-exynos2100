@@ -78,12 +78,8 @@ static void p3s_fill_band(void *addr, unsigned long bytes, u32 colour)
 
 static void p3s_decon_kick(void __iomem *decon)
 {
-	u32 orig_trig, v;
-	bool unmasked;
+	u32 v;
 	int i;
-
-	orig_trig = readl(decon + P3S_DECON_TRIG_CON);
-	unmasked = (orig_trig & (BIT(4) | BIT(0))) == BIT(0);
 
 	v = readl(decon + P3S_DECON_SHD_UP_REQ);
 	writel(v | 0x3fU, decon + P3S_DECON_SHD_UP_REQ);
@@ -98,15 +94,15 @@ static void p3s_decon_kick(void __iomem *decon)
 		if (readl(decon + P3S_DECON_GLOBAL_CON) & BIT(4))
 			break;
 
-	if (!unmasked)
-		writel((orig_trig & ~BIT(4)) | BIT(0), decon + P3S_DECON_TRIG_CON);
+	v = readl(decon + P3S_DECON_TRIG_CON);
+	writel((v & ~BIT(4)) | BIT(0), decon + P3S_DECON_TRIG_CON);
 
 	for (i = 0; i < P3S_DECON_POLL_MAX; i++)
 		if (!readl(decon + P3S_DECON_SHD_UP_REQ))
 			break;
 
-	if (!unmasked)
-		writel(orig_trig, decon + P3S_DECON_TRIG_CON);
+	v = readl(decon + P3S_DECON_TRIG_CON);
+	writel((v & ~BIT(0)) | BIT(4), decon + P3S_DECON_TRIG_CON);
 }
 
 static void p3s_kick_work_fn(struct work_struct *work)
