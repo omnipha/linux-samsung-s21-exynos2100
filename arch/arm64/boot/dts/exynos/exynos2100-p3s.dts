@@ -449,11 +449,6 @@
 	status = "okay";
 };
 
-/* PD_EMBEDDED_G3D is left powered on by the boot firmware. */
-&gpu {
-	status = "okay";
-};
-
 /* Voltages are kept as programmed by OTP / bootloader */
 &main_pmic {
 	regulators {

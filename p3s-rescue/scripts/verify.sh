@@ -214,27 +214,6 @@ else
 fi
 rm -f "${DTS14}"
 
-section "Mali-G78 GPU & ACE-Lite coherency (#13)"
-DTS13=$(mktemp)
-dtc -I dtb -O dts "${DTB}" > "${DTS13}" 2>/dev/null || true
-if grep -q "^CONFIG_DRM_PANFROST=y" "${CONFIG}"; then
-	ok "CONFIG_DRM_PANFROST=y"
-else
-	bad "missing CONFIG_DRM_PANFROST=y in .config"
-fi
-if grep -q 'gpu@18500000' "${DTS13}" && grep -q 'samsung,exynos2100-mali' "${DTS13}"; then
-	ok "DTB has gpu@18500000 (samsung,exynos2100-mali)"
-else
-	bad "DTB missing gpu@18500000 or samsung,exynos2100-mali"
-fi
-if sed -n '/gpu@18500000/,/};/p' "${DTS13}" | grep -q 'dma-coherent' && \
-   sed -n '/gpu@18500000/,/};/p' "${DTS13}" | grep -q 'status = "okay"'; then
-	ok "DTB enables gpu@18500000 with dma-coherent"
-else
-	bad "DTB gpu@18500000 missing dma-coherent or status okay"
-fi
-rm -f "${DTS13}"
-
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"
