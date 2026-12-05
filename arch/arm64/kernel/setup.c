@@ -26,6 +26,7 @@
 #include <linux/panic_notifier.h>
 #include <linux/proc_fs.h>
 #include <linux/memblock.h>
+#include <linux/libfdt.h>
 #include <linux/of_fdt.h>
 #include <linux/efi.h>
 #include <linux/psci.h>
@@ -60,6 +61,7 @@ static struct resource *standard_resources;
 
 phys_addr_t __fdt_pointer __initdata;
 u64 mmu_enabled_at_boot __initdata;
+static bool builtin_dtb_used __initdata;
 
 /*
  * Standard memory resources
@@ -167,11 +169,32 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
+static bool __init builtin_dtb_needed(const void *dt_virt)
+{
+#ifdef CONFIG_BUILTIN_DTB
+	if (__dtb_end == __dtb_start || fdt_check_header(__dtb_start))
+		return false;
+	if (!dt_virt || fdt_check_header(dt_virt))
+		return true;
+	if (CONFIG_BUILTIN_DTB_COMPAT[0] != '\0' &&
+	    fdt_node_check_compatible(dt_virt, 0, CONFIG_BUILTIN_DTB_COMPAT) != 0)
+		return true;
+#endif
+	return false;
+}
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
 	void *dt_virt = fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL);
 	const char *name;
+
+	if (builtin_dtb_needed(dt_virt)) {
+		if (early_init_dt_scan(__dtb_start, __pa_symbol(__dtb_start))) {
+			builtin_dtb_used = true;
+			goto found;
+		}
+	}
 
 	if (dt_virt)
 		memblock_reserve(dt_phys, size);
@@ -199,6 +222,7 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 	/* Early fixups are done, map the FDT as read-only now */
 	fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
 
+found:
 	name = of_flat_dt_get_machine_name();
 	if (!name)
 		return;
@@ -338,8 +362,12 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	/* Parse the ACPI tables for possible boot-time configuration */
 	acpi_boot_table_init();
 
-	if (acpi_disabled)
-		unflatten_device_tree();
+	if (acpi_disabled) {
+		if (builtin_dtb_used)
+			unflatten_and_copy_device_tree();
+		else
+			unflatten_device_tree();
+	}
 
 	bootmem_init();
 

@@ -2549,6 +2549,32 @@ config CMDLINE_FORCE
 
 endchoice
 
+config BUILTIN_DTB
+	bool "Built-in device tree fallback"
+	depends on OF
+	select GENERIC_BUILTIN_DTB
+	select LIBFDT
+	help
+	  Embed a device tree blob into the kernel image as a fallback when
+	  the bootloader does not pass a matching device tree (for example,
+	  Android header-v3 boot images where vendor_boot carries the vendor
+	  DTB).
+
+config BUILTIN_DTB_NAME
+	string "Built-in device tree name"
+	depends on BUILTIN_DTB
+	help
+	  Path relative to arch/arm64/boot/dts/ without the .dtb suffix,
+	  e.g. "exynos/exynos2100-p3s".
+
+config BUILTIN_DTB_COMPAT
+	string "Required root compatible for bootloader DTB"
+	depends on BUILTIN_DTB
+	default ""
+	help
+	  If non-empty and the bootloader-supplied FDT does not match this
+	  root compatible string, fall back to the built-in DTB.
+
 config EFI_STUB
 	bool
 
