@@ -12,7 +12,7 @@ export PATH="/usr/sbin:/sbin:/usr/bin:/bin:${PATH}"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 RESCUE_DIR=$(cd -- "${SCRIPT_DIR}/.." && pwd)
-DEFAULT_IMG="/home/gregor/phone-second-life-data/mb011/images/v19-switch-root/rootfs.img"
+DEFAULT_IMG="/home/gregor/phone-second-life-data/mb011/images/v21-phosh-pixman/rootfs.img"
 if [ ! -f "${DEFAULT_IMG}" ]; then
     DEFAULT_IMG="/home/gregor/phone-second-life-data/mb011/build/p3s-root.img"
 fi

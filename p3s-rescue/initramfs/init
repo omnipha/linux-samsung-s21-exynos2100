@@ -174,6 +174,10 @@ try_switch_root() {
         stop_child_pid ACM_SHELL_PID
         stop_child_pid CONSOLE_PID
 
+        if [ -w "${_sys_dir}/class/graphics/fb0/blank" ]; then
+            echo 0 > "${_sys_dir}/class/graphics/fb0/blank" 2>/dev/null || true
+        fi
+
         log "switch_root: moving /dev /proc /sys /run to ${_newroot}..."
         mkdir -p "${_newroot}/dev" "${_newroot}/proc" "${_newroot}/sys" "${_newroot}/run"
         "${_mount_cmd}" -o move "${_dev_dir}" "${_newroot}/dev" 2>/dev/null || true

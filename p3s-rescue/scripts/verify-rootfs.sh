@@ -133,26 +133,77 @@ else
     bad "sshd key-only config or host keys missing"
 fi
 
-section "Phosh, greetd autologin, no lockscreen/PIN, USB gadget"
-for bin in usr/bin/phosh-session usr/bin/phoc usr/bin/squeekboard usr/sbin/greetd usr/local/bin/p3s-phosh-session; do
+section "Phosh, Pixman on simpledrm, greetd autologin, no lockscreen/PIN, USB gadget (#51)"
+for bin in usr/bin/phosh-session usr/bin/phoc usr/bin/squeekboard usr/bin/dconf usr/bin/grim usr/bin/wlr-randr usr/sbin/greetd usr/local/bin/p3s-phosh-session usr/local/bin/p3s-phosh-check; do
     if [ -x "${MNT}/${bin}" ]; then ok "exists: /${bin}"; else bad "missing: /${bin}"; fi
 done
 if grep -q 'command = "/usr/local/bin/p3s-phosh-session"' "${MNT}/etc/greetd/config.toml" \
    && grep -q 'user = "rescue"' "${MNT}/etc/greetd/config.toml" \
    && [ -f "${MNT}/var/lib/systemd/linger/rescue" ] \
-   && grep -q "Conflicts=getty@tty1.service" "${MNT}/etc/systemd/system/greetd.service.d/after-runtime.conf"; then
-    ok "greetd autologin configured for rescue with linger and runtime dir ordering"
+   && grep -q "Conflicts=getty@tty1.service" "${MNT}/etc/systemd/system/greetd.service.d/after-runtime.conf" \
+   && grep -q "systemd-udev-trigger.service" "${MNT}/etc/systemd/system/greetd.service.d/after-runtime.conf" \
+   && grep -q "p3s-decon-unmask.service" "${MNT}/etc/systemd/system/greetd.service.d/after-runtime.conf"; then
+    ok "greetd autologin configured for rescue with linger and udev/decon/runtime ordering"
 else
-    bad "greetd autologin or linger config invalid"
+    bad "greetd autologin or linger/ordering config invalid"
 fi
-if grep -q "mode = 1440x3200" "${MNT}/etc/phosh/phoc.ini" \
+if grep -q '^WLR_RENDERER=pixman$' "${MNT}/etc/environment" \
+   && grep -q '^LIBGL_ALWAYS_SOFTWARE=1$' "${MNT}/etc/environment" \
+   && grep -q '^GSK_RENDERER=cairo$' "${MNT}/etc/environment" \
+   && grep -q '^WLR_RENDERER=pixman$' "${MNT}/etc/environment.d/90-p3s-pixman.conf" \
+   && grep -q '^LIBGL_ALWAYS_SOFTWARE=1$' "${MNT}/etc/environment.d/90-p3s-pixman.conf" \
+   && grep -q '^GSK_RENDERER=cairo$' "${MNT}/etc/environment.d/90-p3s-pixman.conf"; then
+    ok "Pixman/Cairo software environment configured in /etc/environment and /etc/environment.d/"
+else
+    bad "Pixman/Cairo software environment missing in /etc/environment or /etc/environment.d/"
+fi
+if [ -s "${MNT}/etc/dconf/db/local" ] \
+   && grep -q "xwayland = false" "${MNT}/etc/phosh/phoc.ini" \
+   && grep -q "mode = 1440x3200" "${MNT}/etc/phosh/phoc.ini" \
    && grep -q "disable-lock-screen=true" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
    && grep -q "require-unlock=false" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
-   && grep -q "Exec=/usr/libexec/phosh --unlocked" "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop"; then
-    ok "Phosh configured for 1440x3200 with lockscreen/PIN disabled"
+   && grep -q "idle-activation-enabled=false" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
+   && grep -q "Exec=/usr/libexec/phosh --unlocked" "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop" \
+   && grep -q "ExecStart=/usr/libexec/phosh --unlocked" "${MNT}/etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf"; then
+    ok "Phosh configured for 1440x3200, compiled dconf local db, and unlocked systemd user service"
 else
-    bad "Phosh mode or lockscreen override invalid"
+    bad "Phosh mode, dconf db, or unlocked lockscreen override invalid"
 fi
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    if QEMU_LD_PREFIX="${MNT}" qemu-aarch64 "${MNT}/usr/bin/glib-compile-schemas" --strict --dry-run "${MNT}/usr/share/glib-2.0/schemas" >/dev/null 2>&1; then
+        ok "glib-compile-schemas --strict --dry-run passed under qemu-aarch64"
+    else
+        bad "glib-compile-schemas --strict --dry-run failed"
+    fi
+fi
+PH_SIM=$(mktemp -d)
+mkdir -p "${PH_SIM}/dri" "${PH_SIM}/bin" "${PH_SIM}/run"
+: > "${PH_SIM}/dri/card0"
+cat <<'EOF' > "${PH_SIM}/bin/mock-phosh-session"
+#!/bin/sh
+printf 'WLR_RENDERER=%s\nLIBGL_ALWAYS_SOFTWARE=%s\nGSK_RENDERER=%s\nWLR_RENDER_DRM_DEVICE=%s\nWLR_BACKENDS=%s\nXDG_SESSION_TYPE=%s\n' \
+    "${WLR_RENDERER:-}" "${LIBGL_ALWAYS_SOFTWARE:-}" "${GSK_RENDERER:-}" "${WLR_RENDER_DRM_DEVICE:-}" "${WLR_BACKENDS:-}" "${XDG_SESSION_TYPE:-}" > "${P3S_TEST_ENV_OUT}"
+exit 0
+EOF
+chmod 0755 "${PH_SIM}/bin/mock-phosh-session"
+if P3S_DRM_DIR="${PH_SIM}/dri" \
+   P3S_PHOSH_SESSION_CMD="${PH_SIM}/bin/mock-phosh-session" \
+   P3S_LOGGER_CMD=true P3S_SYSTEMCTL_CMD=true P3S_DBUS_UPDATE_CMD=true P3S_DMESG_CMD=true \
+   P3S_FORCE_FLAG="${PH_SIM}/run/force" P3S_PERSIST_FORCE_FLAG="${PH_SIM}/persist" \
+   P3S_CARD_WAIT_SECS=1 P3S_TEST_ENV_OUT="${PH_SIM}/env.out" \
+   WLR_RENDER_DRM_DEVICE="/dev/dri/renderD128" \
+   sh "${MNT}/usr/local/bin/p3s-phosh-session" >/dev/null 2>&1 \
+   && grep -q '^WLR_RENDERER=pixman$' "${PH_SIM}/env.out" \
+   && grep -q '^LIBGL_ALWAYS_SOFTWARE=1$' "${PH_SIM}/env.out" \
+   && grep -q '^GSK_RENDERER=cairo$' "${PH_SIM}/env.out" \
+   && grep -q '^WLR_RENDER_DRM_DEVICE=$' "${PH_SIM}/env.out" \
+   && grep -q '^WLR_BACKENDS=drm,libinput$' "${PH_SIM}/env.out" \
+   && grep -q '^XDG_SESSION_TYPE=wayland$' "${PH_SIM}/env.out"; then
+    ok "p3s-phosh-session selects Pixman/Cairo on simpledrm card0 when renderD128 is absent"
+else
+    bad "p3s-phosh-session Pixman fallback simulation failed"
+fi
+rm -rf "${PH_SIM}"
 if [ -x "${MNT}/usr/sbin/p3s-gadget-init" ] \
    && grep -q '172.16.42.2' "${MNT}/usr/sbin/p3s-gadget-init" \
    && grep -q 'NamePolicy=keep kernel' "${MNT}/etc/systemd/network/10-gadget.link" \
@@ -162,9 +213,11 @@ else
     bad "USB gadget systemd integration invalid"
 fi
 if [ -x "${MNT}/usr/sbin/p3s-flash-boot" ] \
+   && [ -x "${MNT}/usr/sbin/p3s-flash-rootfs" ] \
+   && [ -x "${MNT}/usr/sbin/p3s-ufs-stress" ] \
    && [ -x "${MNT}/usr/sbin/p3s-reboot-recovery" ] \
    && [ -x "${MNT}/usr/sbin/p3s-find-userdata" ]; then
-    ok "p3s rescue utilities installed in /usr/sbin/"
+    ok "p3s rescue utilities (incl. 64-bit p3s-flash-rootfs/p3s-ufs-stress) installed in /usr/sbin/"
 else
     bad "missing p3s rescue utilities in /usr/sbin/"
 fi

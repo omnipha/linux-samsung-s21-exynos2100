@@ -807,9 +807,10 @@ else
 fi
 
 SW_SIM=$(mktemp -d)
-mkdir -p "${SW_SIM}/bin" "${SW_SIM}/run" "${SW_SIM}/dev" "${SW_SIM}/proc" "${SW_SIM}/sys/class/block/sda34" \
+mkdir -p "${SW_SIM}/bin" "${SW_SIM}/run" "${SW_SIM}/dev" "${SW_SIM}/proc" "${SW_SIM}/sys/class/block/sda34" "${SW_SIM}/sys/class/graphics/fb0" \
          "${SW_SIM}/newroot/lib/systemd" "${SW_SIM}/newroot/usr/sbin" "${SW_SIM}/newroot/etc/systemd/network" \
          "${SW_SIM}/cfg/usb_gadget/p3s/functions/ncm.usb0" "${SW_SIM}/net/ncm0"
+printf '1\n' > "${SW_SIM}/sys/class/graphics/fb0/blank"
 printf 'ncm0\n' > "${SW_SIM}/cfg/usb_gadget/p3s/functions/ncm.usb0/ifname"
 cat <<'EOF' > "${SW_SIM}/bin/ip"
 #!/bin/sh
@@ -896,8 +897,9 @@ if (
   && grep -q "mount -o move ${SW_SIM}/run ${SW_SIM}/newroot/run" "${SW_SIM}/calls.log" \
   && grep -q "switch_root -c /dev/console ${SW_SIM}/newroot /sbin/init" "${SW_SIM}/calls.log" \
   && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gadget-init" "${SW_SIM}/newroot/usr/sbin/p3s-gadget-init" \
-  && cmp -s "${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link" "${SW_SIM}/newroot/etc/systemd/network/10-gadget.link"; then
-	ok "try_switch_root checks p3s-root, syncs gadget unit/link, moves mounts, and execs switch_root"
+  && cmp -s "${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link" "${SW_SIM}/newroot/etc/systemd/network/10-gadget.link" \
+  && [ "$(cat "${SW_SIM}/sys/class/graphics/fb0/blank")" = "0" ]; then
+	ok "try_switch_root checks p3s-root, syncs gadget unit/link, unblanks fb0, moves mounts, and execs switch_root"
 else
 	bad "try_switch_root positive simulation failed"
 fi

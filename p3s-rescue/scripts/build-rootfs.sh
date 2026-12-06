@@ -93,12 +93,12 @@ else
     step "Bootstrapping Debian ${SUITE} (arm64) with mmdebstrap"
     PACKAGES=(
         # Base system
-        systemd systemd-sysv udev dbus-broker
+        systemd systemd-sysv udev dbus-broker dconf-cli
         sudo openssh-server ca-certificates curl nano less procps psmisc iproute2 e2fsprogs python3 libglib2.0-bin
         # Display & Phosh
         phosh phoc squeekboard phosh-mobile-tweaks gnome-session-bin gnome-settings-daemon greetd librsvg2-common
         # Mesa & GPU & Input
-        libgl1-mesa-dri libegl-mesa0 libgles2 mesa-utils mesa-utils-bin libinput-bin libinput-tools grim
+        libgl1-mesa-dri libegl-mesa0 libgles2 mesa-utils mesa-utils-bin libinput-bin libinput-tools grim wlr-randr
         # Networking & Wi-Fi & Bluetooth & Time
         network-manager wpasupplicant iw wireless-regdb firmware-brcm80211 bluez rfkill systemd-timesyncd
         # Fonts
@@ -129,9 +129,18 @@ sudo -n tee "${MNT}/etc/fstab" > /dev/null <<'EOF'
 LABEL=p3s-root  /  ext4  errors=remount-ro,noatime  0  0
 EOF
 
-# 3. Environment
+# 3. Environment (Pixman/Cairo software rendering on simpledrm for #51; Panfrost AFBC quirk kept for #13)
 sudo -n tee "${MNT}/etc/environment" > /dev/null <<'EOF'
 PAN_MESA_DEBUG=noafbc
+WLR_RENDERER=pixman
+LIBGL_ALWAYS_SOFTWARE=1
+GSK_RENDERER=cairo
+EOF
+sudo -n mkdir -p "${MNT}/etc/environment.d"
+sudo -n tee "${MNT}/etc/environment.d/90-p3s-pixman.conf" > /dev/null <<'EOF'
+WLR_RENDERER=pixman
+LIBGL_ALWAYS_SOFTWARE=1
+GSK_RENDERER=cairo
 EOF
 
 # 4. User rescue (uid 1000)
@@ -186,25 +195,54 @@ sudo -n tee "${MNT}/usr/local/bin/p3s-phosh-session" > /dev/null <<'EOF'
 # or any GPU fault.
 set -u
 
-PIXMAN_ENV="env -u WLR_RENDER_DRM_DEVICE -u LD_LIBRARY_PATH -u LIBGL_DRIVERS_PATH -u GBM_BACKENDS_PATH -u __EGL_VENDOR_LIBRARY_FILENAMES WLR_RENDERER=pixman LIBGL_ALWAYS_SOFTWARE=1 GSK_RENDERER=cairo"
+DRM_DIR="${P3S_DRM_DIR:-/dev/dri}"
+PHOSH_CMD="${P3S_PHOSH_SESSION_CMD:-phosh-session}"
+LOGGER_CMD="${P3S_LOGGER_CMD:-logger}"
+SYSTEMCTL_CMD="${P3S_SYSTEMCTL_CMD:-systemctl}"
+DBUS_UPDATE_CMD="${P3S_DBUS_UPDATE_CMD:-dbus-update-activation-environment}"
+DMESG_CMD="${P3S_DMESG_CMD:-dmesg}"
+FORCE_FLAG="${P3S_FORCE_FLAG:-/run/p3s-gpu-force-pixman}"
+PERSIST_FLAG="${P3S_PERSIST_FORCE_FLAG:-/etc/p3s-gpu-force-pixman}"
+CARD_WAIT="${P3S_CARD_WAIT_SECS:-5}"
 FAULT_RE="GPU_SHAREABILITY_FAULT|AS_ACTIVE bit stuck|power transition timeout|gpu soft reset timed out|gpu sched timeout|JOB_CONFIG_FAULT|DATA_INVALID_FAULT|Unhandled Page fault"
-FORCE_FLAG="/run/p3s-gpu-force-pixman"
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XDG_SESSION_TYPE="wayland"
+export XDG_CURRENT_DESKTOP="Phosh:GNOME"
+
+i=0
+while [ ! -e "${DRM_DIR}/card0" ] && [ "${i}" -lt "${CARD_WAIT}" ]; do
+    sleep 1
+    i=$((i + 1))
+done
+if [ ! -e "${DRM_DIR}/card0" ]; then
+    echo "p3s-phosh-session: warning: ${DRM_DIR}/card0 not present after ${CARD_WAIT}s" >&2
+    "${LOGGER_CMD}" -t p3s-phosh-session "warning: ${DRM_DIR}/card0 not present after ${CARD_WAIT}s" 2>/dev/null || true
+fi
 
 fallback_pixman() {
     echo "p3s-phosh-session: using Pixman fallback ($1)" >&2
-    logger -t p3s-phosh-session "using Pixman fallback: $1" 2>/dev/null || true
-    exec ${PIXMAN_ENV} phosh-session
+    "${LOGGER_CMD}" -t p3s-phosh-session "using Pixman fallback: $1" 2>/dev/null || true
+    unset WLR_RENDER_DRM_DEVICE LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES
+    export WLR_RENDERER=pixman
+    export LIBGL_ALWAYS_SOFTWARE=1
+    export GSK_RENDERER=cairo
+    export WLR_BACKENDS="${WLR_BACKENDS:-drm,libinput}"
+    "${SYSTEMCTL_CMD}" --user unset-environment WLR_RENDER_DRM_DEVICE 2>/dev/null || true
+    "${SYSTEMCTL_CMD}" --user import-environment WLR_RENDERER LIBGL_ALWAYS_SOFTWARE GSK_RENDERER WLR_BACKENDS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
+    "${DBUS_UPDATE_CMD}" --systemd WLR_RENDERER LIBGL_ALWAYS_SOFTWARE GSK_RENDERER WLR_BACKENDS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
+    exec "${PHOSH_CMD}"
 }
 
-[ -e /etc/p3s-gpu-force-pixman ] && fallback_pixman "persistent /etc/p3s-gpu-force-pixman"
+[ -e "${PERSIST_FLAG}" ] && fallback_pixman "persistent ${PERSIST_FLAG}"
 [ -e "${FORCE_FLAG}" ] && fallback_pixman "session fault marker ${FORCE_FLAG}"
 
-if dmesg 2>/dev/null | grep -qE "${FAULT_RE}"; then
+if "${DMESG_CMD}" 2>/dev/null | grep -qE "${FAULT_RE}"; then
     fallback_pixman "kernel dmesg contains GPU fault"
 fi
 
-if [ ! -e /dev/dri/renderD128 ]; then
-    fallback_pixman "missing /dev/dri/renderD128"
+if [ ! -e "${DRM_DIR}/renderD128" ]; then
+    fallback_pixman "missing ${DRM_DIR}/renderD128"
 fi
 
 PROBE_REND=$(timeout 6 env -u LIBGL_ALWAYS_SOFTWARE -u WLR_RENDERER -u GSK_RENDERER \
@@ -227,7 +265,7 @@ egl.eglMakeCurrent.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
 egl.eglTerminate.argtypes = [ctypes.c_void_p]
 gles.glGetString.argtypes = [ctypes.c_uint]
 gles.glGetString.restype = ctypes.c_char_p
-fd = os.open("/dev/dri/renderD128", os.O_RDWR)
+fd = os.open(os.environ.get("P3S_DRM_DIR", "/dev/dri") + "/renderD128", os.O_RDWR)
 gdev = gbm.gbm_create_device(fd)
 dpy = egl.eglGetDisplay(gdev)
 maj, minv = ctypes.c_int(), ctypes.c_int()
@@ -258,20 +296,78 @@ case "${PROBE_REND}" in
 esac
 
 export PAN_MESA_DEBUG=noafbc
-export WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128
+export WLR_RENDER_DRM_DEVICE="${DRM_DIR}/renderD128"
 export WLR_RENDERER=gles2
 unset LIBGL_ALWAYS_SOFTWARE GSK_RENDERER
-logger -t p3s-phosh-session "starting phosh-session on Panfrost (${PROBE_REND})" 2>/dev/null || true
+"${SYSTEMCTL_CMD}" --user unset-environment LIBGL_ALWAYS_SOFTWARE GSK_RENDERER 2>/dev/null || true
+"${SYSTEMCTL_CMD}" --user import-environment PAN_MESA_DEBUG WLR_RENDER_DRM_DEVICE WLR_RENDERER XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
+"${LOGGER_CMD}" -t p3s-phosh-session "starting phosh-session on Panfrost (${PROBE_REND})" 2>/dev/null || true
 
-phosh-session
+"${PHOSH_CMD}"
 RC=$?
-if [ "${RC}" -ne 0 ] || dmesg 2>/dev/null | grep -qE "${FAULT_RE}"; then
+if [ "${RC}" -ne 0 ] || "${DMESG_CMD}" 2>/dev/null | grep -qE "${FAULT_RE}"; then
     : > "${FORCE_FLAG}" 2>/dev/null || true
-    logger -t p3s-phosh-session "phosh-session exited rc=${RC}; armed ${FORCE_FLAG} for Pixman fallback" 2>/dev/null || true
+    "${LOGGER_CMD}" -t p3s-phosh-session "phosh-session exited rc=${RC}; armed ${FORCE_FLAG} for Pixman fallback" 2>/dev/null || true
 fi
 exit "${RC}"
 EOF
 sudo -n chmod 0755 "${MNT}/usr/local/bin/p3s-phosh-session"
+
+sudo -n tee "${MNT}/usr/local/bin/p3s-phosh-check" > /dev/null <<'EOF'
+#!/bin/sh
+# Non-destructive Phosh / simpledrm / Pixman diagnostic check (#51).
+set -u
+
+SHOT_PATH=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --screenshot) SHOT_PATH="$2"; shift 2 ;;
+        -h|--help)
+            echo "Usage: p3s-phosh-check [--screenshot PATH]"
+            exit 0
+            ;;
+        *) echo "unknown arg: $1" >&2; exit 2 ;;
+    esac
+done
+
+echo "=== systemd greetd ==="
+systemctl is-active greetd.service 2>&1 || true
+echo "=== DRM / fb0 ==="
+ls -la /dev/dri/ 2>&1 || true
+[ -r /sys/class/graphics/fb0/blank ] && echo "fb0/blank=$(cat /sys/class/graphics/fb0/blank)"
+echo "=== processes ==="
+pgrep -a 'phoc|phosh|squeekboard|greetd' 2>&1 || true
+PHOC_PID=$(pgrep -x phoc 2>/dev/null | head -n1 || true)
+if [ -n "${PHOC_PID}" ] && [ -r "/proc/${PHOC_PID}/environ" ]; then
+    echo "=== phoc environ ==="
+    tr '\0' '\n' < "/proc/${PHOC_PID}/environ" | grep -E '^(WLR_|LIBGL_|GSK_|XDG_|WAYLAND_)' || true
+fi
+PHOSH_PID=$(pgrep -x phosh 2>/dev/null | head -n1 || true)
+if [ -n "${PHOSH_PID}" ] && [ -r "/proc/${PHOSH_PID}/cmdline" ]; then
+    echo "=== phosh cmdline ==="
+    tr '\0' ' ' < "/proc/${PHOSH_PID}/cmdline"
+    echo ""
+fi
+echo "=== phoc journal ==="
+journalctl -b -t phoc -n 25 --no-pager 2>&1 || true
+
+UID_NUM=$(id -u rescue 2>/dev/null || echo 1000)
+RT_DIR="/run/user/${UID_NUM}"
+WL_SOCK=$(find "${RT_DIR}" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' -print 2>/dev/null | head -n1 || true)
+if [ -n "${WL_SOCK}" ]; then
+    WL_DISP=$(basename "${WL_SOCK}")
+    echo "=== wlr-randr (${WL_DISP}) ==="
+    XDG_RUNTIME_DIR="${RT_DIR}" WAYLAND_DISPLAY="${WL_DISP}" wlr-randr 2>&1 || true
+    if [ -n "${SHOT_PATH}" ] && command -v grim >/dev/null 2>&1; then
+        XDG_RUNTIME_DIR="${RT_DIR}" WAYLAND_DISPLAY="${WL_DISP}" grim "${SHOT_PATH}" \
+            && ls -lh "${SHOT_PATH}"
+    fi
+else
+    echo "=== wayland socket ==="
+    echo "none under ${RT_DIR}"
+fi
+EOF
+sudo -n chmod 0755 "${MNT}/usr/local/bin/p3s-phosh-check"
 
 sudo -n mkdir -p "${MNT}/etc/greetd"
 sudo -n tee "${MNT}/etc/greetd/config.toml" > /dev/null <<'EOF'
@@ -296,8 +392,8 @@ sudo -n chown 0:0 "${MNT}/var/lib/systemd/linger/rescue"
 sudo -n mkdir -p "${MNT}/etc/systemd/system/greetd.service.d"
 sudo -n tee "${MNT}/etc/systemd/system/greetd.service.d/after-runtime.conf" > /dev/null <<'EOF'
 [Unit]
-After=user-runtime-dir@1000.service
-Wants=user-runtime-dir@1000.service
+After=user-runtime-dir@1000.service systemd-udev-trigger.service systemd-logind.service p3s-decon-unmask.service
+Wants=user-runtime-dir@1000.service systemd-udev-trigger.service
 Conflicts=getty@tty1.service
 EOF
 sudo -n chroot "${MNT}" systemctl disable getty@tty1.service >> "${LOG}" 2>&1 || true
@@ -324,7 +420,7 @@ disable-lock-screen=true
 EOF
 sudo -n chmod 0644 "${MNT}/etc/dconf/profile/user" "${MNT}/etc/dconf/db/local.d/00-no-lock"
 
-sudo -n chroot "${MNT}" dconf update >> "${LOG}" 2>&1 || true
+sudo -n chroot "${MNT}" dconf update >> "${LOG}" 2>&1
 
 # 11. Disable systemd suspend/sleep (prevent USB loss)
 sudo -n mkdir -p "${MNT}/etc/systemd/sleep.conf.d"
@@ -348,6 +444,8 @@ c = mmap.mmap(fd, 0x1000, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, off
 v = struct.unpack_from("<I", c, 0x30)[0]
 struct.pack_into("<I", c, 0x30, (v & ~0x10) | 1)
 print("decon trigger %08x -> %08x" % (v, struct.unpack_from("<I", c, 0x30)[0]))
+c.close()
+os.close(fd)
 EOF
 sudo -n chmod 0755 "${MNT}/usr/local/sbin/p3s-decon-unmask"
 sudo -n tee "${MNT}/etc/systemd/system/p3s-decon-unmask.service" > /dev/null <<'EOF'
@@ -370,10 +468,11 @@ sudo -n ln -sf /etc/systemd/system/p3s-decon-unmask.service "${MNT}/etc/systemd/
 sudo -n tee "${MNT}/usr/local/sbin/p3s-fb-unblank" > /dev/null <<'EOF'
 #!/bin/sh
 FB_BLANK="/sys/class/graphics/fb0/blank"
+printf '\033[9;0]' > /dev/tty1 2>/dev/null || true
 [ -w "${FB_BLANK}" ] || exit 0
 echo 0 > "${FB_BLANK}" 2>/dev/null || true
 i=0
-while [ "${i}" -lt 15 ]; do
+while [ "${i}" -lt 30 ]; do
     if pgrep -x phoc >/dev/null 2>&1; then
         sleep 1
         echo 0 > "${FB_BLANK}" 2>/dev/null || true
@@ -403,6 +502,9 @@ sudo -n ln -sf /etc/systemd/system/p3s-fb-unblank.service "${MNT}/etc/systemd/sy
 # p3s panel: 1440x3200
 sudo -n mkdir -p "${MNT}/etc/phosh"
 sudo -n tee "${MNT}/etc/phosh/phoc.ini" > /dev/null <<'EOF'
+[core]
+xwayland = false
+
 [output:Unknown-1]
 scale = 3
 mode = 1440x3200
@@ -426,6 +528,10 @@ disable-lock-screen=true
 
 [org.gnome.desktop.screensaver]
 lock-enabled=false
+idle-activation-enabled=false
+
+[org.gnome.desktop.session]
+idle-delay=0
 
 [sm.puri.phosh.lockscreen]
 require-unlock=false
@@ -438,13 +544,19 @@ EOF
 if [ -f "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override" ]; then
     sudo -n sed -i 's/^idle-delay=.*/idle-delay=0/' "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override"
 fi
-sudo -n chroot "${MNT}" glib-compile-schemas --strict /usr/share/glib-2.0/schemas >> "${LOG}" 2>&1 || true
+sudo -n chroot "${MNT}" glib-compile-schemas --strict /usr/share/glib-2.0/schemas >> "${LOG}" 2>&1
 if [ -f "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop" ]; then
     if [ ! -e "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop.orig" ]; then
         sudo -n cp "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop" "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop.orig"
     fi
     sudo -n sed -i 's|^Exec=/usr/libexec/phosh$|Exec=/usr/libexec/phosh --unlocked|' "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop"
 fi
+sudo -n mkdir -p "${MNT}/etc/systemd/user/mobi.phosh.Shell.service.d"
+sudo -n tee "${MNT}/etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf" > /dev/null <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/usr/libexec/phosh --unlocked
+EOF
 
 # 12. USB Gadget network initializer & p3s utilities
 sudo -n mkdir -p "${MNT}/usr/lib" "${MNT}/usr/sbin"
