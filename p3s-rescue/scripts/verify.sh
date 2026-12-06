@@ -1103,11 +1103,17 @@ if grep -q 'BRCM_PCIE_4389_DEVICE_ID.*0x4441' "${REPO_DIR}/drivers/net/wireless/
    && grep -q 'bus_if->drvr->bus_reset.func' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.c" \
    && grep -q 'DMA_BIT_MASK(32)' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q 'sharedram_addr + 84' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && grep -q '0x00000100' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && grep -q 'devinfo->shared.version < 6' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && grep -q 'hostready_sent' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && grep -q 'BRCMF_COMMONRING_H2D_PHASE_BIT' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/commonring.h" \
+   && grep -q 'brcmf_msgbuf_set_h2d_cmn_hdr' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c" \
+   && grep -q 'exynos2100_pcie_reset_ep' "${REPO_DIR}/drivers/pci/controller/dwc/pci-exynos.c" \
    && grep -q '0xc6000100UL' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/s2mpu.c" \
    && grep -q 'EXYNOS_S2MPU_PCIE_GEN2_IDX.*7UL' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/s2mpu.c"; then
-	ok "brcmfmac maps 14e4:4441 / BCM4389 (0x4389, SYSMEM>=12, BAR1 win, reset_work guard, INTx, 32-bit DMA, host_cap, S2MPU idx 7)"
+	ok "brcmfmac & pci-exynos implement BCM4389 IPC v7 fixes (no ringupd clobber, H2D phase bit, HOSTRDY order, S2MPU idx 7, PERST reset_ep)"
 else
-	bad "brcmfmac missing 14e4:4441 / BCM4389 / SYSMEM>=12 / BAR1 win / reset_work / S2MPU mappings"
+	bad "brcmfmac/pci-exynos missing BCM4389 IPC v7 or reset_ep fixes"
 fi
 if grep -q -- '--status)' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init" \
    && grep -q -- '--reset-ep)' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init"; then

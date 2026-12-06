@@ -289,6 +289,18 @@ struct brcmf_msgbuf_pktids {
 	struct brcmf_msgbuf_pktid *array;
 };
 
+static inline void
+brcmf_msgbuf_set_h2d_cmn_hdr(const struct brcmf_commonring *commonring,
+			     struct msgbuf_common_hdr *hdr, u8 msgtype,
+			     u8 ifidx, u32 request_id)
+{
+	hdr->msgtype = msgtype;
+	hdr->ifidx = ifidx;
+	hdr->flags = brcmf_commonring_h2d_phase(commonring);
+	hdr->rsvd0 = 0;
+	hdr->request_id = cpu_to_le32(request_id);
+}
+
 static void brcmf_msgbuf_rxbuf_ioctlresp_post(struct brcmf_msgbuf *msgbuf);
 
 
@@ -451,10 +463,9 @@ static int brcmf_msgbuf_tx_ioctl(struct brcmf_pub *drvr, int ifidx,
 	msgbuf->reqid++;
 
 	request = (struct msgbuf_ioctl_req_hdr *)ret_ptr;
-	request->msg.msgtype = MSGBUF_TYPE_IOCTLPTR_REQ;
-	request->msg.ifidx = (u8)ifidx;
-	request->msg.flags = 0;
-	request->msg.request_id = cpu_to_le32(BRCMF_IOCTL_REQ_PKTID);
+	brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &request->msg,
+				     MSGBUF_TYPE_IOCTLPTR_REQ, (u8)ifidx,
+				     BRCMF_IOCTL_REQ_PKTID);
 	request->cmd = cpu_to_le32(cmd);
 	request->output_buf_len = cpu_to_le16(len);
 	request->trans_id = cpu_to_le16(msgbuf->reqid);
@@ -642,9 +653,9 @@ brcmf_msgbuf_flowring_create_worker(struct brcmf_msgbuf *msgbuf,
 	}
 
 	create = (struct msgbuf_tx_flowring_create_req *)ret_ptr;
-	create->msg.msgtype = MSGBUF_TYPE_FLOW_RING_CREATE;
-	create->msg.ifidx = work->ifidx;
-	create->msg.request_id = 0;
+	brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &create->msg,
+				     MSGBUF_TYPE_FLOW_RING_CREATE,
+				     work->ifidx, 0);
 	create->tid = brcmf_flowring_tid(msgbuf->flow, flowid);
 	create->flow_ring_id = cpu_to_le16(flowid +
 					   BRCMF_H2D_MSGRING_FLOWRING_IDSTART);
@@ -764,9 +775,11 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 
 		tx_msghdr = (struct msgbuf_tx_msghdr *)ret_ptr;
 
-		tx_msghdr->msg.msgtype = MSGBUF_TYPE_TX_POST;
-		tx_msghdr->msg.request_id = cpu_to_le32(pktid + 1);
-		tx_msghdr->msg.ifidx = brcmf_flowring_ifidx_get(flow, flowid);
+		brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &tx_msghdr->msg,
+					     MSGBUF_TYPE_TX_POST,
+					     brcmf_flowring_ifidx_get(flow,
+								      flowid),
+					     pktid + 1);
 		tx_msghdr->flags = BRCMF_MSGBUF_PKT_FLAGS_FRAME_802_3;
 		tx_msghdr->flags |= (skb->priority & 0x07) <<
 				    BRCMF_MSGBUF_PKT_FLAGS_PRIO_SHIFT;
@@ -987,8 +1000,8 @@ static u32 brcmf_msgbuf_rxbuf_data_post(struct brcmf_msgbuf *msgbuf, u32 count)
 			pktlen = skb->len;
 			physaddr += msgbuf->rx_metadata_offset;
 		}
-		rx_bufpost->msg.msgtype = MSGBUF_TYPE_RXBUF_POST;
-		rx_bufpost->msg.request_id = cpu_to_le32(pktid);
+		brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &rx_bufpost->msg,
+					     MSGBUF_TYPE_RXBUF_POST, 0, pktid);
 
 		address = (u64)physaddr;
 		rx_bufpost->data_buf_len = cpu_to_le16((u16)pktlen);
@@ -1083,12 +1096,11 @@ brcmf_msgbuf_rxbuf_ctrl_post(struct brcmf_msgbuf *msgbuf, bool event_buf,
 			brcmf_commonring_write_cancel(commonring, alloced - i);
 			break;
 		}
-		if (event_buf)
-			rx_bufpost->msg.msgtype = MSGBUF_TYPE_EVENT_BUF_POST;
-		else
-			rx_bufpost->msg.msgtype =
-				MSGBUF_TYPE_IOCTLRESP_BUF_POST;
-		rx_bufpost->msg.request_id = cpu_to_le32(pktid);
+		brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &rx_bufpost->msg,
+					     event_buf ?
+					     MSGBUF_TYPE_EVENT_BUF_POST :
+					     MSGBUF_TYPE_IOCTLRESP_BUF_POST,
+					     0, pktid);
 
 		address = (u64)physaddr;
 		rx_bufpost->host_buf_len = cpu_to_le16((u16)pktlen);
@@ -1404,12 +1416,17 @@ again:
 int brcmf_proto_msgbuf_rx_trigger(struct device *dev)
 {
 	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
-	struct brcmf_pub *drvr = bus_if->drvr;
-	struct brcmf_msgbuf *msgbuf = (struct brcmf_msgbuf *)drvr->proto->pd;
+	struct brcmf_pub *drvr = bus_if ? bus_if->drvr : NULL;
+	struct brcmf_msgbuf *msgbuf;
 	struct brcmf_commonring *commonring;
 	void *buf;
 	u32 flowid;
 	int qlen;
+
+	if (!drvr || !drvr->proto || !drvr->proto->pd)
+		return 0;
+
+	msgbuf = (struct brcmf_msgbuf *)drvr->proto->pd;
 
 	buf = msgbuf->commonrings[BRCMF_D2H_MSGRING_RX_COMPLETE];
 	brcmf_msgbuf_process_rx(msgbuf, buf);
@@ -1481,9 +1498,8 @@ void brcmf_msgbuf_delete_flowring(struct brcmf_pub *drvr, u16 flowid)
 
 	ifidx = brcmf_flowring_ifidx_get(msgbuf->flow, flowid);
 
-	delete->msg.msgtype = MSGBUF_TYPE_FLOW_RING_DELETE;
-	delete->msg.ifidx = ifidx;
-	delete->msg.request_id = 0;
+	brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &delete->msg,
+				     MSGBUF_TYPE_FLOW_RING_DELETE, ifidx, 0);
 
 	delete->flow_ring_id = cpu_to_le16(flowid +
 					   BRCMF_H2D_MSGRING_FLOWRING_IDSTART);

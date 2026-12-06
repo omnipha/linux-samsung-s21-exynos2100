@@ -324,6 +324,27 @@ p3s_pcie_reset_ep() {
 
 	p3s_pcie_unload_brcm
 
+	if [ -w "${P3S_PCIE_DEV}/reset_ep" ]; then
+		if ! printf '1\n' > "${P3S_PCIE_DEV}/reset_ep" 2>/dev/null; then
+			p3s_pcie_log "pcie: failed writing 1 to ${P3S_PCIE_DEV}/reset_ep"
+			return 5
+		fi
+		_w=0
+		while [ "${_w}" -lt 5 ]; do
+			_pcis=$(p3s_pcie_list_pci_devs)
+			case "${_pcis}" in
+			*0x14e4:0x4441*)
+				p3s_pcie_log "pcie: endpoint PERST/vpcie reset complete pci=[${_pcis}]"
+				return 0
+				;;
+			esac
+			"${P3S_PCIE_SLEEP_CMD}" 1 >/dev/null 2>&1 || true
+			_w=$((_w + 1))
+		done
+		p3s_pcie_log "pcie: endpoint reset_ep finished but 14e4:4441 absent"
+		return 2
+	fi
+
 	if [ -z "${_ep}" ]; then
 		if [ -w "${P3S_SYS_BUS_PCI_RESCAN}" ]; then
 			p3s_pcie_log "pcie: no 14e4:4441 device present; triggering PCI rescan"

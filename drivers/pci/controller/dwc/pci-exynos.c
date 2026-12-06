@@ -980,12 +980,128 @@ static ssize_t status_show(struct device *dev, struct device_attribute *attr,
 	return n;
 }
 
+static int exynos2100_pcie_reset_ep(struct exynos_pcie *ep)
+{
+	struct dw_pcie *pci = &ep->pci;
+	struct dw_pcie_rp *pp = &pci->pp;
+	struct pci_bus *bus;
+	struct pci_bus *child, *ctmp;
+	struct pci_dev *pdev, *ptmp;
+	u32 linkup;
+	int ret;
+
+	if (!ep->is_exynos2100 || !ep->host_initialized || ep->stage < 5 ||
+	    !pp->bridge || !pp->bridge->bus)
+		return -ENODEV;
+
+	bus = pp->bridge->bus;
+
+	pci_lock_rescan_remove();
+	list_for_each_entry(child, &bus->children, node) {
+		list_for_each_entry(pdev, &child->devices, bus_list) {
+			if (!pci_is_bridge(pdev) && pdev->dev.driver) {
+				pci_unlock_rescan_remove();
+				return -EBUSY;
+			}
+		}
+	}
+	list_for_each_entry_safe(child, ctmp, &bus->children, node) {
+		list_for_each_entry_safe(pdev, ptmp, &child->devices,
+					 bus_list) {
+			if (!pci_is_bridge(pdev))
+				pci_stop_and_remove_bus_device(pdev);
+		}
+	}
+	pci_unlock_rescan_remove();
+
+	/* Quiesce LTSSM, assert PERST#, and power-cycle WL_REG_ON (vpcie). */
+	exynos_pcie_writel(pci->elbi_base, 0, PCIE_APP_LTSSM_ENABLE);
+	msleep(5);
+
+	if (ep->perst) {
+		gpiod_set_value_cansleep(ep->perst, 1);
+		msleep(20);
+	}
+
+	if (ep->vpcie && ep->vpcie_enabled) {
+		ret = regulator_disable(ep->vpcie);
+		if (ret) {
+			dev_err(pci->dev,
+				"Exynos2100 PCIe0 reset_ep failed to disable vpcie: %d\n",
+				ret);
+			return ret;
+		}
+		ep->vpcie_enabled = false;
+	}
+	msleep(120);
+
+	if (ep->vpcie) {
+		ret = regulator_enable(ep->vpcie);
+		if (ret) {
+			dev_err(pci->dev,
+				"Exynos2100 PCIe0 reset_ep failed to re-enable vpcie: %d\n",
+				ret);
+			return ret;
+		}
+		ep->vpcie_enabled = true;
+		msleep(50);
+	}
+
+	exynos_pcie_clear_irq_pulse(ep);
+	ret = exynos_pcie_start_link(pci);
+	if (ret)
+		return ret;
+
+	ret = dw_pcie_wait_for_link(pci);
+	if (ret) {
+		linkup = exynos_pcie_readl(pci->elbi_base,
+					   PCIE_ELBI_RDLH_LINKUP);
+		dev_err(pci->dev,
+			"Exynos2100 PCIe0 reset_ep link retrain failed: %d (elbi_linkup=0x%08x)\n",
+			ret, linkup);
+		return ret;
+	}
+
+	pci_lock_rescan_remove();
+	pci_rescan_bus(bus);
+	pci_unlock_rescan_remove();
+
+	linkup = exynos_pcie_readl(pci->elbi_base, PCIE_ELBI_RDLH_LINKUP);
+	dev_info(pci->dev,
+		 "Exynos2100 PCIe0 reset_ep complete: PERST#/vpcie cycled, elbi_linkup=0x%08x\n",
+		 linkup);
+	return 0;
+}
+
+static ssize_t reset_ep_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct exynos_pcie *ep = dev_get_drvdata(dev);
+	unsigned int val;
+	int ret;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+
+	ret = kstrtouint(buf, 10, &val);
+	if (ret || val != 1)
+		return ret ? ret : -EINVAL;
+
+	mutex_lock(&ep->stage_lock);
+	ret = exynos2100_pcie_reset_ep(ep);
+	mutex_unlock(&ep->stage_lock);
+
+	return ret ? ret : count;
+}
+
 static DEVICE_ATTR(stage, 0600, stage_show, stage_store);
 static DEVICE_ATTR(status, 0400, status_show, NULL);
+static DEVICE_ATTR(reset_ep, 0200, NULL, reset_ep_store);
 
 static struct attribute *exynos2100_pcie_attrs[] = {
 	&dev_attr_stage.attr,
 	&dev_attr_status.attr,
+	&dev_attr_reset_ep.attr,
 	NULL,
 };
 

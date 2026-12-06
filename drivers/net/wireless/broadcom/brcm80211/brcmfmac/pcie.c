@@ -360,6 +360,7 @@ struct brcmf_pciedev_info {
 	wait_queue_head_t mbdata_resp_wait;
 	bool mbdata_completed;
 	bool irq_allocated;
+	bool hostready_sent;
 	bool wowl_enabled;
 	u8 dma_idx_sz;
 	void *idxbuf;
@@ -1361,6 +1362,7 @@ static int brcmf_pcie_ring_mb_write_wptr(void *ctx)
 	brcmf_dbg(PCIE, "W w_ptr %d (%d), ring %d\n", commonring->w_ptr,
 		  commonring->r_ptr, ring->id);
 
+	dma_wmb();
 	devinfo->write_ptr(devinfo, ring->w_idx_addr, commonring->w_ptr);
 
 	return 0;
@@ -1376,6 +1378,7 @@ static int brcmf_pcie_ring_mb_ring_bell(void *ctx)
 		return -EIO;
 
 	brcmf_dbg(PCIE, "RING !\n");
+	dma_wmb();
 	/* Any arbitrary value will do, lets use 1 */
 	brcmf_pcie_write_reg32(devinfo, devinfo->reginfo->h2d_mailbox_0, 1);
 
@@ -1633,6 +1636,8 @@ static int brcmf_pcie_init_ringbuffers(struct brcmf_pciedev_info *devinfo)
 		ring = brcmf_pcie_alloc_dma_and_ring(devinfo, i, ring_mem_ptr);
 		if (!ring)
 			goto fail;
+		if (devinfo->ci->chip == BRCM_CC_4389_CHIP_ID)
+			ring->commonring.h2d_phase_en = true;
 		ring->w_idx_addr = h2d_w_idx_ptr;
 		ring->r_idx_addr = h2d_r_idx_ptr;
 		ring->id = i;
@@ -1671,6 +1676,8 @@ static int brcmf_pcie_init_ringbuffers(struct brcmf_pciedev_info *devinfo)
 		ring = &rings[i];
 		ring->devinfo = devinfo;
 		ring->id = i + BRCMF_H2D_MSGRING_FLOWRING_IDSTART;
+		if (devinfo->ci->chip == BRCM_CC_4389_CHIP_ID)
+			ring->commonring.h2d_phase_en = true;
 		brcmf_commonring_register_cb(&ring->commonring,
 					     brcmf_pcie_ring_mb_ring_bell,
 					     brcmf_pcie_ring_mb_update_rptr,
@@ -1736,22 +1743,31 @@ static int brcmf_pcie_init_scratchbuffers(struct brcmf_pciedev_info *devinfo)
 	       BRCMF_SHARED_DMA_SCRATCH_LEN_OFFSET;
 	brcmf_pcie_write_tcm32(devinfo, addr, BRCMF_DMA_D2H_SCRATCH_BUF_LEN);
 
-	devinfo->shared.ringupd =
-		dma_alloc_coherent(&devinfo->pdev->dev,
-				   BRCMF_DMA_D2H_RINGUPD_BUF_LEN,
-				   &devinfo->shared.ringupd_dmahandle,
-				   GFP_KERNEL);
-	if (!devinfo->shared.ringupd)
-		goto fail;
+	/*
+	 * IPC v6+ (pciedev_shared_t on BCM4389) places host_scb_addr at +64..+71
+	 * and host_scb_size at +72 rather than DMA ringupd fields. Writing
+	 * ringupd_dmahandle into +68 corrupts host_scb_addr.high_addr.
+	 */
+	if (devinfo->shared.version < 6 &&
+	    devinfo->ci->chip != BRCM_CC_4389_CHIP_ID) {
+		devinfo->shared.ringupd =
+			dma_alloc_coherent(&devinfo->pdev->dev,
+					   BRCMF_DMA_D2H_RINGUPD_BUF_LEN,
+					   &devinfo->shared.ringupd_dmahandle,
+					   GFP_KERNEL);
+		if (!devinfo->shared.ringupd)
+			goto fail;
 
-	addr = devinfo->shared.tcm_base_address +
-	       BRCMF_SHARED_DMA_RINGUPD_ADDR_OFFSET;
-	address = (u64)devinfo->shared.ringupd_dmahandle;
-	brcmf_pcie_write_tcm32(devinfo, addr, address & 0xffffffff);
-	brcmf_pcie_write_tcm32(devinfo, addr + 4, address >> 32);
-	addr = devinfo->shared.tcm_base_address +
-	       BRCMF_SHARED_DMA_RINGUPD_LEN_OFFSET;
-	brcmf_pcie_write_tcm32(devinfo, addr, BRCMF_DMA_D2H_RINGUPD_BUF_LEN);
+		addr = devinfo->shared.tcm_base_address +
+		       BRCMF_SHARED_DMA_RINGUPD_ADDR_OFFSET;
+		address = (u64)devinfo->shared.ringupd_dmahandle;
+		brcmf_pcie_write_tcm32(devinfo, addr, address & 0xffffffff);
+		brcmf_pcie_write_tcm32(devinfo, addr + 4, address >> 32);
+		addr = devinfo->shared.tcm_base_address +
+		       BRCMF_SHARED_DMA_RINGUPD_LEN_OFFSET;
+		brcmf_pcie_write_tcm32(devinfo, addr,
+				       BRCMF_DMA_D2H_RINGUPD_BUF_LEN);
+	}
 	return 0;
 
 fail:
@@ -1778,7 +1794,10 @@ static int brcmf_pcie_preinit(struct device *dev)
 	brcmf_dbg(PCIE, "Enter\n");
 
 	brcmf_pcie_intr_enable(buspub->devinfo);
-	brcmf_pcie_hostready(buspub->devinfo);
+	if (!buspub->devinfo->hostready_sent) {
+		brcmf_pcie_hostready(buspub->devinfo);
+		buspub->devinfo->hostready_sent = true;
+	}
 
 	return 0;
 }
@@ -1879,6 +1898,7 @@ static int brcmf_pcie_reset(struct device *dev)
 	brcmf_pcie_release_scratchbuffers(devinfo);
 	brcmf_pcie_release_ringbuffers(devinfo);
 	brcmf_pcie_reset_device(devinfo);
+	devinfo->hostready_sent = false;
 
 	fwreq = brcmf_pcie_prepare_fw_request(devinfo);
 	if (!fwreq) {
@@ -1984,7 +2004,11 @@ brcmf_pcie_init_share_ram_info(struct brcmf_pciedev_info *devinfo,
 	 * matching Samsung bcmdhd_101_18 dhd_set_host_cap().
 	 */
 	if (devinfo->ci->chip == BRCM_CC_4389_CHIP_ID && shared->version >= 6) {
+		u32 flags2 = brcmf_pcie_read_tcm32(devinfo, sharedram_addr + 80);
+		u32 hscb_sz = brcmf_pcie_read_tcm32(devinfo,
+						    sharedram_addr + 72);
 		u32 host_cap = (shared->version & 0xff) |
+			       0x00000100 | /* HOSTCAP_H2D_VALID_PHASE */
 			       0x00000400 | /* HOSTCAP_H2D_ENABLE_HOSTRDY */
 			       0x00001000 | /* HOSTCAP_DS_NO_OOB_DW */
 			       0x00020000 | /* HOSTCAP_EXTENDED_TRAP_DATA */
@@ -1992,8 +2016,10 @@ brcmf_pcie_init_share_ram_info(struct brcmf_pciedev_info *devinfo,
 
 		brcmf_pcie_write_tcm32(devinfo, sharedram_addr + 84, host_cap);
 		dev_info(&devinfo->pdev->dev,
-			 "BCM4389 wrote host_cap=0x%08x at shared+84 (ipc v%u)\n",
-			 host_cap, shared->version);
+			 "BCM4389 shared flags=0x%08x flags2=0x%08x dma_idx_sz=%u max_rxbufpost=%u hscb_sz=%u host_cap=0x%08x (ipc v%u)\n",
+			 shared->flags, flags2, devinfo->dma_idx_sz,
+			 shared->max_rxbufpost, hscb_sz, host_cap,
+			 shared->version);
 	}
 
 	brcmf_dbg(PCIE, "max rx buf post %d, rx dataoffset %d\n",
@@ -2614,6 +2640,11 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 
 	init_waitqueue_head(&devinfo->mbdata_resp_wait);
 
+	if (devinfo->ci->chip == BRCM_CC_4389_CHIP_ID) {
+		brcmf_pcie_hostready(devinfo);
+		devinfo->hostready_sent = true;
+	}
+
 	ret = brcmf_attach(&devinfo->pdev->dev);
 	if (ret)
 		goto fail;
@@ -3022,6 +3053,7 @@ brcmf_pcie_remove(struct pci_dev *pdev)
 	brcmf_pcie_release_scratchbuffers(devinfo);
 	brcmf_pcie_release_ringbuffers(devinfo);
 	brcmf_pcie_reset_device(devinfo);
+	devinfo->hostready_sent = false;
 	brcmf_pcie_release_resource(devinfo);
 	release_firmware(devinfo->clm_fw);
 	release_firmware(devinfo->txcap_fw);
@@ -3093,6 +3125,7 @@ static int brcmf_pcie_pm_leave_D3(struct device *dev)
 		brcmf_bus_change_state(bus, BRCMF_BUS_UP);
 		brcmf_pcie_intr_enable(devinfo);
 		brcmf_pcie_hostready(devinfo);
+		devinfo->hostready_sent = true;
 		brcmf_pcie_fwcon_timer(devinfo, true);
 		return 0;
 	}

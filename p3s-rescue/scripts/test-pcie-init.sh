@@ -473,6 +473,21 @@ else
     bad "case 13b failed (rc=${rc}): $(cat "${c13}/pcie.log" 2>/dev/null || true) ${out13b}"
 fi
 
+c13c="${TEST_TMP}/case13c"
+setup_case "${c13c}" 7
+mkdir -p "${c13c}/sys/bus/pci/devices/0000:01:00.0"
+printf '0x14e4\n' > "${c13c}/sys/bus/pci/devices/0000:01:00.0/vendor"
+printf '0x4441\n' > "${c13c}/sys/bus/pci/devices/0000:01:00.0/device"
+: > "${c13c}/sys/bus/platform/devices/113b0000.pcie/reset_ep"
+out13c=$(run_pcie_init "${c13c}" --reset-ep 2>&1)
+rc=$?
+if [ "${rc}" -eq 0 ] \
+   && [ "$(tr -d '\n' < "${c13c}/sys/bus/platform/devices/113b0000.pcie/reset_ep")" = "1" ]; then
+    ok "case 13c (positive, --reset-ep with kernel reset_ep sysfs): prefers PERST/vpcie reset_ep"
+else
+    bad "case 13c failed (rc=${rc}): $(cat "${c13c}/pcie.log" 2>/dev/null || true) ${out13c}"
+fi
+
 echo ""
 echo "### host test limitations (cannot be observed without p3s hardware):"
 echo "###   - real Exynos2100 PCIe0 power/clocks/PHY/PERST/DBI/ASPM hardware transitions"
