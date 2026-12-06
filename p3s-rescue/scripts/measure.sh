@@ -20,6 +20,9 @@ SSH_TIMEOUT="${P3S_SSH_TIMEOUT:-5}"
 TTY_DIR="${P3S_TTY_DIR:-/dev}"
 SYS_DIR="${P3S_SYS_DIR:-/sys}"
 OUT_FILE=""
+EXPECTED_IMAGE="${P3S_EXPECTED_IMAGE:-v14-gadget-retry}"
+EXPECTED_BOOT_SHA256="${P3S_EXPECTED_BOOT_SHA256:-91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c}"
+EXPECTED_UTS_VERSION="${P3S_EXPECTED_UTS_VERSION:-#1 SMP PREEMPT 1796538463}"
 
 usage() {
 	sed -n '2,10p' "$0"
@@ -52,6 +55,9 @@ run_measure() {
 	local overall_rc=0
 
 	printf 'timestamp_utc: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	printf 'expected_image: %s\n' "${EXPECTED_IMAGE}"
+	printf 'expected_boot_sha256: %s\n' "${EXPECTED_BOOT_SHA256}"
+	printf 'expected_uts_version: %s\n' "${EXPECTED_UTS_VERSION}"
 	printf 'target_ip: %s\n' "${TARGET_IP}"
 	printf 'ssh_user: %s\n' "${SSH_USER}"
 	printf 'ssh_port: %s\n' "${SSH_PORT}"
