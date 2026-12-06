@@ -1395,11 +1395,18 @@ brcmf_chip_ca7_set_passive(struct brcmf_chip_priv *chip)
 
 	brcmf_chip_disable_arm(chip, BCMA_CORE_ARM_CA7);
 
-	for (i = 0; (core = brcmf_chip_get_d11core(&chip->pub, i)); i++)
-		brcmf_chip_resetcore(core, D11_BCMA_IOCTL_PHYRESET |
-					   D11_BCMA_IOCTL_PHYCLOCKEN,
-				     D11_BCMA_IOCTL_PHYCLOCKEN,
-				     D11_BCMA_IOCTL_PHYCLOCKEN);
+	/*
+	 * BCM4389 uses multi-backplane MAC/PHY power domains managed by
+	 * firmware; resetting D11 cores from the host wedges core 0x812
+	 * during FW bring-up (matching Samsung bcmdhd ARMCA7 download init).
+	 */
+	if (chip->pub.chip != BRCM_CC_4389_CHIP_ID) {
+		for (i = 0; (core = brcmf_chip_get_d11core(&chip->pub, i)); i++)
+			brcmf_chip_resetcore(core, D11_BCMA_IOCTL_PHYRESET |
+						   D11_BCMA_IOCTL_PHYCLOCKEN,
+					     D11_BCMA_IOCTL_PHYCLOCKEN,
+					     D11_BCMA_IOCTL_PHYCLOCKEN);
+	}
 
 	core = brcmf_chip_get_core(&chip->pub, BCMA_CORE_SYS_MEM);
 	if (core)
