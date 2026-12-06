@@ -188,8 +188,39 @@ KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 EOF
 
-# 9. Greetd autologin directly into Phosh via p3s-phosh-session (Pixman on simpledrm, Panfrost when healthy)
-sudo -n mkdir -p "${MNT}/usr/local/bin"
+# 9. Greetd autologin directly into Phosh via p3s-phosh-session (Pixman default until HW GLES2 is proven)
+sudo -n mkdir -p "${MNT}/usr/local/bin" "${MNT}/usr/local/share/p3s-mesa"
+if [ -f "${RESCUE_DIR}/mesa/mesa-25.0.7-panfrost-add-Mali-G78.patch" ]; then
+    sudo -n cp "${RESCUE_DIR}/mesa/mesa-25.0.7-panfrost-add-Mali-G78.patch" \
+        "${MNT}/usr/local/share/p3s-mesa/mesa-25.0.7-panfrost-add-Mali-G78.patch"
+fi
+if [ -f "${RESCUE_DIR}/mesa/build-mesa-g78-deb.sh" ]; then
+    sudo -n cp "${RESCUE_DIR}/mesa/build-mesa-g78-deb.sh" \
+        "${MNT}/usr/local/share/p3s-mesa/build-mesa-g78-deb.sh"
+    sudo -n chmod 0755 "${MNT}/usr/local/share/p3s-mesa/build-mesa-g78-deb.sh"
+fi
+
+# Install side-by-side Mali-G78 Mesa .deb (/opt/mesa-g78) when built; keep Phosh on Pixman until HW GLES2 passes
+MESA_DEB="${P3S_MESA_DEB:-}"
+if [ -z "${MESA_DEB}" ]; then
+    MESA_DEB=$(find "${RESCUE_DIR}/mesa/debs" -maxdepth 1 -type f -name 'p3s-mesa-g78_*_arm64.deb' 2>/dev/null | sort -V | tail -n1 || true)
+fi
+if [ -n "${MESA_DEB}" ] && [ -f "${MESA_DEB}" ]; then
+    step "Installing side-by-side Mali-G78 Mesa package $(basename "${MESA_DEB}")"
+    sudo -n cp "${MESA_DEB}" "${MNT}/tmp/p3s-mesa-g78.deb"
+    sudo -n chroot "${MNT}" dpkg -i /tmp/p3s-mesa-g78.deb >> "${LOG}" 2>&1
+    sudo -n rm -f "${MNT}/tmp/p3s-mesa-g78.deb"
+elif [ "${P3S_REQUIRE_MESA_G78:-0}" = "1" ]; then
+    echo "ERROR: p3s-mesa-g78_*_arm64.deb missing (run p3s-rescue/mesa/build-mesa-g78-deb.sh first)" >&2
+    exit 1
+fi
+
+# Keep Pixman forced for Phosh until hardware GLES2 acceptance passes on device (#13)
+sudo -n tee "${MNT}/etc/p3s-gpu-force-pixman" > /dev/null <<'EOF'
+# Keep Phosh on Pixman until hardware GLES2 is proven via p3s-gpu-accept (#13).
+EOF
+sudo -n chmod 0644 "${MNT}/etc/p3s-gpu-force-pixman"
+
 sudo -n tee "${MNT}/usr/local/bin/p3s-phosh-session" > /dev/null <<'EOF'
 #!/bin/sh
 # p3s Phosh session launcher: uses Panfrost GLES2 when /dev/dri/renderD128 is
@@ -230,7 +261,7 @@ fallback_pixman() {
     export LIBGL_ALWAYS_SOFTWARE=1
     export GSK_RENDERER=cairo
     export WLR_BACKENDS="${WLR_BACKENDS:-drm,libinput}"
-    "${SYSTEMCTL_CMD}" --user unset-environment WLR_RENDER_DRM_DEVICE 2>/dev/null || true
+    "${SYSTEMCTL_CMD}" --user unset-environment WLR_RENDER_DRM_DEVICE LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES 2>/dev/null || true
     "${SYSTEMCTL_CMD}" --user import-environment WLR_RENDERER LIBGL_ALWAYS_SOFTWARE GSK_RENDERER WLR_BACKENDS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
     "${DBUS_UPDATE_CMD}" --systemd WLR_RENDERER LIBGL_ALWAYS_SOFTWARE GSK_RENDERER WLR_BACKENDS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
     exec "${PHOSH_CMD}"
@@ -245,6 +276,17 @@ fi
 
 if [ ! -e "${DRM_DIR}/renderD128" ]; then
     fallback_pixman "missing ${DRM_DIR}/renderD128"
+fi
+
+MESA_G78_LIBDIR="${P3S_MESA_G78_LIBDIR:-/opt/mesa-g78/lib/aarch64-linux-gnu}"
+MESA_G78_EGL="${P3S_MESA_G78_EGL:-/opt/mesa-g78/share/glvnd/egl_vendor.d/50_mesa.json}"
+if [ -d "${MESA_G78_LIBDIR}" ]; then
+    export LD_LIBRARY_PATH="${MESA_G78_LIBDIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    export LIBGL_DRIVERS_PATH="${MESA_G78_LIBDIR}/dri"
+    export GBM_BACKENDS_PATH="${MESA_G78_LIBDIR}/gbm"
+    if [ -f "${MESA_G78_EGL}" ]; then
+        export __EGL_VENDOR_LIBRARY_FILENAMES="${MESA_G78_EGL}"
+    fi
 fi
 
 PROBE_REND=$(timeout 6 env -u LIBGL_ALWAYS_SOFTWARE -u WLR_RENDERER -u GSK_RENDERER \
@@ -302,7 +344,8 @@ export WLR_RENDER_DRM_DEVICE="${DRM_DIR}/renderD128"
 export WLR_RENDERER=gles2
 unset LIBGL_ALWAYS_SOFTWARE GSK_RENDERER
 "${SYSTEMCTL_CMD}" --user unset-environment LIBGL_ALWAYS_SOFTWARE GSK_RENDERER 2>/dev/null || true
-"${SYSTEMCTL_CMD}" --user import-environment PAN_MESA_DEBUG WLR_RENDER_DRM_DEVICE WLR_RENDERER XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
+"${SYSTEMCTL_CMD}" --user import-environment PAN_MESA_DEBUG WLR_RENDER_DRM_DEVICE WLR_RENDERER LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
+"${DBUS_UPDATE_CMD}" --systemd PAN_MESA_DEBUG WLR_RENDER_DRM_DEVICE WLR_RENDERER LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
 "${LOGGER_CMD}" -t p3s-phosh-session "starting phosh-session on Panfrost (${PROBE_REND})" 2>/dev/null || true
 
 "${PHOSH_CMD}"

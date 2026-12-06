@@ -987,6 +987,46 @@ else
 	bad "test-gpu-accept.sh failed"
 fi
 
+MESA_DIR="${RESCUE_DIR}/mesa"
+MESA_PATCH="${MESA_DIR}/mesa-25.0.7-panfrost-add-Mali-G78.patch"
+MESA_BUILDER="${MESA_DIR}/build-mesa-g78-deb.sh"
+ROOTFS_BUILDER="${SCRIPT_DIR}/build-rootfs.sh"
+if grep -q 'MODEL(0x9202, 0, "G78"' "${MESA_PATCH}" 2>/dev/null; then
+	ok "mesa Mali-G78 patch defines 0x9202 G78 TBOx model entry"
+else
+	bad "mesa Mali-G78 patch missing 0x9202 entry (${MESA_PATCH})"
+fi
+_neg_mesa_patch=$(mktemp)
+grep -v '0x9202' "${MESA_PATCH}" > "${_neg_mesa_patch}"
+if ! grep -q 'MODEL(0x9202, 0, "G78"' "${_neg_mesa_patch}"; then
+	ok "mesa Mali-G78 patch negative control: omitted 0x9202 detected"
+else
+	bad "mesa Mali-G78 patch negative control failed"
+fi
+rm -f "${_neg_mesa_patch}"
+
+if [ -x "${MESA_BUILDER}" ] && bash -n "${MESA_BUILDER}"; then
+	ok "build-mesa-g78-deb.sh executable and valid bash syntax"
+else
+	bad "build-mesa-g78-deb.sh missing, not executable, or invalid syntax"
+fi
+if bash -n "${ROOTFS_BUILDER}" \
+   && grep -q 'p3s-mesa-g78' "${ROOTFS_BUILDER}" \
+   && grep -q '/etc/p3s-gpu-force-pixman' "${ROOTFS_BUILDER}" \
+   && grep -q '/opt/mesa-g78/lib/aarch64-linux-gnu' "${ROOTFS_BUILDER}"; then
+	ok "build-rootfs.sh installs p3s-mesa-g78 deb, wires /opt/mesa-g78, and preserves Pixman default"
+else
+	bad "build-rootfs.sh missing p3s-mesa-g78 or Pixman-default safety wiring"
+fi
+_neg_pix_rootfs=$(mktemp)
+grep -v 'p3s-gpu-force-pixman' "${ROOTFS_BUILDER}" > "${_neg_pix_rootfs}"
+if ! grep -q '/etc/p3s-gpu-force-pixman' "${_neg_pix_rootfs}"; then
+	ok "build-rootfs.sh Pixman-default negative control: removed force-pixman flag detected"
+else
+	bad "build-rootfs.sh Pixman-default negative control failed"
+fi
+rm -f "${_neg_pix_rootfs}"
+
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"

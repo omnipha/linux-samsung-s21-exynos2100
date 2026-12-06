@@ -1,0 +1,22 @@
+From: Samsung S21 Exynos 2100 Linux Port
+Subject: [PATCH] panfrost: add Mali-G78 (0x9202) model entry for Debian Mesa 25.0.7
+
+Ported from ~/github_repos/linux-o1s/patches/mesa/0001-panfrost-add-Mali-G78.patch
+(which targets Mesa 26.x src/panfrost/model/pan_model.c) onto Debian trixie
+mesa 25.0.7-2+deb13u1, where the model table lives in src/panfrost/lib/pan_props.c.
+
+Measured hardware ID on Galaxy S21 Ultra (p3s, Exynos 2100) with panfrost
+stage 4: mali-g78 id 0x9202 major 0x0 minor 0x1 status 0x0 (GPU_ID arch 9,
+product 0x9202). src/panfrost/perf/G78.xml already ships the TBOx counter
+definition in Mesa 25.0.7.
+
+--- a/src/panfrost/lib/pan_props.c
++++ b/src/panfrost/lib/pan_props.c
+@@ -67,6 +67,7 @@
+         MODEL(0x7402, 0, "G52 r1", "TGOx", HAS_ANISO,         16384, {}),
+         MODEL(0x9091, 0, "G57",    "TNAx", HAS_ANISO,         16384, {}),
+         MODEL(0x9093, 0, "G57",    "TNAx", HAS_ANISO,         16384, {}),
++        MODEL(0x9202, 0, "G78",    "TBOx", HAS_ANISO,         16384, {}),
+ 
+         MODEL(0xa867, 0, "G610",   "TVIx", HAS_ANISO,         32768, {}),
+         MODEL(0xac74, 0, "G310",   "TVAx", HAS_ANISO,         16384, {}),
