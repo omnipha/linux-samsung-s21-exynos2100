@@ -5,6 +5,7 @@
 // Copyright (c) 2017 Andi Shyti <andi@etezian.org>
 
 #include <linux/atomic.h>
+#include <linux/completion.h>
 #include <linux/unaligned.h>
 #include <linux/delay.h>
 #include <linux/i2c.h>
@@ -13,12 +14,15 @@
 #include <linux/interrupt.h>
 #include <linux/irq.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/pm_runtime.h>
 #include <linux/regulator/consumer.h>
+#include <linux/slab.h>
 
 /* commands */
 #define S6SY761_SENSE_ON		0x10
 #define S6SY761_SENSE_OFF		0x11
+#define S6SY761_SW_RESET		0x12
 #define S6SY761_TOUCH_FUNCTION		0x30 /* R/W for get/set */
 #define S6SY761_FIRMWARE_INTEGRITY	0x21
 #define S6SY761_PANEL_INFO		0x23
@@ -27,6 +31,15 @@
 #define S6SY761_READ_ONE_EVENT		0x60
 #define S6SY761_READ_ALL_EVENT		0x61
 #define S6SY761_CLEAR_EVENT_STACK	0x62
+#define S6SY761_CMD_MUTU_RAW_TYPE	0x70
+#define S6SY761_CMD_SELF_RAW_TYPE	0x71
+#define S6SY761_READ_MUTU_RAWDATA	0x72
+#define S6SY761_READ_SELF_RAWDATA	0x73
+#define S6SY761_READ_SELFTEST_RESULT	0x80
+#define S6SY761_READ_FW_VERSION		0xa3
+#define S6SY761_READ_PARA_VERSION	0xa4
+#define S6SY761_READ_IMG_VERSION	0xa5
+#define S6SY761_CMD_SELFTEST		0xae
 #define S6SY761_APPLICATION_MODE	0xe4
 
 /* events */
@@ -35,6 +48,15 @@
 
 /* info */
 #define S6SY761_INFO_BOOT_COMPLETE	0x00
+#define S6SY761_VENDOR_ACK_SELFTEST	0x41
+
+/* rawdata types (matching sec_ts protocol) */
+#define S6SY761_RAW_TYPE_AMBIENT	0x03
+#define S6SY761_RAW_TYPE_DECODED	0x05
+#define S6SY761_RAW_TYPE_INVALID	0xff
+
+#define S6SY761_SELFTEST_HDR_SIZE	80
+#define S6SY761_MAX_RAW_NODES		(64 * 64)
 
 /* firmware status */
 #define S6SY761_FW_OK			0x80
@@ -110,11 +132,74 @@ struct s6sy761_data {
 	u8 event_size;		/* 8 (S6SY761) or 16 (S6SY792) bytes */
 	u8 left_mask;		/* "events left" field in byte 7 */
 
+	struct mutex lock;
+	struct completion cmd_done;
+
 	u16 devid;
 	u8 tx_channel;
+	u8 rx_channel;
+	u8 fw_integrity;
+	u8 fw_ver[4];
+	u8 para_ver[4];
+	u8 img_ver[4];
+	unsigned int max_x;
+	unsigned int max_y;
+
 	atomic_t irq_count;
 	atomic_t event_count;
+	atomic_t ack_count;
+	atomic_t boot_ack_count;
+	atomic_t selftest_ack_count;
+
+	u8 last_status_event[S6SY761_EVENT_SIZE];
+	char selftest_result[256];
 };
+
+static int s6sy761_i2c_read_reg(struct s6sy761_data *sdata, u8 reg,
+				u8 *buf, size_t len)
+{
+	struct i2c_msg msgs[2] = {
+		{
+			.addr = sdata->client->addr,
+			.flags = 0,
+			.len = 1,
+			.buf = &reg,
+		},
+		{
+			.addr = sdata->client->addr,
+			.flags = I2C_M_RD,
+			.len = len,
+			.buf = buf,
+		},
+	};
+	int ret;
+
+	ret = i2c_transfer(sdata->client->adapter, msgs, ARRAY_SIZE(msgs));
+	if (ret < 0)
+		return ret;
+
+	return ret == ARRAY_SIZE(msgs) ? 0 : -EIO;
+}
+
+static int s6sy761_i2c_write_reg(struct s6sy761_data *sdata, u8 reg,
+				 const u8 *buf, size_t len)
+{
+	u8 stack_buf[16];
+	int ret;
+
+	if (len + 1 > sizeof(stack_buf))
+		return -EINVAL;
+
+	stack_buf[0] = reg;
+	if (len && buf)
+		memcpy(&stack_buf[1], buf, len);
+
+	ret = i2c_master_send(sdata->client, stack_buf, len + 1);
+	if (ret < 0)
+		return ret;
+
+	return ret == len + 1 ? 0 : -EIO;
+}
 
 /*
  * We can't simply use i2c_smbus_read_i2c_block_data because we
@@ -217,8 +302,22 @@ static void s6sy761_handle_events(struct s6sy761_data *sdata, u8 n_events)
 			s6sy761_handle_coordinates(sdata, event);
 			break;
 
-		case S6SY761_EVENT_ID_STATUS:
+		case S6SY761_EVENT_ID_STATUS: {
+			u8 type = (event[0] >> 2) & 0xf;
+
+			memcpy(sdata->last_status_event, event, S6SY761_EVENT_SIZE);
+			atomic_inc(&sdata->ack_count);
+			if (type == S6SY761_EVENT_INFO &&
+			    event[1] == S6SY761_INFO_BOOT_COMPLETE) {
+				atomic_inc(&sdata->boot_ack_count);
+				complete(&sdata->cmd_done);
+			} else if (type == S6SY761_EVENT_VENDOR_INFO &&
+				   event[1] == S6SY761_VENDOR_ACK_SELFTEST) {
+				atomic_inc(&sdata->selftest_ack_count);
+				complete(&sdata->cmd_done);
+			}
 			break;
+		}
 
 		default:
 			break;
@@ -305,14 +404,281 @@ static ssize_t s6sy761_sysfs_event_count(struct device *dev,
 	return sysfs_emit(buf, "%d\n", atomic_read(&sdata->event_count));
 }
 
+static ssize_t s6sy761_sysfs_ack_count(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct s6sy761_data *sdata = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "ack=%d boot_ack=%d selftest_ack=%d last=%02x,%02x,%02x,%02x\n",
+			atomic_read(&sdata->ack_count),
+			atomic_read(&sdata->boot_ack_count),
+			atomic_read(&sdata->selftest_ack_count),
+			sdata->last_status_event[0],
+			sdata->last_status_event[1],
+			sdata->last_status_event[2],
+			sdata->last_status_event[3]);
+}
+
+static ssize_t s6sy761_sysfs_fw_version(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct s6sy761_data *sdata = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf,
+			"devid=0x%04x fw=%02x.%02x.%02x.%02x para=%02x.%02x.%02x.%02x img=%02x.%02x.%02x.%02x integrity=0x%02x\n",
+			sdata->devid,
+			sdata->fw_ver[0], sdata->fw_ver[1], sdata->fw_ver[2], sdata->fw_ver[3],
+			sdata->para_ver[0], sdata->para_ver[1], sdata->para_ver[2], sdata->para_ver[3],
+			sdata->img_ver[0], sdata->img_ver[1], sdata->img_ver[2], sdata->img_ver[3],
+			sdata->fw_integrity);
+}
+
+static ssize_t s6sy761_sysfs_panel_info(struct device *dev,
+				     struct device_attribute *attr, char *buf)
+{
+	struct s6sy761_data *sdata = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "max_x=%u max_y=%u tx=%u rx=%u event_size=%u\n",
+			sdata->max_x, sdata->max_y,
+			sdata->tx_channel, sdata->rx_channel,
+			sdata->event_size);
+}
+
+static ssize_t s6sy761_sysfs_irq_level(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct s6sy761_data *sdata = dev_get_drvdata(dev);
+	bool level = false;
+	int ret;
+
+	ret = irq_get_irqchip_state(sdata->client->irq,
+				    IRQCHIP_STATE_LINE_LEVEL, &level);
+	if (ret)
+		return sysfs_emit(buf, "err=%d\n", ret);
+
+	return sysfs_emit(buf, "%d\n", level ? 1 : 0);
+}
+
+static int s6sy761_read_raw_stats(struct s6sy761_data *sdata, u8 cmd_reg,
+				  u8 read_reg, u8 raw_type, unsigned int nodes,
+				  s16 *out_min, s16 *out_max, int *out_nonzero,
+				  bool *out_plausible)
+{
+	u8 mode = raw_type;
+	u8 off = S6SY761_RAW_TYPE_INVALID;
+	size_t len;
+	u8 *buf;
+	unsigned int i;
+	s16 mn = 0, mx = 0;
+	int nz = 0;
+	bool all_ff = true;
+	int ret;
+
+	if (!nodes || nodes > S6SY761_MAX_RAW_NODES)
+		return -EINVAL;
+
+	len = nodes * 2;
+	buf = kzalloc(len, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	ret = s6sy761_i2c_write_reg(sdata, cmd_reg, &mode, 1);
+	if (ret)
+		goto out_free;
+
+	msleep(50);
+
+	ret = s6sy761_i2c_read_reg(sdata, read_reg, buf, len);
+	if (ret)
+		goto out_release;
+
+	for (i = 0; i < nodes; i++) {
+		s16 val = (s16)get_unaligned_be16(buf + i * 2);
+
+		if (i == 0 || val < mn)
+			mn = val;
+		if (i == 0 || val > mx)
+			mx = val;
+		if (val != 0)
+			nz++;
+		if (val != -1)
+			all_ff = false;
+	}
+
+	*out_min = mn;
+	*out_max = mx;
+	*out_nonzero = nz;
+	*out_plausible = (nz > 0 && !all_ff && (mn != 0 || mx != 0));
+
+out_release:
+	s6sy761_i2c_write_reg(sdata, cmd_reg, &off, 1);
+out_free:
+	kfree(buf);
+	return ret;
+}
+
+static int s6sy761_run_hw_selftest(struct s6sy761_data *sdata)
+{
+	u8 sft_para[2] = { 0xa3, 0x40 }; /* non-flash RAM-only selftest */
+	u8 normal_mode = S6SY761_APP_NORMAL;
+	u8 *sft_buf;
+	int irq0, boot0, st0;
+	int irq_delta = 0, boot_delta = 0, st_delta = 0;
+	int boot_status = -1;
+	int sw_reset_ok = 0;
+	int sft_rc = -EIO;
+	u32 sft_sig = 0, sft_res = 0;
+	bool mutu_ok = false, self_ok = false;
+	s16 mutu_min = 0, mutu_max = 0, self_min = 0, self_max = 0;
+	int mutu_nz = 0, self_nz = 0;
+	int mutu_rc = -EIO, self_rc = -EIO;
+	unsigned int mutu_nodes = sdata->tx_channel * sdata->rx_channel;
+	unsigned int self_nodes = sdata->tx_channel + sdata->rx_channel;
+	int i, ret;
+
+	mutex_lock(&sdata->lock);
+	pm_runtime_get_sync(&sdata->client->dev);
+
+	/* 1. SW Reset -> triggers physical GPA1 INT + BOOT_COMPLETE ACK without finger */
+	irq0 = atomic_read(&sdata->irq_count);
+	boot0 = atomic_read(&sdata->boot_ack_count);
+	reinit_completion(&sdata->cmd_done);
+
+	ret = i2c_smbus_write_byte(sdata->client, S6SY761_SW_RESET);
+	if (ret == 0) {
+		wait_for_completion_timeout(&sdata->cmd_done, msecs_to_jiffies(600));
+		for (i = 0; i < 10; i++) {
+			boot_status = i2c_smbus_read_byte_data(sdata->client, S6SY761_BOOT_STATUS);
+			if (boot_status == S6SY761_BS_APPLICATION)
+				break;
+			msleep(20);
+		}
+		i2c_smbus_write_word_data(sdata->client, S6SY761_TOUCH_FUNCTION,
+					  S6SY761_MASK_TOUCH);
+		i2c_smbus_write_byte(sdata->client, S6SY761_SENSE_ON);
+	}
+	irq_delta = atomic_read(&sdata->irq_count) - irq0;
+	boot_delta = atomic_read(&sdata->boot_ack_count) - boot0;
+	sw_reset_ok = (ret == 0 && boot_status == S6SY761_BS_APPLICATION &&
+		       irq_delta > 0 && boot_delta > 0);
+
+	/* 2. Chip Self-Test command (0xAE / 0x80) */
+	sft_buf = kzalloc(S6SY761_SELFTEST_HDR_SIZE, GFP_KERNEL);
+	if (sft_buf) {
+		st0 = atomic_read(&sdata->selftest_ack_count);
+		reinit_completion(&sdata->cmd_done);
+		i2c_smbus_write_byte(sdata->client, S6SY761_CLEAR_EVENT_STACK);
+		sft_rc = s6sy761_i2c_write_reg(sdata, S6SY761_CMD_SELFTEST,
+					       sft_para, sizeof(sft_para));
+		if (sft_rc == 0) {
+			msleep(250);
+			wait_for_completion_timeout(&sdata->cmd_done, msecs_to_jiffies(1000));
+			st_delta = atomic_read(&sdata->selftest_ack_count) - st0;
+			sft_rc = s6sy761_i2c_read_reg(sdata, S6SY761_READ_SELFTEST_RESULT,
+						      sft_buf, S6SY761_SELFTEST_HDR_SIZE);
+			if (sft_rc == 0) {
+				for (i = 0; i < S6SY761_SELFTEST_HDR_SIZE; i += 4) {
+					swap(sft_buf[i], sft_buf[i + 3]);
+					swap(sft_buf[i + 1], sft_buf[i + 2]);
+				}
+				sft_sig = get_unaligned_le32(&sft_buf[0]);
+				sft_res = get_unaligned_le32(&sft_buf[16]);
+			}
+		}
+		kfree(sft_buf);
+	}
+	s6sy761_i2c_write_reg(sdata, S6SY761_APPLICATION_MODE, &normal_mode, 1);
+
+	/* 3. Mutual Cap & Self-Cap Raw Data (AMBIENT, fallback DECODED) */
+	mutu_rc = s6sy761_read_raw_stats(sdata, S6SY761_CMD_MUTU_RAW_TYPE,
+					 S6SY761_READ_MUTU_RAWDATA,
+					 S6SY761_RAW_TYPE_AMBIENT, mutu_nodes,
+					 &mutu_min, &mutu_max, &mutu_nz, &mutu_ok);
+	if (mutu_rc || !mutu_ok) {
+		mutu_rc = s6sy761_read_raw_stats(sdata, S6SY761_CMD_MUTU_RAW_TYPE,
+						 S6SY761_READ_MUTU_RAWDATA,
+						 S6SY761_RAW_TYPE_DECODED, mutu_nodes,
+						 &mutu_min, &mutu_max, &mutu_nz, &mutu_ok);
+	}
+
+	self_rc = s6sy761_read_raw_stats(sdata, S6SY761_CMD_SELF_RAW_TYPE,
+					 S6SY761_READ_SELF_RAWDATA,
+					 S6SY761_RAW_TYPE_AMBIENT, self_nodes,
+					 &self_min, &self_max, &self_nz, &self_ok);
+	if (self_rc || !self_ok) {
+		self_rc = s6sy761_read_raw_stats(sdata, S6SY761_CMD_SELF_RAW_TYPE,
+						 S6SY761_READ_SELF_RAWDATA,
+						 S6SY761_RAW_TYPE_DECODED, self_nodes,
+						 &self_min, &self_max, &self_nz, &self_ok);
+	}
+
+	/* Ensure sensing remains live after rawdata read */
+	i2c_smbus_write_word_data(sdata->client, S6SY761_TOUCH_FUNCTION,
+				  S6SY761_MASK_TOUCH);
+	i2c_smbus_write_byte(sdata->client, S6SY761_SENSE_ON);
+
+	scnprintf(sdata->selftest_result, sizeof(sdata->selftest_result),
+		  "status=%s sw_reset_ack=%d irq_delta=%d boot_ack_delta=%d boot_status=0x%02x selftest_ack=%d sft_rc=%d sft_sig=0x%08x sft_res=0x%08x mutu_nodes=%u mutu_nz=%d mutu_min=%d mutu_max=%d mutu_plausible=%d self_nodes=%u self_nz=%d self_min=%d self_max=%d self_plausible=%d",
+		  (sw_reset_ok && mutu_ok && self_ok) ? "PASS" : "FAIL",
+		  sw_reset_ok, irq_delta, boot_delta, boot_status & 0xff,
+		  st_delta, sft_rc, sft_sig, sft_res,
+		  mutu_nodes, mutu_nz, mutu_min, mutu_max, mutu_ok ? 1 : 0,
+		  self_nodes, self_nz, self_min, self_max, self_ok ? 1 : 0);
+
+	dev_info(&sdata->client->dev, "selftest: %s\n", sdata->selftest_result);
+
+	pm_runtime_put(&sdata->client->dev);
+	mutex_unlock(&sdata->lock);
+	return (sw_reset_ok && mutu_ok && self_ok) ? 0 : -EIO;
+}
+
+static ssize_t s6sy761_sysfs_selftest_show(struct device *dev,
+					   struct device_attribute *attr, char *buf)
+{
+	struct s6sy761_data *sdata = dev_get_drvdata(dev);
+	ssize_t len;
+
+	mutex_lock(&sdata->lock);
+	len = sysfs_emit(buf, "%s\n", sdata->selftest_result[0] ?
+			 sdata->selftest_result : "status=NOT_RUN");
+	mutex_unlock(&sdata->lock);
+	return len;
+}
+
+static ssize_t s6sy761_sysfs_selftest_store(struct device *dev,
+					    struct device_attribute *attr,
+					    const char *buf, size_t count)
+{
+	struct s6sy761_data *sdata = dev_get_drvdata(dev);
+	int ret;
+
+	if (!sysfs_streq(buf, "1") && !sysfs_streq(buf, "run") &&
+	    !sysfs_streq(buf, "selftest"))
+		return -EINVAL;
+
+	ret = s6sy761_run_hw_selftest(sdata);
+	return ret < 0 ? ret : count;
+}
+
 static DEVICE_ATTR(devid, 0444, s6sy761_sysfs_devid, NULL);
+static DEVICE_ATTR(fw_version, 0444, s6sy761_sysfs_fw_version, NULL);
+static DEVICE_ATTR(panel_info, 0444, s6sy761_sysfs_panel_info, NULL);
 static DEVICE_ATTR(irq_count, 0444, s6sy761_sysfs_irq_count, NULL);
 static DEVICE_ATTR(event_count, 0444, s6sy761_sysfs_event_count, NULL);
+static DEVICE_ATTR(ack_count, 0444, s6sy761_sysfs_ack_count, NULL);
+static DEVICE_ATTR(irq_level, 0444, s6sy761_sysfs_irq_level, NULL);
+static DEVICE_ATTR(selftest, 0644, s6sy761_sysfs_selftest_show,
+		   s6sy761_sysfs_selftest_store);
 
 static struct attribute *s6sy761_sysfs_attrs[] = {
 	&dev_attr_devid.attr,
+	&dev_attr_fw_version.attr,
+	&dev_attr_panel_info.attr,
 	&dev_attr_irq_count.attr,
 	&dev_attr_event_count.attr,
+	&dev_attr_ack_count.attr,
+	&dev_attr_irq_level.attr,
+	&dev_attr_selftest.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(s6sy761_sysfs);
@@ -397,9 +763,12 @@ static int s6sy761_hw_init(struct s6sy761_data *sdata,
 
 	*max_x = get_unaligned_be16(buffer);
 	*max_y = get_unaligned_be16(buffer + 2);
+	sdata->max_x = *max_x;
+	sdata->max_y = *max_y;
 
-	/* if no tx channels defined, at least keep one */
+	/* if no tx/rx channels defined, at least keep one */
 	sdata->tx_channel = max_t(u8, buffer[8], 1);
+	sdata->rx_channel = max_t(u8, buffer[9], 1);
 
 	ret = i2c_smbus_read_byte_data(sdata->client,
 				       S6SY761_FIRMWARE_INTEGRITY);
@@ -407,6 +776,24 @@ static int s6sy761_hw_init(struct s6sy761_data *sdata,
 		return ret;
 	else if (ret != S6SY761_FW_OK)
 		return -ENODEV;
+	sdata->fw_integrity = ret;
+
+	if (s6sy761_i2c_read_reg(sdata, S6SY761_READ_FW_VERSION,
+				 sdata->fw_ver, sizeof(sdata->fw_ver)) < 0)
+		dev_warn(&sdata->client->dev, "failed to read fw_ver register\n");
+	if (s6sy761_i2c_read_reg(sdata, S6SY761_READ_PARA_VERSION,
+				 sdata->para_ver, sizeof(sdata->para_ver)) < 0)
+		dev_warn(&sdata->client->dev, "failed to read para_ver register\n");
+	if (s6sy761_i2c_read_reg(sdata, S6SY761_READ_IMG_VERSION,
+				 sdata->img_ver, sizeof(sdata->img_ver)) < 0)
+		dev_warn(&sdata->client->dev, "failed to read img_ver register\n");
+
+	dev_info(&sdata->client->dev,
+		 "fw=%02x.%02x.%02x.%02x para=%02x.%02x.%02x.%02x img=%02x.%02x.%02x.%02x tx=%u rx=%u\n",
+		 sdata->fw_ver[0], sdata->fw_ver[1], sdata->fw_ver[2], sdata->fw_ver[3],
+		 sdata->para_ver[0], sdata->para_ver[1], sdata->para_ver[2], sdata->para_ver[3],
+		 sdata->img_ver[0], sdata->img_ver[1], sdata->img_ver[2], sdata->img_ver[3],
+		 sdata->tx_channel, sdata->rx_channel);
 
 	return 0;
 }
@@ -437,6 +824,8 @@ static int s6sy761_probe(struct i2c_client *client)
 
 	i2c_set_clientdata(client, sdata);
 	sdata->client = client;
+	mutex_init(&sdata->lock);
+	init_completion(&sdata->cmd_done);
 
 	/* S6SY792 (Galaxy S21 / p3s) uses 16-byte events with a 5-bit "left" count */
 	if (device_is_compatible(&client->dev, "samsung,s6sy792") ||
