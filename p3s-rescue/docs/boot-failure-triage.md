@@ -1,7 +1,7 @@
-# p3s-rescue v12 Boot-Failure Triage Tree (`v12-boot-writer`)
+# p3s-rescue v13 Boot-Failure Triage Tree (`v13-cmu-usb-critical`)
 
 Target unit: `mb011` (Samsung Galaxy S21 Ultra 5G, `SM-G998B`, Exynos 2100 / `p3s`).
-Reference image: `v12-boot-writer` (`b4c3553d5`, `boot.img` `67108864` bytes, SHA-256 `ed5879c17e3342624af4f5502fbba920275303f8a7fdb8a4dc30602879460f45`).
+Reference image: `v13-cmu-usb-critical` (`2c876e6f4`, `boot.img` `67108864` bytes, SHA-256 `f3ed43fe7f90ea3092f7ae892e00cdfa1b6dc66a6afac4cece2876022ac348ca`; `v12-boot-writer` `b4c3553d5` / `ed5879c1` + `CLK_IS_CRITICAL` on the four `CMU_TOP` `HSI0`/`PERIC0` IP gates in `drivers/clk/samsung/clk-exynos2100.c:218-236`).
 
 > Scope: facts and file/line references from this repository only. Measurement entrypoints:
 > - Host USB / SSH probe: [`p3s-rescue/scripts/measure.sh`](../scripts/measure.sh)
@@ -80,7 +80,7 @@ Reboot from TWRP -> System
   - `/proc/last_kmsg`: `<empty>` on TWRP 5.4 (`p3s-rescue/scripts/measure-twrp.sh:120-133`).
   - `USB`: none at this stage.
 - **Next single-variable fix if missing**:
-  - If `M1` is missing: confirm `boot` partition SHA-256 equals `ed5879c1...` via `p3s-rescue/scripts/measure-twrp.sh:135-154`, and check `boot.img` header v3 / `ARM64_TEXT_OFFSET=0x80000` / `Image` size `< 29360128` B / `avbtool verify_image` (`p3s-rescue/scripts/verify.sh:34-40,69,95-99,311-338`).
+  - If `M1` is missing: confirm `boot` partition SHA-256 equals `f3ed43fe...` via `p3s-rescue/scripts/measure-twrp.sh:135-154`, and check `boot.img` header v3 / `ARM64_TEXT_OFFSET=0x80000` / `Image` size `< 29360128` B / `avbtool verify_image` (`p3s-rescue/scripts/verify.sh:34-40,69,95-99,325-350`).
   - If `M1..M4/M2/C1` appear without `C2`: `setup_arch()` / `setup_machine_fdt()` failed — verify `CONFIG_BUILTIN_DTB*` (`arch/arm64/configs/p3s_rescue_defconfig:30-33`) and `memory@*` / `reserved-memory` ranges (`arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:80-315`).
 
 ### Stage 2: Kernel Decompress & Built-in Initramfs Unpack
@@ -261,7 +261,7 @@ Observed host dry-run against `v12-boot-writer/boot.img` (`67108864` B, SHA-256 
 
 ## Recovery Path Back to TWRP & Rollback to `v5-boot-usb`
 
-If a `v12-boot-writer` boot shows no USB (`18d1:4ee2` absent on host):
+If a `v13-cmu-usb-critical` boot shows no USB (`18d1:4ee2` absent on host):
 
 ### 1. Hardware Key Combo Back to TWRP (Primary Path Without USB)
 
@@ -291,11 +291,36 @@ If a `v12-boot-writer` boot shows no USB (`18d1:4ee2` absent on host):
 
 ### 3. Restoring `v5-boot-usb` (`c9b86def...`) via TWRP/`adb` Is Sufficient
 
-- **`v12-boot-writer` modifies only `boot` (`sda13`)**:
+- **`v13-cmu-usb-critical` modifies only `boot` (`sda13`)**:
   - `pit/pit.txt:346-389,496-508` defines `BOOT` (`sda13`, `16384` x `4096` B = `67108864` B) separately from `DTBO`, `VENDOR_BOOT`, `RECOVERY` (`sda15`), and `VBMETA` (`sda23`).
-  - `v12-boot-writer` embeds its own DTB (`CONFIG_BUILTIN_DTB_FORCE=y`) and initramfs (`CONFIG_INITRAMFS_FORCE=y`, `p3s_rescue_defconfig:22-23,30-33`) inside `boot.img`; flashing `v12` touches `boot` only (`v12-boot-writer/FLASH-REQUEST.txt:4`).
+  - `v13-cmu-usb-critical` embeds its own DTB (`CONFIG_BUILTIN_DTB_FORCE=y`) and initramfs (`CONFIG_INITRAMFS_FORCE=y`, `p3s_rescue_defconfig:22-23,30-33`) inside `boot.img`; flashing `v13` touches `boot` only (`v13-cmu-usb-critical/FLASH-REQUEST.txt:4`).
   - During boot, `p3s-rescue/initramfs/init:24-32,150-154` mounts only virtual filesystems (`proc`, `sysfs`, `devtmpfs`, `devpts`, `tmpfs`, `configfs`, `pstore`) and never mounts or writes UFS partitions; `p3s-rescue/initramfs/usr/sbin/p3s-flash-boot:58-86` is only invoked manually and hard-enforces `PARTNAME == "boot"`.
   - On `mb011`, `recovery` (`70ba6ba84224e2fba903f3e97db40384bb1a0ed7c9c1c37c28ba65c251701cc5`, TWRP 3.7.0) and `vbmeta` (`61c0116ccf43b61dcab3815ede70ebece6517a5886727976fc7fb9a46a91c0bb`, verification disabled) remain untouched (`phone-second-life/devices/mb011/README.md:14`, `v5-boot-usb/RESULT.txt:1`).
 - **Rollback image verified on host**:
   - `phone-second-life-data/mb011/images/v5-boot-usb/boot.img` is `67108864` B, SHA-256 `c9b86def8dbdb7ade2c716774d9b8423bb16080175ee9b747637bfca5330da36` (`v5-boot-usb/SHA256SUMS`: `boot.img: OK`), self-contained (header v3 with embedded DTB + initramfs), and previously measured working on `mb011` (`18d1:4ee2`, `ttyACM0`, NCM `172.16.42.2`, SSH OK, `v5-boot-usb/RESULT.txt:7`).
   - Writing `v5-boot-usb/boot.img` back to the `boot` partition (`/dev/block/platform/13100000.ufs/by-name/boot` per `x_twrp370/recovery.img` `init.recovery.exynos2100.rc` / `measure-twrp.sh:137-154`) and verifying its `sha256sum` equals `c9b86def8dbdb7ade2c716774d9b8423bb16080175ee9b747637bfca5330da36` restores the prior working `boot` state without reflashing `recovery`, `vbmeta`, `dtbo`, or `vendor_boot`.
+
+---
+
+## `v13-cmu-usb-critical` Post-Boot Measurement & `CMU_TOP` Gate Proof Matrix
+
+Reference binary: `v13-cmu-usb-critical` (`2c876e6f4`, `67108864` B, SHA-256 `f3ed43fe7f90ea3092f7ae892e00cdfa1b6dc66a6afac4cece2876022ac348ca`, expected `uname` / `Linux version` build timestamp `#1 SMP PREEMPT 1796527840`).
+
+1. **Host USB / NCM / ACM / SSH probe (after boot -> System)**:
+   ```bash
+   p3s-rescue/scripts/measure.sh --out /tmp/v13-measure.txt
+   ```
+   Collects host `lsusb -d 18d1:4ee2`, `/sys/bus/usb/devices/*`, `/dev/ttyACM*` (`cdc_acm`), `cdc_ncm` net interface (`ip -4 -o addr show`), `ping -c 3 -W 2 172.16.42.2`, key-only `ssh root@172.16.42.2`, plus target `uname -a`, `/proc/uptime`, `/proc/cmdline`, `/proc/partitions`, `/sys/class/udc/*`, `/sys/fs/pstore/*`, `/proc/last_kmsg`, `sha256sum /dev/block/by-name/boot`, and `dmesg`.
+2. **TWRP fallback probe (if USB does not enumerate or after hardware-combo return to TWRP)**:
+   ```bash
+   p3s-rescue/scripts/measure-twrp.sh --serial R3CR30N3HGA --out /tmp/v13-twrp.txt
+   ```
+   Collects `uname -a`, `/proc/uptime`, `/proc/cmdline`, `/sys/fs/pstore/*`, `/proc/last_kmsg`, `sha256sum` of `boot`, and TWRP `dmesg`.
+
+| Observation | What it proves / disproves about the `v13` `CMU_TOP` `CLK_IS_CRITICAL` fix (`clk-exynos2100.c:218-236`) |
+|---|---|
+| `sha256sum` of `boot` `!= f3ed43fe...` | Target did **not** run `v13`; neither proves nor disproves `CMU_TOP` fix (flash/readback mismatch). |
+| `sha256sum == f3ed43fe...` + `lsusb 18d1:4ee2` + `/dev/ttyACM*` + `ping`/`ssh 172.16.42.2` + `uname` `#1 SMP PREEMPT 1796527840` + no `critical clk ... failed to enable` in `dmesg`/`pmsg-ramoops-0` | **Proves** `exynos2100_cmu_top_init()` + `CLK_IS_CRITICAL` on the 4 `HSI0`/`PERIC0` gates (`0x20d0`, `0x20f4`, `0x20f8`, `0x211c`) does not hang EL1 MMIO or break `max77705-typec` (`hsi2c_2`) / `usbdrd_phy` / `usb_dwc3` / ConfigFS (`stage=0:bound`). Note: because `v12` was never flashed on `mb011`, `v13` success alone does not prove `v12` would have failed (only that `v13` with `CLK_IS_CRITICAL` succeeds). |
+| `pstore` (`pmsg-ramoops-0`) has `Linux version ... #1 SMP PREEMPT 1796527840`, `Booting Linux`, `dmesg` timestamps `[0.xxxxxx]` matching `boot`, and `critical clk '<name>' failed to prepare/enable` (`drivers/clk/clk.c:4141,4148`) or `CMU_TOP` fault before/during `max77705-typec` / `dwc3` | **Disproves** sufficiency/safety of `CLK_IS_CRITICAL` on those gates (e.g. parent PLL/mux lock or EL1 access issue on `0x1a330000`). |
+| `pstore` (`pmsg-ramoops-0`) shows `CMU_TOP` registered cleanly and `max77705-typec` + `10e00000.usb` UDC registered (`C5` teal) + `stage=0:bound` (`C6` violet), yet host has no `18d1:4ee2` / `ttyACM` / `172.16.42.2` | **Disproves** `CMU_TOP` gate closure as the blocker; isolates failure to post-`CLK_IS_CRITICAL` USB PHY/DWC3/role-switch/cable link. |
+| `pstore` (`pmsg-ramoops-0` / `dmesg-ramoops-0`) is absent, empty, or contains only an older build timestamp / pre-reboot TWRP uptime | Does **not** evaluate `CMU_TOP` runtime state; proves `v13` stopped before Stage 3 `ramoops_probe()` (if `M1..C2` only) or `ramoops` memory was overwritten before TWRP readback (check `boot` hash + screen bands `M1..C8`). |

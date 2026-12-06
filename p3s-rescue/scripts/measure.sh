@@ -171,10 +171,73 @@ else
 fi
 printf "\n### target: uname -a\n"
 uname -a
+printf "\n### target: uptime\n"
+date -u +"target_utc: %Y-%m-%dT%H:%M:%SZ" 2>&1 || true
+if [ -r /proc/uptime ]; then
+    printf "/proc/uptime: %s\n" "$(cat /proc/uptime 2>&1)"
+else
+    printf "/proc/uptime: <absent>\n"
+fi
 printf "\n### target: /proc/cmdline\n"
 cat /proc/cmdline
 printf "\n### target: /proc/partitions\n"
 cat /proc/partitions
+printf "\n### target: /sys/class/udc\n"
+found_udc=0
+for u in /sys/class/udc/*; do
+    [ -e "${u}" ] || continue
+    found_udc=1
+    printf "udc=%s state=%s function=%s\n" \
+        "${u##*/}" \
+        "$(cat "${u}/state" 2>/dev/null || echo "<unreadable>")" \
+        "$(tr -d "\n" < "${u}/function" 2>/dev/null || echo "<empty>")"
+done
+[ "${found_udc}" -eq 1 ] || printf "/sys/class/udc: <none>\n"
+printf "\n### target: CMU_TOP USB/PERIC0 debugfs clocks (if mounted)\n"
+if [ -d /sys/kernel/debug/clk ]; then
+    for c in gout_cmu_hsi0_usb31drd gout_cmu_hsi0_dpgtc gout_cmu_peric0_ip0 gout_cmu_peric0_ip1; do
+        if [ -d "/sys/kernel/debug/clk/${c}" ]; then
+            printf "%s enable_count=%s rate=%s\n" \
+                "${c}" \
+                "$(cat "/sys/kernel/debug/clk/${c}/clk_enable_count" 2>/dev/null || echo "?")" \
+                "$(cat "/sys/kernel/debug/clk/${c}/clk_rate" 2>/dev/null || echo "?")"
+        else
+            printf "%s: <absent>\n" "${c}"
+        fi
+    done
+else
+    printf "/sys/kernel/debug/clk: <not mounted>\n"
+fi
+printf "\n### target: /sys/fs/pstore\n"
+grep -E " pstore " /proc/mounts 2>/dev/null || printf "pstore_mount: <not in /proc/mounts>\n"
+if [ -d /sys/fs/pstore ]; then
+    ls -la /sys/fs/pstore 2>&1
+    found_pstore=0
+    for f in /sys/fs/pstore/*; do
+        [ -e "$f" ] || continue
+        found_pstore=1
+        printf "\n--- %s (%s bytes) ---\n" "$f" "$(wc -c < "$f" 2>/dev/null || echo ?)"
+        ${SUDO} cat "$f" 2>&1 || true
+        printf "\n"
+    done
+    [ "${found_pstore}" -eq 1 ] || printf "/sys/fs/pstore: <empty>\n"
+else
+    printf "/sys/fs/pstore: <absent>\n"
+fi
+printf "\n### target: /proc/last_kmsg\n"
+if [ -r /proc/last_kmsg ]; then
+    ls -l /proc/last_kmsg 2>&1
+    bytes=$(wc -c < /proc/last_kmsg 2>/dev/null || echo 0)
+    printf "bytes: %s\n" "${bytes}"
+    if [ "${bytes}" != "0" ]; then
+        cat /proc/last_kmsg 2>&1 || true
+        printf "\n"
+    else
+        printf "/proc/last_kmsg: <empty>\n"
+    fi
+else
+    printf "/proc/last_kmsg: <absent or unreadable>\n"
+fi
 printf "\n### target: boot partition hash\n"
 if [ -e /dev/block/by-name/boot ]; then
     ls -l /dev/block/by-name/boot
