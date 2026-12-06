@@ -5,9 +5,8 @@
 # serial console ttyGS0) and mirrors kmsg to /dev/pmsg0 (ramoops) so boot
 # logs remain readable in TWRP (/sys/fs/pstore/pmsg-ramoops-0).
 
-export PATH=/usr/bin:/bin:/sbin:/usr/sbin
-
 if [ "${P3S_INIT_SOURCE_ONLY:-0}" != "1" ]; then
+    export PATH=/usr/bin:/bin:/sbin:/usr/sbin
     . /etc/rescue.conf
 fi
 
@@ -59,6 +58,146 @@ load_ufs_modules() {
     UFS_MODULES_LOADED=1
     log "UFS modules loaded post-dropbear (async probe; USB/SSH already up)"
     return 0
+}
+
+stop_child_pid() {
+    _var="$1"
+    eval "_pid=\${${_var}:-}"
+    if [ -n "${_pid}" ] && kill -0 "${_pid}" 2>/dev/null; then
+        kill -TERM "${_pid}" 2>/dev/null || true
+        sleep 0.2
+        kill -KILL "${_pid}" 2>/dev/null || true
+    fi
+    eval "${_var}=\"\""
+}
+
+find_userdata_dev() {
+    _finder="${P3S_FIND_USERDATA:-/usr/sbin/p3s-find-userdata}"
+    if [ -x "${_finder}" ]; then
+        _out=$("${_finder}" 2>/dev/null || true)
+        case "${_out}" in
+            DEV=*)
+                _dev="${_out#DEV=}"
+                _dev="${_dev%% *}"
+                [ -n "${_dev}" ] && echo "${_dev}" && return 0
+                ;;
+        esac
+    fi
+    return 1
+}
+
+try_switch_root() {
+    _newroot="${P3S_NEWROOT:-/newroot}"
+    _run_dir="${P3S_RUN_DIR:-/run}"
+    _dev_dir="${P3S_DEV_DIR:-/dev}"
+    _proc_dir="${P3S_PROC_DIR:-/proc}"
+    _sys_dir="${P3S_SYSFS_DIR:-/sys}"
+    _timeout="${P3S_SWITCH_ROOT_TIMEOUT:-20}"
+    _sleep_s="${P3S_SWITCH_SLEEP:-1}"
+    _e2fsck="${P3S_E2FSCK:-/sbin/e2fsck}"
+    _mount_cmd="${P3S_MOUNT_CMD:-mount}"
+    _umount_cmd="${P3S_UMOUNT_CMD:-umount}"
+    _switch_root_cmd="${P3S_SWITCH_ROOT_CMD:-switch_root}"
+    _label_want="${P3S_ROOTFS_LABEL:-p3s-root}"
+    _src_gadget_init="${P3S_GADGET_INIT_SRC:-/usr/sbin/p3s-gadget-init}"
+    _src_gadget_link="${P3S_GADGET_LINK_SRC:-/etc/systemd/network/10-gadget.link}"
+    _elapsed=0
+    _found=0
+    _target=""
+
+    log "switch_root: waiting up to ${_timeout}s for userdata (${_label_want})..."
+    mkdir -p "${_newroot}"
+
+    while [ "${_elapsed}" -lt "${_timeout}" ]; do
+        _target=$(find_userdata_dev || true)
+        if [ -z "${_target}" ] || [ ! -e "${_target}" ]; then
+            if [ -x /usr/sbin/p3s-blockmap ] && [ -d "${_sys_dir}/class/block/sda" ]; then
+                /usr/sbin/p3s-blockmap >/dev/null 2>&1 || true
+            fi
+        fi
+
+        if [ -n "${_target}" ] && [ -e "${_target}" ]; then
+            _label=$(dd if="${_target}" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\0')
+            if [ "${_label}" = "${_label_want}" ]; then
+                log "switch_root: found ${_target} with label '${_label}' at ${_elapsed}s"
+                if [ -x "${_e2fsck}" ]; then
+                    _fsck_rc=0
+                    "${_e2fsck}" -p "${_target}" > "${_run_dir}/e2fsck.log" 2>&1 || _fsck_rc=$?
+                    log "switch_root: e2fsck -p rc=${_fsck_rc}: $(tail -n 1 "${_run_dir}/e2fsck.log" 2>/dev/null || true)"
+                    if [ "${_fsck_rc}" -ge 4 ] && [ "${_fsck_rc}" -lt 8 ]; then
+                        _fsck_rc=0
+                        log "switch_root: running fallback e2fsck -fyD on ${_target}..."
+                        "${_e2fsck}" -fyD "${_target}" >> "${_run_dir}/e2fsck.log" 2>&1 || _fsck_rc=$?
+                        log "switch_root: e2fsck -fyD rc=${_fsck_rc}: $(tail -n 1 "${_run_dir}/e2fsck.log" 2>/dev/null || true)"
+                    fi
+                fi
+                if "${_mount_cmd}" -t ext4 -o ro "${_target}" "${_newroot}" 2>/dev/null || "${_mount_cmd}" -t ext4 "${_target}" "${_newroot}" 2>/dev/null; then
+                    if [ -x "${_newroot}/lib/systemd/systemd" ] || \
+                       [ -x "${_newroot}/usr/lib/systemd/systemd" ] || \
+                       [ -L "${_newroot}/sbin/init" ] || \
+                       [ -f "${_newroot}/sbin/init" ] || \
+                       [ -x "${_newroot}/bin/sh" ]; then
+                        log "switch_root: valid init found on ${_target}; preparing switch_root"
+                        "${_mount_cmd}" -o remount,rw "${_newroot}" 2>/dev/null || true
+                        _found=1
+                        break
+                    else
+                        log "switch_root: ${_target} mounted but no valid init found"
+                        "${_umount_cmd}" "${_newroot}" 2>/dev/null || true
+                    fi
+                fi
+            fi
+        fi
+
+        [ "${_sleep_s}" != "0" ] && sleep "${_sleep_s}"
+        _elapsed=$((_elapsed + 1))
+    done
+
+    if [ "${_found}" -eq 1 ]; then
+        if [ -f "${_src_gadget_init}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-gadget-init into rootfs"
+            cp -f "${_src_gadget_init}" "${_newroot}/usr/sbin/p3s-gadget-init" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-gadget-init" 2>/dev/null || true
+        fi
+        if [ -f "${_src_gadget_link}" ]; then
+            mkdir -p "${_newroot}/etc/systemd/network" 2>/dev/null || true
+            if [ -d "${_newroot}/etc/systemd/network" ]; then
+                log "switch_root: syncing 10-gadget.link into rootfs"
+                cp -f "${_src_gadget_link}" "${_newroot}/etc/systemd/network/10-gadget.link" 2>/dev/null || true
+                chmod 0644 "${_newroot}/etc/systemd/network/10-gadget.link" 2>/dev/null || true
+            fi
+        fi
+
+        log "switch_root: stopping rescue daemons before handing console/USB to rootfs..."
+        stop_child_pid DROPBEAR_PID
+        stop_child_pid TELNETD_PID
+        stop_child_pid ACM_SHELL_PID
+        stop_child_pid CONSOLE_PID
+
+        log "switch_root: moving /dev /proc /sys /run to ${_newroot}..."
+        mkdir -p "${_newroot}/dev" "${_newroot}/proc" "${_newroot}/sys" "${_newroot}/run"
+        "${_mount_cmd}" -o move "${_dev_dir}" "${_newroot}/dev" 2>/dev/null || true
+        "${_mount_cmd}" -o move "${_proc_dir}" "${_newroot}/proc" 2>/dev/null || true
+        "${_mount_cmd}" -o move "${_sys_dir}" "${_newroot}/sys" 2>/dev/null || true
+        "${_mount_cmd}" -o move "${_run_dir}" "${_newroot}/run" 2>/dev/null || true
+
+        log "switch_root: executing switch_root -c /dev/console ${_newroot} /sbin/init"
+        sync
+        exec "${_switch_root_cmd}" -c /dev/console "${_newroot}" /sbin/init
+        log "switch_root: exec switch_root failed! Restoring mounts and rescue daemons"
+        "${_mount_cmd}" -o move "${_newroot}/dev" "${_dev_dir}" 2>/dev/null || true
+        "${_mount_cmd}" -o move "${_newroot}/proc" "${_proc_dir}" 2>/dev/null || true
+        "${_mount_cmd}" -o move "${_newroot}/sys" "${_sys_dir}" 2>/dev/null || true
+        "${_mount_cmd}" -o move "${_newroot}/run" "${_run_dir}" 2>/dev/null || true
+        "${_umount_cmd}" "${_newroot}" 2>/dev/null || true
+        start_dropbear
+        spawn_console_shell
+        spawn_acm_shell
+        return 1
+    fi
+
+    log "switch_root: rootfs '${_label_want}' not mounted within ${_timeout}s; falling back to rescue mode"
+    return 1
 }
 
 if [ "${P3S_INIT_SOURCE_ONLY:-0}" = "1" ]; then
@@ -192,19 +331,44 @@ case "${GADGET_STATUS}" in
 esac
 
 BLOCKMAP_MAPPED=0
+BOOT_MODE="rescue"
 
-mode=$(RESCUE_MENU_TIMEOUT="${RESCUE_MENU_TIMEOUT:-5}" rescue-menu 2>>/dev/kmsg)
-if [ "$mode" = "telnet" ] || [ -f /etc/enable-telnet ]; then
-    : > /etc/enable-telnet
-    RESCUE_ENABLE_TELNET=1
-    log "boot menu: telnet mode selected (USB-only)"
-fi
+boot_menu() {
+    if [ -f /etc/enable-telnet ]; then
+        RESCUE_ENABLE_TELNET=1
+        BOOT_MODE="telnet"
+        log "boot menu: telnet already armed (rescue-telnet arm); keeping it armed"
+        return 0
+    fi
+    if [ -f /run/go-rootfs ]; then
+        rm -f /run/go-rootfs
+        BOOT_MODE="rootfs"
+        log "boot menu: /run/go-rootfs trigger present; rootfs mode selected"
+        return 0
+    fi
+    BOOT_MODE=$(RESCUE_MENU_TIMEOUT="${RESCUE_MENU_TIMEOUT:-5}" rescue-menu 2>>/dev/kmsg || echo "rootfs")
+    case "${BOOT_MODE}" in
+        telnet)
+            : > /etc/enable-telnet
+            RESCUE_ENABLE_TELNET=1
+            log "boot menu: telnet mode selected (USB-only)"
+            ;;
+        rescue)
+            log "boot menu: rescue mode selected (stay in initramfs)"
+            ;;
+        *)
+            BOOT_MODE="rootfs"
+            log "boot menu: rootfs mode selected (default); will try switch_root after UFS probe"
+            ;;
+    esac
+}
+boot_menu
 
 if telnet_armed; then
     start_telnetd
     log "telnetd up on $RESCUE_NCM_ADDR:$RESCUE_TELNET_PORT (DEBUG MODE, unauthenticated)"
 else
-    log "telnetd disabled (opt in via vol-down/serial 'telnet' or rescue-telnet arm)"
+    log "telnetd disabled (opt in via serial 'telnet' or rescue-telnet arm)"
 fi
 
 spawn_console_shell() {
@@ -229,9 +393,19 @@ if [ "${GADGET_STATUS}" = "0" ]; then
     fi
 fi
 
+if [ "${BOOT_MODE}" = "rootfs" ] || [ -f /run/go-rootfs ]; then
+    rm -f /run/go-rootfs
+    try_switch_root || true
+fi
+
 log "init done, entering PID 1 supervision loop"
 
 while :; do
+    if [ -f /run/go-rootfs ]; then
+        log "supervision: /run/go-rootfs trigger detected; attempting switch_root"
+        rm -f /run/go-rootfs
+        try_switch_root || true
+    fi
     if [ -n "$CONSOLE_PID" ] && ! kill -0 "$CONSOLE_PID" 2>/dev/null; then
         log "console shell exited; respawning"
         spawn_console_shell

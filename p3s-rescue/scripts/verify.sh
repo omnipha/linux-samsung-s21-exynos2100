@@ -7,6 +7,7 @@
 #   p3s-rescue/scripts/verify.sh [OUTDIR]
 
 set -uo pipefail
+export PATH="/usr/sbin:/sbin:${PATH}"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 RESCUE_DIR=$(cd -- "${SCRIPT_DIR}/.." && pwd)
@@ -111,10 +112,13 @@ fi
 section "initramfs contents"
 CPIO_DIR=$(mktemp -d)
 (cd "${CPIO_DIR}" && gzip -dc "${INITRAMFS}" | cpio -idm --no-absolute-filenames >/dev/null 2>&1)
-for f in init bin/busybox bin/insmod bin/lsmod bin/mktemp bin/mkfifo usr/sbin/dropbear usr/bin/dropbearkey usr/bin/sudo \
+for f in init bin/busybox bin/insmod bin/lsmod bin/mktemp bin/mkfifo sbin/switch_root \
+         sbin/e2fsck sbin/fsck.ext4 usr/sbin/dropbear usr/bin/dropbearkey usr/bin/sudo \
          usr/lib/p3s-gadget.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
          usr/bin/rescue-telnet usr/sbin/p3s-blockmap usr/sbin/p3s-flash-boot \
-         usr/sbin/p3s-ufs-stress usr/sbin/p3s-reboot-recovery etc/rescue.conf etc/sudoers \
+         usr/sbin/p3s-ufs-stress usr/sbin/p3s-reboot-recovery usr/sbin/p3s-find-userdata \
+         usr/sbin/p3s-gadget-init usr/sbin/p3s-go-rootfs \
+         etc/rescue.conf etc/e2fsck.conf etc/sudoers etc/systemd/network/10-gadget.link \
          lib/modules/p3s/phy-exynos-ufs.ko lib/modules/p3s/ufshcd-core.ko \
          lib/modules/p3s/ufshcd-pltfrm.ko lib/modules/p3s/ufs-exynos.ko; do
 	if [ -e "${CPIO_DIR}/${f}" ]; then
@@ -149,6 +153,13 @@ then
 	ok "/init loads UFS modules strictly after start_dropbear and spawn_acm_shell"
 else
 	bad "/init does not order load_ufs_modules after dropbear and spawn_acm_shell"
+fi
+if [ -x "$(command -v qemu-aarch64 || true)" ]; then
+	if QEMU_LD_PREFIX="${CPIO_DIR}" qemu-aarch64 "${CPIO_DIR}/sbin/e2fsck" -V >/dev/null 2>&1; then
+		ok "cpio /sbin/e2fsck executes under qemu-aarch64 with staged musl libs"
+	else
+		bad "cpio /sbin/e2fsck failed dynamic execution check under qemu-aarch64"
+	fi
 fi
 rm -rf "${CPIO_DIR}"
 
@@ -479,6 +490,132 @@ else
 	bad "p3s-ufs-stress failed to reject sda13 target"
 fi
 rm -rf "${STRESS_SIM}"
+
+for sym in CONFIG_EXT4_FS CONFIG_EXT4_FS_POSIX_ACL CONFIG_CGROUPS CONFIG_MEMCG \
+	   CONFIG_AUTOFS_FS CONFIG_SECCOMP; do
+	require_cfg "${sym#CONFIG_}" y
+done
+
+section "switch_root, boot menu & p3s-gadget-init host simulation (#50)"
+MENU_BIN="${OUTDIR}/work/rescue-menu-keys"
+if [ -x "${MENU_BIN}" ] && command -v qemu-aarch64 >/dev/null 2>&1; then
+	MSIM=$(mktemp -d)
+	# EV_KEY (type=1), code=114 (VOL_DOWN -> rescue), value=1 -> 24-byte input_event
+	python3 -c 'import struct,sys; sys.stdout.buffer.write(struct.pack("<QQHHi", 1, 0, 1, 114, 1))' > "${MSIM}/ev_voldown"
+	python3 -c 'import struct,sys; sys.stdout.buffer.write(struct.pack("<QQHHi", 1, 0, 1, 115, 1))' > "${MSIM}/ev_volup"
+	python3 -c 'import struct,sys; sys.stdout.buffer.write(struct.pack("<QQHHi", 1, 0, 1, 116, 1))' > "${MSIM}/ev_power"
+	printf 'telnet\n' > "${MSIM}/tty_telnet"
+	: > "${MSIM}/ev_empty"
+	if [ "$(qemu-aarch64 "${MENU_BIN}" --timeout 1 --drain 0 "${MSIM}/ev_voldown" 2>/dev/null)" = "rescue" ] \
+	   && [ "$(qemu-aarch64 "${MENU_BIN}" --timeout 1 --drain 0 "${MSIM}/ev_volup" 2>/dev/null)" = "rootfs" ] \
+	   && [ "$(qemu-aarch64 "${MENU_BIN}" --timeout 1 --drain 0 "${MSIM}/ev_power" 2>/dev/null)" = "rootfs" ] \
+	   && [ "$(qemu-aarch64 "${MENU_BIN}" --timeout 1 --drain 0 --tty "${MSIM}/tty_telnet" 2>/dev/null)" = "telnet" ] \
+	   && [ "$(qemu-aarch64 "${MENU_BIN}" --timeout 0.2 --drain 0 "${MSIM}/ev_empty" 2>/dev/null)" = "rootfs" ]; then
+		ok "rescue-menu-keys selects rescue (vol-down), rootfs (vol-up/power/timeout), telnet (serial)"
+	else
+		bad "rescue-menu-keys 3-way selection failed under qemu-aarch64"
+	fi
+	rm -rf "${MSIM}"
+else
+	bad "missing rescue-menu-keys or qemu-aarch64 for boot menu verification"
+fi
+
+SW_SIM=$(mktemp -d)
+mkdir -p "${SW_SIM}/bin" "${SW_SIM}/run" "${SW_SIM}/dev" "${SW_SIM}/proc" "${SW_SIM}/sys/class/block/sda34" \
+         "${SW_SIM}/newroot/lib/systemd" "${SW_SIM}/newroot/usr/sbin" "${SW_SIM}/newroot/etc/systemd/network" \
+         "${SW_SIM}/cfg/usb_gadget/p3s/functions/ncm.usb0" "${SW_SIM}/net/ncm0"
+printf 'ncm0\n' > "${SW_SIM}/cfg/usb_gadget/p3s/functions/ncm.usb0/ifname"
+cat <<'EOF' > "${SW_SIM}/bin/ip"
+#!/bin/sh
+echo "ip $*" >> "${P3S_IP_LOG}"
+[ "$1" = "-4" ] && exit 1
+exit 0
+EOF
+chmod 0755 "${SW_SIM}/bin/ip"
+if P3S_CONFIGFS="${SW_SIM}/cfg" P3S_SYS_CLASS_NET="${SW_SIM}/net" P3S_IP_CMD="${SW_SIM}/bin/ip" \
+   P3S_IP_LOG="${SW_SIM}/ip.log" sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gadget-init" >/dev/null 2>&1 \
+   && grep -q "ip addr add 172.16.42.2/24 dev ncm0" "${SW_SIM}/ip.log" \
+   && grep -q "ip link set ncm0 up" "${SW_SIM}/ip.log"; then
+	ok "p3s-gadget-init configures 172.16.42.2/24 and brings up NCM gadget interface"
+else
+	bad "p3s-gadget-init network setup simulation failed"
+fi
+
+if P3S_RUN_DIR="${SW_SIM}/run" sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-go-rootfs" >/dev/null 2>&1 \
+   && [ -f "${SW_SIM}/run/go-rootfs" ]; then
+	ok "p3s-go-rootfs creates /run/go-rootfs trigger"
+else
+	bad "p3s-go-rootfs trigger creation failed"
+fi
+
+# Bounded rescue fallback when userdata has no p3s-root ext4 label
+truncate -s 16777216 "${SW_SIM}/dev/sda34"
+printf 'DEVNAME=sda34\nPARTN=34\nPARTNAME=userdata\nPARTUUID=00000000-0000-0000-0000-000000000034\n' > "${SW_SIM}/sys/class/block/sda34/uevent"
+if ${SH_BIN} -c '
+set -e
+export P3S_INIT_SOURCE_ONLY=1 P3S_NEWROOT="'"${SW_SIM}"'/newroot" P3S_RUN_DIR="'"${SW_SIM}"'/run"
+export P3S_DEV_DIR="'"${SW_SIM}"'/dev" P3S_PROC_DIR="'"${SW_SIM}"'/proc" P3S_SYSFS_DIR="'"${SW_SIM}"'/sys"
+export P3S_FIND_USERDATA="'"${RESCUE_DIR}"'/initramfs/usr/sbin/p3s-find-userdata"
+export P3S_SWITCH_ROOT_TIMEOUT=2 P3S_SWITCH_SLEEP=0 P3S_LOG="'"${SW_SIM}"'/fb.log"
+. "'"${RESCUE_DIR}"'/initramfs/init"
+if try_switch_root; then exit 1; fi
+grep -q "falling back to rescue mode" "${P3S_LOG}"
+'; then
+	ok "try_switch_root falls back cleanly to rescue when p3s-root is absent"
+else
+	bad "try_switch_root rescue fallback simulation failed"
+fi
+
+# Positive switch_root flow with mock mount/e2fsck/switch_root & superblock label check
+mkfs.ext4 -q -F -L p3s-root "${SW_SIM}/dev/sda34"
+: > "${SW_SIM}/newroot/lib/systemd/systemd"
+chmod 0755 "${SW_SIM}/newroot/lib/systemd/systemd"
+cat <<'EOF' > "${SW_SIM}/bin/mount"
+#!/bin/sh
+echo "mount $*" >> "${SW_CALLS}"
+exit 0
+EOF
+cat <<'EOF' > "${SW_SIM}/bin/umount"
+#!/bin/sh
+echo "umount $*" >> "${SW_CALLS}"
+exit 0
+EOF
+cat <<'EOF' > "${SW_SIM}/bin/e2fsck"
+#!/bin/sh
+echo "e2fsck $*" >> "${SW_CALLS}"
+exit 0
+EOF
+cat <<'EOF' > "${SW_SIM}/bin/switch_root"
+#!/bin/sh
+echo "switch_root $*" >> "${SW_CALLS}"
+exit 0
+EOF
+chmod 0755 "${SW_SIM}/bin/mount" "${SW_SIM}/bin/umount" "${SW_SIM}/bin/e2fsck" "${SW_SIM}/bin/switch_root"
+if (
+	export PATH="${SW_SIM}/bin:${PATH}"
+	export SW_CALLS="${SW_SIM}/calls.log"
+	export P3S_INIT_SOURCE_ONLY=1 P3S_NEWROOT="${SW_SIM}/newroot" P3S_RUN_DIR="${SW_SIM}/run"
+	export P3S_DEV_DIR="${SW_SIM}/dev" P3S_PROC_DIR="${SW_SIM}/proc" P3S_SYSFS_DIR="${SW_SIM}/sys"
+	export P3S_FIND_USERDATA="${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata"
+	export P3S_E2FSCK="${SW_SIM}/bin/e2fsck"
+	export P3S_MOUNT_CMD="${SW_SIM}/bin/mount"
+	export P3S_UMOUNT_CMD="${SW_SIM}/bin/umount"
+	export P3S_SWITCH_ROOT_CMD="${SW_SIM}/bin/switch_root"
+	export P3S_GADGET_INIT_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-gadget-init"
+	export P3S_GADGET_LINK_SRC="${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link"
+	export P3S_SWITCH_ROOT_TIMEOUT=2 P3S_SWITCH_SLEEP=0 P3S_LOG="${SW_SIM}/sw.log"
+	${SH_BIN} -c '. "'"${RESCUE_DIR}"'/initramfs/init"; try_switch_root'
+) && grep -q "e2fsck -p ${SW_SIM}/dev/sda34" "${SW_SIM}/calls.log" \
+  && grep -q "mount -o move ${SW_SIM}/dev ${SW_SIM}/newroot/dev" "${SW_SIM}/calls.log" \
+  && grep -q "mount -o move ${SW_SIM}/run ${SW_SIM}/newroot/run" "${SW_SIM}/calls.log" \
+  && grep -q "switch_root -c /dev/console ${SW_SIM}/newroot /sbin/init" "${SW_SIM}/calls.log" \
+  && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gadget-init" "${SW_SIM}/newroot/usr/sbin/p3s-gadget-init" \
+  && cmp -s "${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link" "${SW_SIM}/newroot/etc/systemd/network/10-gadget.link"; then
+	ok "try_switch_root checks p3s-root, syncs gadget unit/link, moves mounts, and execs switch_root"
+else
+	bad "try_switch_root positive simulation failed"
+fi
+rm -rf "${SW_SIM}"
 
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"

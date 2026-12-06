@@ -31,10 +31,22 @@ SUDO_APK="${P3S_SUDO_APK:-${APK_CACHE}/sudo-rs-0.2.15-r0.bcafb1b7.apk}"
 MUSL_APK="${P3S_MUSL_APK:-${APK_CACHE}/musl-1.2.6-r5.d19d0925.apk}"
 PAM_APK="${P3S_PAM_APK:-${APK_CACHE}/linux-pam-1.7.1-r4.bc52af14.apk}"
 LIBGCC_APK="${P3S_LIBGCC_APK:-${APK_CACHE}/libgcc-15.2.0-r9.5b41dc3c.apk}"
+E2FSPROGS_APK="${P3S_E2FSPROGS_APK:-${APK_CACHE}/e2fsprogs-1.47.4-r0.abc9f07a.apk}"
+E2FSPROGS_LIBS_APK="${P3S_E2FSPROGS_LIBS_APK:-${APK_CACHE}/e2fsprogs-libs-1.47.4-r0.130947ad.apk}"
+LIBCOM_ERR_APK="${P3S_LIBCOM_ERR_APK:-${APK_CACHE}/libcom_err-1.47.4-r0.7c16c932.apk}"
+LIBBLKID_APK="${P3S_LIBBLKID_APK:-${APK_CACHE}/libblkid-2.42.4-r3.4400483b.apk}"
+LIBUUID_APK="${P3S_LIBUUID_APK:-${APK_CACHE}/libuuid-2.42.4-r3.4e790bba.apk}"
+LIBECONF_APK="${P3S_LIBECONF_APK:-${APK_CACHE}/libeconf-0.8.4-r0.aa5471ad.apk}"
 SUDO_APK_SHA256="${P3S_SUDO_APK_SHA256:-2d8dcc3726c5401b6ec28b8632aa038810452c48df9966d067c0fc27e9ff2698}"
 MUSL_APK_SHA256="${P3S_MUSL_APK_SHA256:-d59b8eecf8bd212162171bd816861c19319a5616e33380ae68fa9fcb7d2f4d1b}"
 PAM_APK_SHA256="${P3S_PAM_APK_SHA256:-ca2f422ac08d0b06496900b93e24d83294fa8ae523abafca7cac24b90e1234b8}"
 LIBGCC_APK_SHA256="${P3S_LIBGCC_APK_SHA256:-23653103b2adf85dab73e4e35047f64b8671cd654e2d0291f44bec549084afd1}"
+E2FSPROGS_APK_SHA256="${P3S_E2FSPROGS_APK_SHA256:-7071d075262b1fdd3996e86c7955f219e00ce55e0774e54a62566c2bd11c493f}"
+E2FSPROGS_LIBS_APK_SHA256="${P3S_E2FSPROGS_LIBS_APK_SHA256:-476555b7a8178a8acf7cd94e0b3d10deb12ac236b9e78e04fc1648f0a29e3ea5}"
+LIBCOM_ERR_APK_SHA256="${P3S_LIBCOM_ERR_APK_SHA256:-b8d23585a851bfc732cfb39638b5d92c88a309ba1eb52243796c69c18a978b10}"
+LIBBLKID_APK_SHA256="${P3S_LIBBLKID_APK_SHA256:-0a01844c07c3ae1ba0388a83316466ef2b41c6ccd46efff19bbcfdfbcaac78a5}"
+LIBUUID_APK_SHA256="${P3S_LIBUUID_APK_SHA256:-61844afc7b573f6b21cb6c644ba485ea1597c9969219b5ad8c8e9f5f0dc2590b}"
+LIBECONF_APK_SHA256="${P3S_LIBECONF_APK_SHA256:-dd863710179743e49a6f2d446576aec31dbc5ab61f88da254e054f530b99cdb1}"
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -99,7 +111,9 @@ step "environment"
 
 step "verifying external dependencies"
 for f in "${DROPBEAR_TARBALL}" "${BUSYBOX_DEB}" \
-         "${SUDO_APK}" "${MUSL_APK}" "${PAM_APK}" "${LIBGCC_APK}"; do
+         "${SUDO_APK}" "${MUSL_APK}" "${PAM_APK}" "${LIBGCC_APK}" \
+         "${E2FSPROGS_APK}" "${E2FSPROGS_LIBS_APK}" "${LIBCOM_ERR_APK}" \
+         "${LIBBLKID_APK}" "${LIBUUID_APK}" "${LIBECONF_APK}"; do
 	if [ ! -f "$f" ]; then
 		echo "missing external dependency: $f" >&2
 		exit 1
@@ -111,6 +125,12 @@ echo "${SUDO_APK_SHA256}  ${SUDO_APK}" | sha256sum -c - | tee -a "${LOG}"
 echo "${MUSL_APK_SHA256}  ${MUSL_APK}" | sha256sum -c - | tee -a "${LOG}"
 echo "${PAM_APK_SHA256}  ${PAM_APK}" | sha256sum -c - | tee -a "${LOG}"
 echo "${LIBGCC_APK_SHA256}  ${LIBGCC_APK}" | sha256sum -c - | tee -a "${LOG}"
+echo "${E2FSPROGS_APK_SHA256}  ${E2FSPROGS_APK}" | sha256sum -c - | tee -a "${LOG}"
+echo "${E2FSPROGS_LIBS_APK_SHA256}  ${E2FSPROGS_LIBS_APK}" | sha256sum -c - | tee -a "${LOG}"
+echo "${LIBCOM_ERR_APK_SHA256}  ${LIBCOM_ERR_APK}" | sha256sum -c - | tee -a "${LOG}"
+echo "${LIBBLKID_APK_SHA256}  ${LIBBLKID_APK}" | sha256sum -c - | tee -a "${LOG}"
+echo "${LIBUUID_APK_SHA256}  ${LIBUUID_APK}" | sha256sum -c - | tee -a "${LOG}"
+echo "${LIBECONF_APK_SHA256}  ${LIBECONF_APK}" | sha256sum -c - | tee -a "${LOG}"
 
 WORK="${OUTDIR}/work"
 rm -rf "${WORK}"
@@ -125,10 +145,12 @@ if [ ! -x "${BUSYBOX_SRC}" ]; then
 fi
 echo "busybox sha256: $(sha256_of "${BUSYBOX_SRC}")" | tee -a "${LOG}"
 
-step "extracting sudo-rs and runtime libraries"
+step "extracting sudo-rs, e2fsck, and runtime libraries"
 APKROOT="${WORK}/apkroot"
 mkdir -p "${APKROOT}"
-for apk in "${SUDO_APK}" "${MUSL_APK}" "${PAM_APK}" "${LIBGCC_APK}"; do
+for apk in "${SUDO_APK}" "${MUSL_APK}" "${PAM_APK}" "${LIBGCC_APK}" \
+           "${E2FSPROGS_APK}" "${E2FSPROGS_LIBS_APK}" "${LIBCOM_ERR_APK}" \
+           "${LIBBLKID_APK}" "${LIBUUID_APK}" "${LIBECONF_APK}"; do
 	run "extract ${apk##*/}" tar -xzf "${apk}" -C "${APKROOT}"
 done
 SUDO_BIN="${APKROOT}/usr/bin/sudo"
@@ -136,7 +158,16 @@ MUSL_LOADER="${APKROOT}/lib/ld-musl-aarch64.so.1"
 PAM_LIB="${APKROOT}/usr/lib/libpam.so.0.85.1"
 PAM_PERMIT="${APKROOT}/usr/lib/security/pam_permit.so"
 LIBGCC_S="${APKROOT}/usr/lib/libgcc_s.so.1"
-for f in "${SUDO_BIN}" "${MUSL_LOADER}" "${PAM_LIB}" "${PAM_PERMIT}" "${LIBGCC_S}"; do
+E2FSCK_BIN="${APKROOT}/sbin/e2fsck"
+LIBEXT2FS_LIB="${APKROOT}/usr/lib/libext2fs.so.2.4"
+LIBE2P_LIB="${APKROOT}/usr/lib/libe2p.so.2.3"
+LIBCOM_ERR_LIB="${APKROOT}/usr/lib/libcom_err.so.2.1"
+LIBBLKID_LIB="${APKROOT}/usr/lib/libblkid.so.1.1.0"
+LIBUUID_LIB="${APKROOT}/usr/lib/libuuid.so.1.3.0"
+LIBECONF_LIB="${APKROOT}/usr/lib/libeconf.so.0.8.4"
+for f in "${SUDO_BIN}" "${MUSL_LOADER}" "${PAM_LIB}" "${PAM_PERMIT}" "${LIBGCC_S}" \
+         "${E2FSCK_BIN}" "${LIBEXT2FS_LIB}" "${LIBE2P_LIB}" "${LIBCOM_ERR_LIB}" \
+         "${LIBBLKID_LIB}" "${LIBUUID_LIB}" "${LIBECONF_LIB}"; do
 	if [ ! -e "$f" ]; then
 		echo "apk payload missing: $f" >&2
 		exit 1
@@ -170,7 +201,7 @@ run "rescue-menu-keys compile" aarch64-linux-gnu-gcc \
 ROOT="${WORK}/root"
 mkdir -p "${ROOT}/bin" "${ROOT}/sbin" "${ROOT}/usr/bin" "${ROOT}/usr/sbin" \
          "${ROOT}/usr/lib/security" "${ROOT}/lib" \
-         "${ROOT}/etc/sudoers.d" "${ROOT}/etc/pam.d" \
+         "${ROOT}/etc/sudoers.d" "${ROOT}/etc/pam.d" "${ROOT}/etc/systemd/network" \
          "${ROOT}/root/.ssh" "${ROOT}/home/rescue/.ssh" \
          "${ROOT}/dev" "${ROOT}/proc" "${ROOT}/sys/kernel/config" \
          "${ROOT}/tmp" "${ROOT}/run"
@@ -199,6 +230,8 @@ cp "${RESCUE_DIR}/initramfs/etc/group" "${ROOT}/etc/group"
 cp "${RESCUE_DIR}/initramfs/etc/shells" "${ROOT}/etc/shells"
 cp "${RESCUE_DIR}/initramfs/etc/issue" "${ROOT}/etc/issue"
 cp "${RESCUE_DIR}/initramfs/etc/rescue.conf" "${ROOT}/etc/rescue.conf"
+cp "${RESCUE_DIR}/initramfs/etc/e2fsck.conf" "${ROOT}/etc/e2fsck.conf"
+cp "${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link" "${ROOT}/etc/systemd/network/10-gadget.link"
 cp "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" "${ROOT}/usr/lib/p3s-gadget.sh"
 cp "${RESCUE_DIR}/initramfs/usr/bin/rescue-telnet" "${ROOT}/usr/bin/rescue-telnet"
 cp "${RESCUE_DIR}/initramfs/usr/bin/rescue-menu" "${ROOT}/usr/bin/rescue-menu"
@@ -207,12 +240,30 @@ cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-blockmap" "${ROOT}/usr/sbin/p3s-blockma
 cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-boot" "${ROOT}/usr/sbin/p3s-flash-boot"
 cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-ufs-stress" "${ROOT}/usr/sbin/p3s-ufs-stress"
 cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-reboot-recovery" "${ROOT}/usr/sbin/p3s-reboot-recovery"
+cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" "${ROOT}/usr/sbin/p3s-find-userdata"
+cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gadget-init" "${ROOT}/usr/sbin/p3s-gadget-init"
+cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-go-rootfs" "${ROOT}/usr/sbin/p3s-go-rootfs"
 
 cp "${SUDO_BIN}" "${ROOT}/usr/bin/sudo"
 cp "${MUSL_LOADER}" "${ROOT}/lib/ld-musl-aarch64.so.1"
 cp "${PAM_LIB}" "${ROOT}/usr/lib/libpam.so.0.85.1"
 cp "${PAM_PERMIT}" "${ROOT}/usr/lib/security/pam_permit.so"
 cp "${LIBGCC_S}" "${ROOT}/usr/lib/libgcc_s.so.1"
+cp "${E2FSCK_BIN}" "${ROOT}/sbin/e2fsck"
+chmod 0755 "${ROOT}/sbin/e2fsck"
+ln -sf e2fsck "${ROOT}/sbin/fsck.ext4"
+cp "${LIBEXT2FS_LIB}" "${ROOT}/usr/lib/libext2fs.so.2.4"
+cp "${LIBE2P_LIB}" "${ROOT}/usr/lib/libe2p.so.2.3"
+cp "${LIBCOM_ERR_LIB}" "${ROOT}/usr/lib/libcom_err.so.2.1"
+cp "${LIBBLKID_LIB}" "${ROOT}/usr/lib/libblkid.so.1.1.0"
+cp "${LIBUUID_LIB}" "${ROOT}/usr/lib/libuuid.so.1.3.0"
+cp "${LIBECONF_LIB}" "${ROOT}/usr/lib/libeconf.so.0.8.4"
+ln -sf libext2fs.so.2.4 "${ROOT}/usr/lib/libext2fs.so.2"
+ln -sf libe2p.so.2.3 "${ROOT}/usr/lib/libe2p.so.2"
+ln -sf libcom_err.so.2.1 "${ROOT}/usr/lib/libcom_err.so.2"
+ln -sf libblkid.so.1.1.0 "${ROOT}/usr/lib/libblkid.so.1"
+ln -sf libuuid.so.1.3.0 "${ROOT}/usr/lib/libuuid.so.1"
+ln -sf libeconf.so.0.8.4 "${ROOT}/usr/lib/libeconf.so.0"
 cp "${RESCUE_DIR}/initramfs/etc/sudoers" "${ROOT}/etc/sudoers"
 cp "${RESCUE_DIR}/initramfs/etc/sudoers.d/90-rescue" "${ROOT}/etc/sudoers.d/90-rescue"
 cp "${RESCUE_DIR}/initramfs/etc/pam.d/sudo" "${ROOT}/etc/pam.d/sudo"
@@ -284,6 +335,8 @@ LIST="${WORK}/cpio.list"
 	echo "dir /etc 0755 0 0"
 	echo "dir /etc/sudoers.d 0755 0 0"
 	echo "dir /etc/pam.d 0755 0 0"
+	echo "dir /etc/systemd 0755 0 0"
+	echo "dir /etc/systemd/network 0755 0 0"
 	echo "dir /root 0700 0 0"
 	echo "dir /root/.ssh 0700 0 0"
 	echo "dir /home 0755 0 0"
@@ -303,6 +356,8 @@ LIST="${WORK}/cpio.list"
 	echo "file /etc/shells ${ROOT}/etc/shells 0644 0 0"
 	echo "file /etc/issue ${ROOT}/etc/issue 0644 0 0"
 	echo "file /etc/rescue.conf ${ROOT}/etc/rescue.conf 0644 0 0"
+	echo "file /etc/e2fsck.conf ${ROOT}/etc/e2fsck.conf 0644 0 0"
+	echo "file /etc/systemd/network/10-gadget.link ${ROOT}/etc/systemd/network/10-gadget.link 0644 0 0"
 	echo "file /usr/lib/p3s-gadget.sh ${ROOT}/usr/lib/p3s-gadget.sh 0644 0 0"
 	echo "file /usr/bin/rescue-telnet ${ROOT}/usr/bin/rescue-telnet 0755 0 0"
 	echo "file /usr/bin/rescue-menu ${ROOT}/usr/bin/rescue-menu 0755 0 0"
@@ -311,6 +366,9 @@ LIST="${WORK}/cpio.list"
 	echo "file /usr/sbin/p3s-flash-boot ${ROOT}/usr/sbin/p3s-flash-boot 0755 0 0"
 	echo "file /usr/sbin/p3s-ufs-stress ${ROOT}/usr/sbin/p3s-ufs-stress 0755 0 0"
 	echo "file /usr/sbin/p3s-reboot-recovery ${ROOT}/usr/sbin/p3s-reboot-recovery 0755 0 0"
+	echo "file /usr/sbin/p3s-find-userdata ${ROOT}/usr/sbin/p3s-find-userdata 0755 0 0"
+	echo "file /usr/sbin/p3s-gadget-init ${ROOT}/usr/sbin/p3s-gadget-init 0755 0 0"
+	echo "file /usr/sbin/p3s-go-rootfs ${ROOT}/usr/sbin/p3s-go-rootfs 0755 0 0"
 	echo "file /usr/bin/sudo ${ROOT}/usr/bin/sudo 04755 0 0"
 	echo "file /lib/ld-musl-aarch64.so.1 ${ROOT}/lib/ld-musl-aarch64.so.1 0755 0 0"
 	echo "slink /lib/libc.musl-aarch64.so.1 /lib/ld-musl-aarch64.so.1 0755 0 0"
@@ -319,6 +377,20 @@ LIST="${WORK}/cpio.list"
 	echo "slink /usr/lib/libpam.so.0 libpam.so.0.85.1 0755 0 0"
 	echo "file /usr/lib/security/pam_permit.so ${ROOT}/usr/lib/security/pam_permit.so 0755 0 0"
 	echo "file /usr/lib/libgcc_s.so.1 ${ROOT}/usr/lib/libgcc_s.so.1 0755 0 0"
+	echo "file /sbin/e2fsck ${ROOT}/sbin/e2fsck 0755 0 0"
+	echo "slink /sbin/fsck.ext4 e2fsck 0755 0 0"
+	echo "file /usr/lib/libext2fs.so.2.4 ${ROOT}/usr/lib/libext2fs.so.2.4 0755 0 0"
+	echo "slink /usr/lib/libext2fs.so.2 libext2fs.so.2.4 0755 0 0"
+	echo "file /usr/lib/libe2p.so.2.3 ${ROOT}/usr/lib/libe2p.so.2.3 0755 0 0"
+	echo "slink /usr/lib/libe2p.so.2 libe2p.so.2.3 0755 0 0"
+	echo "file /usr/lib/libcom_err.so.2.1 ${ROOT}/usr/lib/libcom_err.so.2.1 0755 0 0"
+	echo "slink /usr/lib/libcom_err.so.2 libcom_err.so.2.1 0755 0 0"
+	echo "file /usr/lib/libblkid.so.1.1.0 ${ROOT}/usr/lib/libblkid.so.1.1.0 0755 0 0"
+	echo "slink /usr/lib/libblkid.so.1 libblkid.so.1.1.0 0755 0 0"
+	echo "file /usr/lib/libuuid.so.1.3.0 ${ROOT}/usr/lib/libuuid.so.1.3.0 0755 0 0"
+	echo "slink /usr/lib/libuuid.so.1 libuuid.so.1.3.0 0755 0 0"
+	echo "file /usr/lib/libeconf.so.0.8.4 ${ROOT}/usr/lib/libeconf.so.0.8.4 0755 0 0"
+	echo "slink /usr/lib/libeconf.so.0 libeconf.so.0.8.4 0755 0 0"
 	echo "file /etc/sudoers ${ROOT}/etc/sudoers 0440 0 0"
 	echo "file /etc/sudoers.d/90-rescue ${ROOT}/etc/sudoers.d/90-rescue 0440 0 0"
 	echo "file /etc/pam.d/sudo ${ROOT}/etc/pam.d/sudo 0644 0 0"

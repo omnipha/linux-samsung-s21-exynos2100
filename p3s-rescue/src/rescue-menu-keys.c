@@ -3,13 +3,14 @@
  * rescue-menu-keys - input front end for the p3s rescue boot menu.
  *
  * Reads gpio-keys evdev devices and the USB ACM serial line simultaneously.
- * Selection:
- *   EV_KEY press 114 (KEY_VOLUMEDOWN)   -> telnet (debug opt-in)
- *   EV_KEY press 115 (KEY_VOLUMEUP)     -> rescue
- *   EV_KEY press 116 (KEY_POWER)        -> rescue
+ * Selection (first match wins):
+ *   EV_KEY press 114 (KEY_VOLUMEDOWN)   -> rescue (stay in initramfs)
+ *   EV_KEY press 115 (KEY_VOLUMEUP)     -> rootfs
+ *   EV_KEY press 116 (KEY_POWER)        -> rootfs
  *   serial line "telnet" + Enter        -> telnet
- *   serial line "rescue"/"ssh"/Enter    -> rescue
- *   timeout                             -> rescue (SSH-only, telnet off)
+ *   serial line "rescue"/"ssh" + Enter  -> rescue
+ *   serial line "rootfs"/"boot"/Enter   -> rootfs
+ *   timeout                             -> rootfs (boot Debian p3s-root; 20 s rescue fallback)
  */
 
 #define _GNU_SOURCE
@@ -119,9 +120,11 @@ int main(int argc, char **argv)
 	int banner_len;
 
 	banner_len = snprintf(banner, sizeof(banner),
-		"p3s rescue menu (timeout %.0fs)\r\n"
-		"  default / vol-up / 'rescue' : SSH rescue\r\n"
-		"  vol-down or type telnet     : SSH + USB telnet (DEBUG)\r\n",
+		"p3s boot menu (timeout %.0fs)\r\n"
+		"  default / timeout         : boot Debian rootfs (userdata p3s-root)\r\n"
+		"  vol-up / power / 'rootfs' : boot Debian rootfs (userdata p3s-root)\r\n"
+		"  vol-down or type rescue   : rescue mode (stay in initramfs)\r\n"
+		"  type telnet               : rescue + USB telnet (DEBUG)\r\n",
 		timeout);
 	if (banner_len < 0)
 		banner_len = 0;
@@ -173,8 +176,8 @@ int main(int argc, char **argv)
 		nfds++;
 	}
 	if (nfds == 0) {
-		feedback("no input device opened; default rescue");
-		printf("rescue\n");
+		feedback("no input device opened; default rootfs");
+		printf("rootfs\n");
 		return 0;
 	}
 
@@ -229,14 +232,14 @@ int main(int argc, char **argv)
 						if (e->type != EV_KEY || e->value != 1)
 							continue;
 						if (e->code == 114) {
-							mode = "telnet";
-							feedback("volume down -> telnet (USB debug)");
+							mode = "rescue";
+							feedback("volume down -> rescue (stay in initramfs)");
 						} else if (e->code == 115) {
-							mode = "rescue";
-							feedback("volume up -> rescue mode");
+							mode = "rootfs";
+							feedback("volume up -> boot rootfs");
 						} else if (e->code == 116) {
-							mode = "rescue";
-							feedback("power -> rescue mode");
+							mode = "rootfs";
+							feedback("power -> boot rootfs");
 						}
 						if (mode)
 							break;
@@ -263,12 +266,22 @@ int main(int argc, char **argv)
 								continue;
 							if (line_is(cmd, "telnet")) {
 								mode = "telnet";
-								feedback("serial 'telnet' -> telnet");
+								feedback("serial 'telnet' -> telnet (USB only, explicit)");
 							} else if (line_is(cmd, "rescue") ||
-								   line_is(cmd, "ssh") ||
-								   cmd[0] == '\0') {
+								   line_is(cmd, "ssh")) {
 								mode = "rescue";
-								feedback("serial enter/rescue -> rescue mode");
+								feedback("serial 'rescue' -> rescue mode");
+							} else if (line_is(cmd, "rootfs") ||
+								   line_is(cmd, "boot") ||
+								   cmd[0] == '\0') {
+								mode = "rootfs";
+								feedback("serial enter/rootfs -> boot rootfs");
+							} else {
+								char msg[160];
+
+								snprintf(msg, sizeof(msg),
+									"serial line '%s' ignored", cmd);
+								feedback(msg);
 							}
 							if (mode)
 								break;
@@ -289,8 +302,8 @@ int main(int argc, char **argv)
 	}
 
 	if (!mode) {
-		mode = "rescue";
-		feedback("timeout; default rescue mode (SSH)");
+		mode = "rootfs";
+		feedback("timeout; default rootfs mode (boot userdata p3s-root)");
 	}
 	printf("%s\n", mode);
 	return 0;

@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+#
+# p3s-go-rootfs - Trigger switch_root to Debian rootfs from running rescue session
+#
+# Creates ${P3S_RUN_DIR:-/run}/go-rootfs which PID 1 (init) detects to execute
+# try_switch_root.
+
+set -e
+RUN_DIR="${P3S_RUN_DIR:-/run}"
+mkdir -p "${RUN_DIR}"
+
+echo "p3s: triggering switch_root to Debian rootfs..."
+echo "p3s: notice: rescue dropbear (port 22) terminates before switch_root."
+echo "p3s: Debian sshd (port 22) and emergency dropbear (port 2222) start during sysinit."
+echo "p3s: serial console remains available on USB ACM (/dev/ttyACM0 on host)."
+: > "${RUN_DIR}/go-rootfs"
+echo "Trigger file ${RUN_DIR}/go-rootfs created."
