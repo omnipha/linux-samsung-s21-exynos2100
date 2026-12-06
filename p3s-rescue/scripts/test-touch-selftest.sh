@@ -71,7 +71,7 @@ EOF
 #!/bin/sh
 sf="$1"
 dir="${MOCK_ENV_DIR}"
-echo "status=${MOCK_STATUS:-PASS} sw_reset_ack=${MOCK_SW_RESET_ACK:-1} irq_delta=${MOCK_DRV_IRQ_DELTA:-2} boot_ack_delta=${MOCK_BOOT_ACK_DELTA:-1} boot_status=0x20 selftest_ack=1 sft_rc=0 sft_sig=0x53465452 sft_res=0x00000000 mutu_nodes=544 mutu_nz=544 mutu_min=1180 mutu_max=1940 mutu_plausible=${MOCK_MUTU_PLAUS:-1} self_nodes=50 self_nz=50 self_min=410 self_max=980 self_plausible=${MOCK_SELF_PLAUS:-1}" > "${sf}"
+echo "status=${MOCK_STATUS:-PASS} devid=0x3792 boot_status=0x20 fw_integrity=0x80 panel=4095x4095 tx=16 rx=34 sense_rc=0/0 sense_irq_delta=${MOCK_SENSE_IRQ_DELTA:-1} sense_event_delta=1 irq_delta=${MOCK_DRV_IRQ_DELTA:-2} event_delta=${MOCK_DRV_EV_DELTA:-2} ack_delta=1 boot_ack_delta=${MOCK_BOOT_ACK_DELTA:-0} selftest_ack=1 sw_reset_fallback=0 all_ev_rc=0 all_ev=00000000 status_ev=01000000 sft_rc=0 sft_sig=0x53465452 sft_res=0x00000000 mutu_min=1180 mutu_max=1940 mutu_nz=544 mutu_plausible=${MOCK_MUTU_PLAUS:-1} self_min=410 self_max=980 self_nz=50 self_plausible=${MOCK_SELF_PLAUS:-1}" > "${sf}"
 if [ "${MOCK_BUMP_PROC_IRQ:-1}" = "1" ]; then
 	cat > "${dir}/proc/interrupts" <<'EOP'
            CPU0       CPU1

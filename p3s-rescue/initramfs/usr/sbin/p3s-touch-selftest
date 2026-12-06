@@ -240,12 +240,8 @@ if [ "${TRIGGER_SELFTEST}" -eq 1 ]; then
 	if [ -n "${SELFTEST_TRIGGER_CMD}" ]; then
 		"${SELFTEST_TRIGGER_CMD}" "${SYSFS_DEV}/selftest" >/dev/null 2>&1 || \
 			rec_info "selftest trigger command returned non-zero (inspecting selftest report)"
-	elif [ ! -w "${SYSFS_DEV}/selftest" ]; then
-		rec_fail "selftest-unwritable" "missing or unwritable ${SYSFS_DEV}/selftest"
-	else
-		if ! echo 1 > "${SYSFS_DEV}/selftest" 2>/dev/null; then
-			rec_info "selftest write returned non-zero (inspecting selftest report)"
-		fi
+	elif [ ! -r "${SYSFS_DEV}/selftest" ]; then
+		rec_fail "selftest-unreadable" "missing or unreadable ${SYSFS_DEV}/selftest"
 	fi
 fi
 
@@ -264,24 +260,26 @@ get_field() {
 	printf '%s\n' "${SELFTEST_OUT}" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n1
 }
 
-SW_RST_ACK=$(get_field sw_reset_ack)
+SELFTEST_STATUS=$(get_field status)
 DRV_IRQ_DELTA=$(get_field irq_delta)
-BOOT_ACK_DELTA=$(get_field boot_ack_delta)
+DRV_EV_DELTA=$(get_field event_delta)
+BOOT_STATUS=$(get_field boot_status)
+FW_INTG=$(get_field fw_integrity)
 MUTU_PLAUS=$(get_field mutu_plausible)
 SELF_PLAUS=$(get_field self_plausible)
 
 if [ "${TRIGGER_SELFTEST}" -eq 1 ]; then
-	if [ "${SW_RST_ACK}" = "1" ] && [ "${DRV_IRQ_DELTA:-0}" -gt 0 ] 2>/dev/null \
-	   && [ "${BOOT_ACK_DELTA:-0}" -gt 0 ] 2>/dev/null && [ "${PROC_IRQ_DELTA}" -gt 0 ] 2>/dev/null; then
-		rec_pass "controller reset + ACK IRQ verified without finger (proc_irq_delta=${PROC_IRQ_DELTA}, boot_ack_delta=${BOOT_ACK_DELTA})"
+	if [ "${SELFTEST_STATUS}" = "PASS" ] && [ "${DRV_IRQ_DELTA:-0}" -gt 0 ] 2>/dev/null \
+	   && [ "${DRV_EV_DELTA:-0}" -gt 0 ] 2>/dev/null && [ "${PROC_IRQ_DELTA}" -gt 0 ] 2>/dev/null; then
+		rec_pass "controller SENSE_OFF->ON / selftest IRQ+event verified without finger (boot_status=${BOOT_STATUS:-?} fw_integrity=${FW_INTG:-?} irq_delta=${DRV_IRQ_DELTA} event_delta=${DRV_EV_DELTA} proc_irq_delta=${PROC_IRQ_DELTA})"
 	else
-		rec_fail "irq-ack-failed" "controller reset did not produce live IRQ+ACK (sw_reset_ack=${SW_RST_ACK:-?} irq_delta=${DRV_IRQ_DELTA:-?} boot_ack_delta=${BOOT_ACK_DELTA:-?} proc_irq_delta=${PROC_IRQ_DELTA})"
+		rec_fail "irq-ack-failed" "controller cycle did not produce live IRQ+event (status=${SELFTEST_STATUS:-?} irq_delta=${DRV_IRQ_DELTA:-?} event_delta=${DRV_EV_DELTA:-?} proc_irq_delta=${PROC_IRQ_DELTA})"
 	fi
 else
-	if [ "${SW_RST_ACK}" = "1" ] && [ "${DRV_IRQ_DELTA:-0}" -gt 0 ] 2>/dev/null; then
-		rec_pass "cached selftest shows SW reset IRQ+ACK (sw_reset_ack=${SW_RST_ACK}, irq_delta=${DRV_IRQ_DELTA})"
+	if [ "${SELFTEST_STATUS}" = "PASS" ] && [ "${DRV_IRQ_DELTA:-0}" -gt 0 ] 2>/dev/null; then
+		rec_pass "selftest shows live IRQ+event (irq_delta=${DRV_IRQ_DELTA}, event_delta=${DRV_EV_DELTA:-?})"
 	else
-		rec_fail "selftest-not-run" "selftest report has no live IRQ+ACK proof"
+		rec_fail "selftest-not-run" "selftest report has no live IRQ+event proof"
 	fi
 fi
 

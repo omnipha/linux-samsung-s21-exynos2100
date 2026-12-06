@@ -626,7 +626,7 @@ for tool in p3s-blockmap p3s-flash-boot p3s-flash-rootfs p3s-reboot-recovery p3s
         sudo -n chmod 0755 "${MNT}/usr/sbin/${tool}"
     fi
 done
-for helper in p3s-gpu-accept.sh p3s-wlan-accept.sh; do
+for helper in p3s-touch-accept.sh p3s-gpu-accept.sh p3s-wlan-accept.sh; do
     if [ -f "${RESCUE_DIR}/scripts/${helper}" ]; then
         dst_name="${helper%.sh}"
         sudo -n cp "${RESCUE_DIR}/scripts/${helper}" "${MNT}/usr/sbin/${dst_name}"

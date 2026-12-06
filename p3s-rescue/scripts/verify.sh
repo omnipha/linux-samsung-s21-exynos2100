@@ -117,7 +117,7 @@ for f in init bin/busybox bin/insmod bin/lsmod bin/mktemp bin/mkfifo sbin/switch
          usr/lib/p3s-gadget.sh usr/lib/p3s-pcie.sh usr/lib/p3s-gpu.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
          usr/bin/rescue-telnet usr/sbin/p3s-blockmap usr/sbin/p3s-flash-boot \
          usr/sbin/p3s-ufs-stress usr/sbin/p3s-reboot-recovery usr/sbin/p3s-find-userdata \
-         usr/sbin/p3s-gadget-init usr/sbin/p3s-pcie-init usr/sbin/p3s-touch-probe usr/sbin/p3s-touch-selftest \
+         usr/sbin/p3s-gadget-init usr/sbin/p3s-pcie-init usr/sbin/p3s-touch-probe usr/sbin/p3s-touch-selftest usr/sbin/p3s-touch-accept \
          usr/sbin/p3s-gpu-init usr/sbin/p3s-gpu-accept usr/sbin/p3s-wlan-accept usr/sbin/p3s-go-rootfs usr/sbin/p3s-flash-rootfs \
          usr/sbin/iw usr/lib/libnl-3.so.200.26.0 usr/lib/libnl-3.so.200 \
          usr/lib/libnl-genl-3.so.200.26.0 usr/lib/libnl-genl-3.so.200 \
@@ -416,6 +416,11 @@ if "${SCRIPT_DIR}/test-touch-selftest.sh" >/dev/null 2>&1; then
 	ok "test-touch-selftest.sh passed (positive + negative non-finger controls)"
 else
 	bad "test-touch-selftest.sh failed"
+fi
+if "${SCRIPT_DIR}/test-touch-accept.sh" >/dev/null 2>&1; then
+	ok "test-touch-accept.sh passed (positive + negative uinput/libinput controls)"
+else
+	bad "test-touch-accept.sh failed"
 fi
 if grep -q '70-p3s-touch-power.rules' "${SCRIPT_DIR}/build-rootfs.sh" \
    && grep -q 'power/control' "${SCRIPT_DIR}/build-rootfs.sh"; then
@@ -1039,6 +1044,7 @@ if (
 	export P3S_FW_ALT_SRC="${SW_SIM}/fw/alt"
 	export P3S_TOUCH_PROBE_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-probe"
 	export P3S_TOUCH_SELFTEST_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-selftest"
+	export P3S_TOUCH_ACCEPT_SRC="${RESCUE_DIR}/scripts/p3s-touch-accept.sh"
 	export P3S_WLAN_ACCEPT_SRC="${RESCUE_DIR}/scripts/p3s-wlan-accept.sh"
 	export P3S_GPU_INIT_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-gpu-init"
 	export P3S_GPU_LIB_SRC="${RESCUE_DIR}/initramfs/usr/lib/p3s-gpu.sh"
@@ -1055,6 +1061,7 @@ if (
   && cmp -s "${RESCUE_DIR}/initramfs/usr/lib/p3s-pcie.sh" "${SW_SIM}/newroot/usr/lib/p3s-pcie.sh" \
   && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-probe" "${SW_SIM}/newroot/usr/sbin/p3s-touch-probe" \
   && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-selftest" "${SW_SIM}/newroot/usr/sbin/p3s-touch-selftest" \
+  && cmp -s "${RESCUE_DIR}/scripts/p3s-touch-accept.sh" "${SW_SIM}/newroot/usr/sbin/p3s-touch-accept" \
   && cmp -s "${RESCUE_DIR}/scripts/p3s-wlan-accept.sh" "${SW_SIM}/newroot/usr/sbin/p3s-wlan-accept" \
   && cmp -s "${SW_SIM}/fw/brcm/brcmfmac4389-pcie.bin" "${SW_SIM}/newroot/lib/firmware/brcm/brcmfmac4389-pcie.bin" \
   && cmp -s "${SW_SIM}/fw/alt/bcmdhd_sta.bin_c1" "${SW_SIM}/newroot/lib/firmware/brcm-p3s/bcmdhd_sta.bin_c1" \
@@ -1075,6 +1082,7 @@ for sym in CONFIG_PCI CONFIG_PCI_MSI CONFIG_PCIEPORTBUS CONFIG_PCI_EXYNOS \
 done
 if grep -q 'BRCM_PCIE_4389_DEVICE_ID.*0x4441' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h" \
    && grep -q 'BRCM_CC_4389_CHIP_ID.*0x4389' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h" \
+   && grep -q 'BRCMF_FW_CLM_DEF(4389, "brcmfmac4389-pcie")' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q 'BRCM_CC_4389_CHIP_ID' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c" \
    && grep -q 'SYSMEM_SRCI_NEW_SRNB_MASK' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c" \
    && grep -q 'BRCM_PCIE_4389_DEVICE_ID' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
@@ -1133,7 +1141,7 @@ else
 fi
 
 section "S6SY792 touchscreen on hsi2c@105d0000 (#12)"
-for sym in CONFIG_INPUT_TOUCHSCREEN CONFIG_TOUCHSCREEN_S6SY761 CONFIG_MFD_SEC_I2C CONFIG_REGULATOR_S2DOS05; do
+for sym in CONFIG_INPUT_TOUCHSCREEN CONFIG_TOUCHSCREEN_S6SY761 CONFIG_INPUT_UINPUT CONFIG_I2C_CHARDEV CONFIG_MFD_SEC_I2C CONFIG_REGULATOR_S2DOS05; do
 	require_cfg "${sym#CONFIG_}" y
 done
 for node in 'clock-controller@10400000' 'i2c@10560000' 'i2c@105d0000' \
@@ -1145,7 +1153,7 @@ for node in 'clock-controller@10400000' 'i2c@10560000' 'i2c@105d0000' \
 		bad "DTB missing ${node}"
 	fi
 done
-for sym in s6sy761_probe s6sy761_sysfs_irq_count s6sy761_sysfs_event_count s6sy761_sysfs_selftest_store s6sy761_read_raw_stats s6sy761_sysfs_fw_version s6sy761_sysfs_irq_level exynos_irq_get_irqchip_state s2dos05_pmic_probe sec_pmic_i2c_probe; do
+for sym in s6sy761_probe s6sy761_sysfs_irq_count s6sy761_sysfs_event_count s6sy761_sysfs_selftest_show s6sy761_read_raw_stats s6sy761_sysfs_fw_version s6sy761_sysfs_irq_level exynos_irq_get_irqchip_state s2dos05_pmic_probe sec_pmic_i2c_probe; do
 	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
 		ok "vmlinux has ${sym}"
 	else
@@ -1199,6 +1207,11 @@ if "${SCRIPT_DIR}/test-touch-selftest.sh" >/dev/null 2>&1; then
 	ok "test-touch-selftest.sh passed (positive + negative non-finger controls)"
 else
 	bad "test-touch-selftest.sh failed"
+fi
+if "${SCRIPT_DIR}/test-touch-accept.sh" >/dev/null 2>&1; then
+	ok "test-touch-accept.sh passed (positive + negative uinput/libinput controls)"
+else
+	bad "test-touch-accept.sh failed"
 fi
 if grep -q '70-p3s-touch-power.rules' "${SCRIPT_DIR}/build-rootfs.sh" \
    && grep -q 'power/control' "${SCRIPT_DIR}/build-rootfs.sh"; then
