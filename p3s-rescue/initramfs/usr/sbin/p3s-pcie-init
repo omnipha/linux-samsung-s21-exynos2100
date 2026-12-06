@@ -4,9 +4,10 @@
 # /usr/sbin/p3s-pcie-init: bounded, idempotent Exynos2100 PCIe0 stage 1..7
 # activation helper for p3s (issue #52).
 #
-# Usage: p3s-pcie-init [--status | --target N]
-#   --status     print current Exynos2100 PCIe0 stage/status, PCI IDs, and netdevs (read-only)
-#   --target N   advance sequentially from current stage up to N (1..7, default 7)
+# Usage: p3s-pcie-init [--status | --select-fw VAR | --target N]
+#   --status          print current Exynos2100 PCIe0 stage/status, PCI IDs, and netdevs (read-only)
+#   --select-fw VAR   stage stock p3s variant (c0-semco|c0-1wk|c1-semco|b0-1wk) before stage 7
+#   --target N        advance sequentially from current stage up to N (1..7, default 7)
 #
 # Canonical sysfs path: /sys/bus/platform/devices/113b0000.pcie/stage
 # (DT parent soc@0 puts the physical directory under /sys/devices/platform/soc@0/113b0000.pcie).
@@ -14,9 +15,10 @@
 set -u
 
 ACTION="activate"
+FW_VARIANT=""
 
 usage() {
-	echo "Usage: p3s-pcie-init [--status | --target 1..7]" >&2
+	echo "Usage: p3s-pcie-init [--status | --select-fw c0-semco|c0-1wk|c1-semco|b0-1wk | --target 1..7]" >&2
 }
 
 while [ $# -gt 0 ]; do
@@ -24,6 +26,12 @@ while [ $# -gt 0 ]; do
 	--status)
 		ACTION="status"
 		shift
+		;;
+	--select-fw)
+		[ $# -ge 2 ] || { usage; exit 2; }
+		ACTION="select-fw"
+		FW_VARIANT="$2"
+		shift 2
 		;;
 	--target)
 		[ $# -ge 2 ] || { usage; exit 2; }
@@ -52,6 +60,8 @@ fi
 . "${PCIE_LIB}"
 if [ "${ACTION}" = "status" ]; then
 	p3s_pcie_status
+elif [ "${ACTION}" = "select-fw" ]; then
+	p3s_pcie_select_fw "${FW_VARIANT}"
 else
 	p3s_pcie_activate
 fi

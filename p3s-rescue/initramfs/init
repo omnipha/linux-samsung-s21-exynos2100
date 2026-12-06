@@ -103,6 +103,8 @@ try_switch_root() {
     _src_gadget_link="${P3S_GADGET_LINK_SRC:-/etc/systemd/network/10-gadget.link}"
     _src_pcie_init="${P3S_PCIE_INIT_SRC:-/usr/sbin/p3s-pcie-init}"
     _src_pcie_lib="${P3S_PCIE_LIB_SRC:-/usr/lib/p3s-pcie.sh}"
+    _src_fw_brcm="${P3S_FW_BRCM_SRC:-/lib/firmware/brcm}"
+    _src_fw_alt="${P3S_FW_ALT_SRC:-/lib/firmware/brcm-p3s}"
     _elapsed=0
     _found=0
     _target=""
@@ -178,6 +180,27 @@ try_switch_root() {
             log "switch_root: syncing /usr/lib/p3s-pcie.sh into rootfs"
             cp -f "${_src_pcie_lib}" "${_newroot}/usr/lib/p3s-pcie.sh" 2>/dev/null || true
             chmod 0644 "${_newroot}/usr/lib/p3s-pcie.sh" 2>/dev/null || true
+        fi
+        if [ -d "${_newroot}/lib" ]; then
+            _synced_fw=0
+            for _fwf in brcmfmac4389-pcie.bin brcmfmac4389-pcie.clm_blob brcmfmac4389-pcie.txt; do
+                if [ -s "${_src_fw_brcm}/${_fwf}" ]; then
+                    mkdir -p "${_newroot}/lib/firmware/brcm" 2>/dev/null || true
+                    cp -f "${_src_fw_brcm}/${_fwf}" "${_newroot}/lib/firmware/brcm/${_fwf}" 2>/dev/null || true
+                    chmod 0644 "${_newroot}/lib/firmware/brcm/${_fwf}" 2>/dev/null || true
+                    _synced_fw=1
+                fi
+            done
+            if [ -d "${_src_fw_alt}" ]; then
+                for _fwsrc in "${_src_fw_alt}"/*; do
+                    [ -s "${_fwsrc}" ] || continue
+                    mkdir -p "${_newroot}/lib/firmware/brcm-p3s" 2>/dev/null || true
+                    cp -f "${_fwsrc}" "${_newroot}/lib/firmware/brcm-p3s/${_fwsrc##*/}" 2>/dev/null || true
+                    chmod 0644 "${_newroot}/lib/firmware/brcm-p3s/${_fwsrc##*/}" 2>/dev/null || true
+                    _synced_fw=1
+                done
+            fi
+            [ "${_synced_fw}" -eq 1 ] && log "switch_root: synced BCM4389 firmware into rootfs /lib/firmware"
         fi
 
         log "switch_root: stopping rescue daemons before handing console/USB to rootfs..."

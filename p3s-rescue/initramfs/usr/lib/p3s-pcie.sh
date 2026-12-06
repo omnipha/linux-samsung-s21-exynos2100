@@ -34,6 +34,8 @@ P3S_SYS_CLASS_NET="${P3S_SYS_CLASS_NET:-/sys/class/net}"
 P3S_SYS_BUS_PCI="${P3S_SYS_BUS_PCI:-/sys/bus/pci/devices}"
 P3S_PCIE_LOG="${P3S_PCIE_LOG:-}"
 P3S_PCIE_STAGE_WRITER="${P3S_PCIE_STAGE_WRITER:-}"
+P3S_FW_BRCM_DIR="${P3S_FW_BRCM_DIR:-/lib/firmware/brcm}"
+P3S_FW_ALT_DIR="${P3S_FW_ALT_DIR:-/lib/firmware/brcm-p3s}"
 
 p3s_pcie_log() {
 	if [ -n "${P3S_PCIE_LOG}" ]; then
@@ -235,5 +237,63 @@ p3s_pcie_activate() {
 	_pcis=$(p3s_pcie_list_pci_devs)
 	p3s_pcie_log "pcie: activation complete (stage=${_cur}/${_target}${_st:+, ${_st}}${_pcis:+, pci=[${_pcis}]}${_wlans:+, net=[${_wlans}]})"
 	p3s_pcie_write_state "ok" "${_cur}" "${_target}" "" "activated"
+	return 0
+}
+
+p3s_pcie_select_fw() {
+	_variant="${1:-}"
+	_dev="${P3S_PCIE_DEV}"
+	_stage_file="${_dev}/stage"
+	_dst_dir="${P3S_FW_BRCM_DIR}"
+	_alt_dir="${P3S_FW_ALT_DIR}"
+
+	if [ -r "${_stage_file}" ]; then
+		_cur=$(tr -d ' \t\r\n' < "${_stage_file}" 2>/dev/null || true)
+		case "${_cur}" in
+		7)
+			p3s_pcie_log "pcie: refusing --select-fw at stage 7 (endpoint already bound)"
+			return 6
+			;;
+		esac
+	fi
+
+	case "${_variant}" in
+	c0-semco)
+		_bin="bcmdhd_sta.bin_c0"
+		_nv="nvram.txt_ES32_semco_c0"
+		;;
+	c0-1wk)
+		_bin="bcmdhd_sta.bin_c0"
+		_nv="nvram.txt_1wk_es43_c0"
+		;;
+	c1-semco)
+		_bin="bcmdhd_sta.bin_c1"
+		_nv="nvram.txt_ES40_semco_c1"
+		;;
+	b0-1wk)
+		_bin="bcmdhd_sta.bin"
+		_nv="nvram.txt"
+		;;
+	*)
+		p3s_pcie_log "pcie: unknown firmware variant '${_variant}' (expected c0-semco|c0-1wk|c1-semco|b0-1wk)"
+		return 2
+		;;
+	esac
+
+	for _req in "${_bin}" "bcmdhd_clm.blob" "${_nv}"; do
+		if [ ! -s "${_alt_dir}/${_req}" ]; then
+			p3s_pcie_log "pcie: missing stock variant file ${_alt_dir}/${_req}"
+			return 3
+		fi
+	done
+
+	mkdir -p "${_dst_dir}" || return 4
+	cp -f "${_alt_dir}/${_bin}" "${_dst_dir}/brcmfmac4389-pcie.bin" || return 4
+	cp -f "${_alt_dir}/bcmdhd_clm.blob" "${_dst_dir}/brcmfmac4389-pcie.clm_blob" || return 4
+	cp -f "${_alt_dir}/${_nv}" "${_dst_dir}/brcmfmac4389-pcie.txt" || return 4
+	chmod 0644 "${_dst_dir}/brcmfmac4389-pcie.bin" \
+		   "${_dst_dir}/brcmfmac4389-pcie.clm_blob" \
+		   "${_dst_dir}/brcmfmac4389-pcie.txt" || true
+	p3s_pcie_log "pcie: staged BCM4389 variant ${_variant} (${_bin} + ${_nv}) -> ${_dst_dir}"
 	return 0
 }

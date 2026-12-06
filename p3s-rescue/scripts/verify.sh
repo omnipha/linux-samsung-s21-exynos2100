@@ -118,6 +118,8 @@ for f in init bin/busybox bin/insmod bin/lsmod bin/mktemp bin/mkfifo sbin/switch
          usr/bin/rescue-telnet usr/sbin/p3s-blockmap usr/sbin/p3s-flash-boot \
          usr/sbin/p3s-ufs-stress usr/sbin/p3s-reboot-recovery usr/sbin/p3s-find-userdata \
          usr/sbin/p3s-gadget-init usr/sbin/p3s-pcie-init usr/sbin/p3s-go-rootfs usr/sbin/p3s-flash-rootfs \
+         usr/sbin/iw usr/lib/libnl-3.so.200.26.0 usr/lib/libnl-3.so.200 \
+         usr/lib/libnl-genl-3.so.200.26.0 usr/lib/libnl-genl-3.so.200 \
          etc/rescue.conf etc/e2fsck.conf etc/sudoers etc/systemd/network/10-gadget.link \
          lib/modules/p3s/phy-exynos-ufs.ko lib/modules/p3s/ufshcd-core.ko \
          lib/modules/p3s/ufshcd-pltfrm.ko lib/modules/p3s/ufs-exynos.ko; do
@@ -160,6 +162,107 @@ if [ -x "$(command -v qemu-aarch64 || true)" ]; then
 	else
 		bad "cpio /sbin/e2fsck failed dynamic execution check under qemu-aarch64"
 	fi
+	_iw_ver_out=$(QEMU_LD_PREFIX="${CPIO_DIR}" qemu-aarch64 "${CPIO_DIR}/usr/sbin/iw" --version 2>&1 || true)
+	if printf '%s\n' "${_iw_ver_out}" | grep -q '^iw version '; then
+		ok "cpio /usr/sbin/iw --version succeeds under qemu-aarch64: ${_iw_ver_out}"
+	else
+		bad "cpio /usr/sbin/iw --version failed under qemu-aarch64: ${_iw_ver_out}"
+	fi
+	_iw_neg_root=$(mktemp -d)
+	cp -a "${CPIO_DIR}/." "${_iw_neg_root}/"
+	rm -f "${_iw_neg_root}/usr/lib/libnl-genl-3.so.200" "${_iw_neg_root}/usr/lib/libnl-genl-3.so.200.26.0"
+	if QEMU_LD_PREFIX="${_iw_neg_root}" qemu-aarch64 "${_iw_neg_root}/usr/sbin/iw" --version >/dev/null 2>&1; then
+		bad "iw negative control failed: iw ran without libnl-genl-3.so.200"
+	else
+		ok "iw negative control: missing libnl-genl-3.so.200 prevents iw startup"
+	fi
+	rm -rf "${_iw_neg_root}"
+fi
+
+# BCM4389 gitignored firmware gate + negative controls (#52 Stage 7)
+_local_fw_dir="${P3S_WLAN_FW_DIR:-${RESCUE_DIR}/firmware/p3s}"
+_check_p3s_fw_tree() {
+	local tree="$1" allow_missing="${2:-1}" expect_bin="${3:-}" expect_clm="${4:-}" expect_txt="${5:-}"
+	local f p actual expect rc=0
+	for f in brcmfmac4389-pcie.bin brcmfmac4389-pcie.clm_blob brcmfmac4389-pcie.txt; do
+		p="${tree}/lib/firmware/brcm/${f}"
+		if [ -s "${p}" ]; then
+			actual=$(sha256sum "${p}" | cut -d' ' -f1)
+			expect=""
+			[ "${f}" = "brcmfmac4389-pcie.bin" ] && expect="${expect_bin}"
+			[ "${f}" = "brcmfmac4389-pcie.clm_blob" ] && expect="${expect_clm}"
+			[ "${f}" = "brcmfmac4389-pcie.txt" ] && expect="${expect_txt}"
+			if [ -n "${expect}" ] && [ "${actual}" != "${expect}" ]; then
+				echo "FAIL fw/${f}: sha256 mismatch"
+				rc=1
+			else
+				echo "OK fw/${f}: $(stat -c %s "${p}") bytes sha256=${actual}"
+			fi
+		elif [ "${allow_missing}" != "1" ]; then
+			echo "FAIL fw/${f}: missing or empty"
+			rc=1
+		else
+			echo "INFO fw/${f}: missing (optional non-strict)"
+		fi
+	done
+	return "${rc}"
+}
+_fw_strict=0
+_fw_ebin="" _fw_eclm="" _fw_etxt=""
+if [ -s "${_local_fw_dir}/brcmfmac4389-pcie.bin" ] \
+   && [ -s "${_local_fw_dir}/brcmfmac4389-pcie.clm_blob" ] \
+   && [ -s "${_local_fw_dir}/brcmfmac4389-pcie.txt" ]; then
+	_fw_strict=1
+	_fw_ebin=$(sha256sum "${_local_fw_dir}/brcmfmac4389-pcie.bin" | cut -d' ' -f1)
+	_fw_eclm=$(sha256sum "${_local_fw_dir}/brcmfmac4389-pcie.clm_blob" | cut -d' ' -f1)
+	_fw_etxt=$(sha256sum "${_local_fw_dir}/brcmfmac4389-pcie.txt" | cut -d' ' -f1)
+elif [ "${P3S_REQUIRE_WLAN_FW:-0}" = "1" ]; then
+	_fw_strict=1
+fi
+if [ "${_fw_strict}" -eq 1 ]; then
+	if _fw_chk_out=$(_check_p3s_fw_tree "${CPIO_DIR}" 0 "${_fw_ebin}" "${_fw_eclm}" "${_fw_etxt}"); then
+		ok "cpio carries verified BCM4389 firmware/CLM/NVRAM under /lib/firmware/brcm/"
+	else
+		bad "cpio BCM4389 firmware verification failed: ${_fw_chk_out}"
+	fi
+	for _alt_req in bcmdhd_sta.bin_c0 bcmdhd_sta.bin_c1 bcmdhd_sta.bin bcmdhd_clm.blob nvram.txt_ES32_semco_c0 nvram.txt_ES40_semco_c1 nvram.txt_1wk_es43_c0 nvram.txt; do
+		if [ -s "${CPIO_DIR}/lib/firmware/brcm-p3s/${_alt_req}" ]; then
+			ok "cpio carries /lib/firmware/brcm-p3s/${_alt_req}"
+		else
+			bad "cpio missing /lib/firmware/brcm-p3s/${_alt_req}"
+		fi
+	done
+else
+	_fw_chk_out=$(_check_p3s_fw_tree "${CPIO_DIR}" 1 || true)
+	ok "WLAN firmware gate (non-strict, no local inputs): ${_fw_chk_out}"
+fi
+_neg_fw=$(mktemp -d)
+mkdir -p "${_neg_fw}/lib/firmware/brcm"
+cp -a "${CPIO_DIR}/lib/firmware/brcm/." "${_neg_fw}/lib/firmware/brcm/" 2>/dev/null || true
+rm -f "${_neg_fw}/lib/firmware/brcm/brcmfmac4389-pcie.bin"
+if _neg_fw_out=$(_check_p3s_fw_tree "${_neg_fw}" 0) ; then
+	bad "WLAN firmware negative control (missing .bin) unexpectedly passed"
+elif printf '%s\n' "${_neg_fw_out}" | grep -q "FAIL fw/brcmfmac4389-pcie.bin"; then
+	ok "WLAN firmware negative control rejects missing brcmfmac4389-pcie.bin"
+else
+	bad "WLAN firmware negative control produced unexpected output: ${_neg_fw_out}"
+fi
+: > "${_neg_fw}/lib/firmware/brcm/brcmfmac4389-pcie.bin"
+: > "${_neg_fw}/lib/firmware/brcm/brcmfmac4389-pcie.clm_blob"
+: > "${_neg_fw}/lib/firmware/brcm/brcmfmac4389-pcie.txt"
+if _neg_zero_out=$(_check_p3s_fw_tree "${_neg_fw}" 0) ; then
+	bad "WLAN firmware negative control (zero-byte NVRAM) unexpectedly passed"
+elif printf '%s\n' "${_neg_zero_out}" | grep -q "FAIL fw/brcmfmac4389-pcie.txt"; then
+	ok "WLAN firmware negative control rejects zero-byte brcmfmac4389-pcie.txt"
+else
+	bad "WLAN zero-byte NVRAM negative control failed: ${_neg_zero_out}"
+fi
+rm -rf "${_neg_fw}"
+_git_fw_tracked=$(git -C "${REPO_DIR}" ls-files 'p3s-rescue/firmware/' | grep -E '\.(bin|clm_blob|txt)$' || true)
+if [ -z "${_git_fw_tracked}" ]; then
+	ok "git tracks zero proprietary firmware/CLM/NVRAM files in p3s-rescue/firmware/"
+else
+	bad "git unexpectedly tracks firmware/NVRAM file(s): ${_git_fw_tracked}"
 fi
 rm -rf "${CPIO_DIR}"
 
@@ -901,6 +1004,11 @@ echo "switch_root $*" >> "${SW_CALLS}"
 exit 0
 EOF
 chmod 0755 "${SW_SIM}/bin/mount" "${SW_SIM}/bin/umount" "${SW_SIM}/bin/e2fsck" "${SW_SIM}/bin/switch_root"
+mkdir -p "${SW_SIM}/fw/brcm" "${SW_SIM}/fw/alt"
+printf 'fwbin\n' > "${SW_SIM}/fw/brcm/brcmfmac4389-pcie.bin"
+printf 'fwclm\n' > "${SW_SIM}/fw/brcm/brcmfmac4389-pcie.clm_blob"
+printf 'fwtxt\n' > "${SW_SIM}/fw/brcm/brcmfmac4389-pcie.txt"
+printf 'fwalt\n' > "${SW_SIM}/fw/alt/bcmdhd_sta.bin_c1"
 if (
 	export PATH="${SW_SIM}/bin:${PATH}"
 	export SW_CALLS="${SW_SIM}/calls.log"
@@ -915,6 +1023,8 @@ if (
 	export P3S_GADGET_LINK_SRC="${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link"
 	export P3S_PCIE_INIT_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init"
 	export P3S_PCIE_LIB_SRC="${RESCUE_DIR}/initramfs/usr/lib/p3s-pcie.sh"
+	export P3S_FW_BRCM_SRC="${SW_SIM}/fw/brcm"
+	export P3S_FW_ALT_SRC="${SW_SIM}/fw/alt"
 	export P3S_SWITCH_ROOT_TIMEOUT=2 P3S_SWITCH_SLEEP=0 P3S_LOG="${SW_SIM}/sw.log"
 	${SH_BIN} -c '. "'"${RESCUE_DIR}"'/initramfs/init"; try_switch_root'
 ) && grep -q "e2fsck -p ${SW_SIM}/dev/sda34" "${SW_SIM}/calls.log" \
@@ -925,8 +1035,10 @@ if (
   && cmp -s "${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link" "${SW_SIM}/newroot/etc/systemd/network/10-gadget.link" \
   && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init" "${SW_SIM}/newroot/usr/sbin/p3s-pcie-init" \
   && cmp -s "${RESCUE_DIR}/initramfs/usr/lib/p3s-pcie.sh" "${SW_SIM}/newroot/usr/lib/p3s-pcie.sh" \
+  && cmp -s "${SW_SIM}/fw/brcm/brcmfmac4389-pcie.bin" "${SW_SIM}/newroot/lib/firmware/brcm/brcmfmac4389-pcie.bin" \
+  && cmp -s "${SW_SIM}/fw/alt/bcmdhd_sta.bin_c1" "${SW_SIM}/newroot/lib/firmware/brcm-p3s/bcmdhd_sta.bin_c1" \
   && [ "$(cat "${SW_SIM}/sys/class/graphics/fb0/blank")" = "0" ]; then
-	ok "try_switch_root checks p3s-root, syncs gadget+pcie helpers, unblanks fb0, moves mounts, and execs switch_root"
+	ok "try_switch_root checks p3s-root, syncs gadget+pcie+fw helpers, unblanks fb0, moves mounts, and execs switch_root"
 else
 	bad "try_switch_root positive simulation failed"
 fi
@@ -940,10 +1052,14 @@ done
 if grep -q 'BRCM_PCIE_4389_DEVICE_ID.*0x4441' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h" \
    && grep -q 'BRCM_CC_4389_CHIP_ID.*0x4389' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h" \
    && grep -q 'BRCM_CC_4389_CHIP_ID' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c" \
-   && grep -q 'BRCM_PCIE_4389_DEVICE_ID' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c"; then
-	ok "brcmfmac maps 14e4:4441 / BCM4389 (0x4389, RAM 0x200000, legacy INTx)"
+   && grep -q 'BRCM_PCIE_4389_DEVICE_ID' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && grep -q 'DMA_BIT_MASK(32)' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && grep -q 'sharedram_addr + 84' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && grep -q '0xc6000100UL' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/s2mpu.c" \
+   && grep -q 'EXYNOS_S2MPU_PCIE_GEN2_IDX.*7UL' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/s2mpu.c"; then
+	ok "brcmfmac maps 14e4:4441 / BCM4389 (0x4389, RAM 0x200000, INTx, 32-bit DMA, host_cap, S2MPU idx 7)"
 else
-	bad "brcmfmac missing 14e4:4441 / BCM4389 mappings"
+	bad "brcmfmac missing 14e4:4441 / BCM4389 / S2MPU / host_cap mappings"
 fi
 if grep -q -- '--status)' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init"; then
 	ok "p3s-pcie-init supports --status"
@@ -970,7 +1086,7 @@ if grep -q 'EXYNOS2100_CLK_GATE_MANUAL' "${REPO_DIR}/drivers/pci/controller/dwc/
 else
 	bad "pci-exynos missing GATE_MANUAL or PCIE_L12ERR_CTRL handling"
 fi
-for sym in exynos_pcie_probe dw_pcie_host_scan_bus dw_pcie_host_finish_probe dw_pcie_host_bind_endpoints brcmf_pcie_probe; do
+for sym in exynos_pcie_probe dw_pcie_host_scan_bus dw_pcie_host_finish_probe dw_pcie_host_bind_endpoints brcmf_pcie_probe brcmf_dma_alloc_coherent brcmf_dma_map_single; do
 	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
 		ok "vmlinux has ${sym}"
 	else
@@ -1006,6 +1122,16 @@ if [ -s "${BOOTIMG}" ]; then
 		else
 			bad "boot.img header or payloads differ from built artifacts"
 		fi
+		PKG_CPIO=$(mktemp -d)
+		(cd "${PKG_CPIO}" && gzip -dc "${UNPACK_DIR}/ramdisk" | cpio -idm --no-absolute-filenames >/dev/null 2>&1)
+		if [ "${_fw_strict}" -eq 1 ]; then
+			if _pkg_fw_out=$(_check_p3s_fw_tree "${PKG_CPIO}" 0 "${_fw_ebin}" "${_fw_eclm}" "${_fw_etxt}"); then
+				ok "packaged boot.img ramdisk carries verified BCM4389 firmware/CLM/NVRAM"
+			else
+				bad "packaged boot.img ramdisk firmware check failed: ${_pkg_fw_out}"
+			fi
+		fi
+		rm -rf "${PKG_CPIO}"
 	else
 		bad "unpack_bootimg failed on ${BOOTIMG}"
 	fi

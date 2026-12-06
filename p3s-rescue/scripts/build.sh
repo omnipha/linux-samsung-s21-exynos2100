@@ -48,6 +48,13 @@ LIBBLKID_APK_SHA256="${P3S_LIBBLKID_APK_SHA256:-0a01844c07c3ae1ba0388a83316466ef
 LIBUUID_APK_SHA256="${P3S_LIBUUID_APK_SHA256:-61844afc7b573f6b21cb6c644ba485ea1597c9969219b5ad8c8e9f5f0dc2590b}"
 LIBECONF_APK_SHA256="${P3S_LIBECONF_APK_SHA256:-dd863710179743e49a6f2d446576aec31dbc5ab61f88da254e054f530b99cdb1}"
 
+# Rescue iw + libnl3 runtime (#52 Stage 7 diagnostics).
+IW_APK_CACHE="${P3S_IW_APK_CACHE:-/home/gregor/.local/var/iw-pkgs}"
+IW_APK="${P3S_IW_APK:-${IW_APK_CACHE}/iw-6.17-r0.apk}"
+LIBNL3_APK="${P3S_LIBNL3_APK:-${IW_APK_CACHE}/libnl3-3.12.0-r0.apk}"
+IW_APK_SHA256="${P3S_IW_APK_SHA256:-28b12964ec10553bb853cc93fea0b6add20b29fb11573ee4e44e1392837241ce}"
+LIBNL3_APK_SHA256="${P3S_LIBNL3_APK_SHA256:-462da328a92f1f5bd9089b8055e542afba3d91015a820191e36ad3a1fb2011a9}"
+
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--outdir) OUTDIR="$2"; shift 2 ;;
@@ -113,7 +120,8 @@ step "verifying external dependencies"
 for f in "${DROPBEAR_TARBALL}" "${BUSYBOX_DEB}" \
          "${SUDO_APK}" "${MUSL_APK}" "${PAM_APK}" "${LIBGCC_APK}" \
          "${E2FSPROGS_APK}" "${E2FSPROGS_LIBS_APK}" "${LIBCOM_ERR_APK}" \
-         "${LIBBLKID_APK}" "${LIBUUID_APK}" "${LIBECONF_APK}"; do
+         "${LIBBLKID_APK}" "${LIBUUID_APK}" "${LIBECONF_APK}" \
+         "${IW_APK}" "${LIBNL3_APK}"; do
 	if [ ! -f "$f" ]; then
 		echo "missing external dependency: $f" >&2
 		exit 1
@@ -131,6 +139,8 @@ echo "${LIBCOM_ERR_APK_SHA256}  ${LIBCOM_ERR_APK}" | sha256sum -c - | tee -a "${
 echo "${LIBBLKID_APK_SHA256}  ${LIBBLKID_APK}" | sha256sum -c - | tee -a "${LOG}"
 echo "${LIBUUID_APK_SHA256}  ${LIBUUID_APK}" | sha256sum -c - | tee -a "${LOG}"
 echo "${LIBECONF_APK_SHA256}  ${LIBECONF_APK}" | sha256sum -c - | tee -a "${LOG}"
+echo "${IW_APK_SHA256}  ${IW_APK}" | sha256sum -c - | tee -a "${LOG}"
+echo "${LIBNL3_APK_SHA256}  ${LIBNL3_APK}" | sha256sum -c - | tee -a "${LOG}"
 
 WORK="${OUTDIR}/work"
 rm -rf "${WORK}"
@@ -150,7 +160,8 @@ APKROOT="${WORK}/apkroot"
 mkdir -p "${APKROOT}"
 for apk in "${SUDO_APK}" "${MUSL_APK}" "${PAM_APK}" "${LIBGCC_APK}" \
            "${E2FSPROGS_APK}" "${E2FSPROGS_LIBS_APK}" "${LIBCOM_ERR_APK}" \
-           "${LIBBLKID_APK}" "${LIBUUID_APK}" "${LIBECONF_APK}"; do
+           "${LIBBLKID_APK}" "${LIBUUID_APK}" "${LIBECONF_APK}" \
+           "${IW_APK}" "${LIBNL3_APK}"; do
 	run "extract ${apk##*/}" tar -xzf "${apk}" -C "${APKROOT}"
 done
 SUDO_BIN="${APKROOT}/usr/bin/sudo"
@@ -165,9 +176,13 @@ LIBCOM_ERR_LIB="${APKROOT}/usr/lib/libcom_err.so.2.1"
 LIBBLKID_LIB="${APKROOT}/usr/lib/libblkid.so.1.1.0"
 LIBUUID_LIB="${APKROOT}/usr/lib/libuuid.so.1.3.0"
 LIBECONF_LIB="${APKROOT}/usr/lib/libeconf.so.0.8.4"
+IW_BIN="${APKROOT}/usr/sbin/iw"
+LIBNL3_LIB="${APKROOT}/usr/lib/libnl-3.so.200.26.0"
+LIBNL_GENL3_LIB="${APKROOT}/usr/lib/libnl-genl-3.so.200.26.0"
 for f in "${SUDO_BIN}" "${MUSL_LOADER}" "${PAM_LIB}" "${PAM_PERMIT}" "${LIBGCC_S}" \
          "${E2FSCK_BIN}" "${LIBEXT2FS_LIB}" "${LIBE2P_LIB}" "${LIBCOM_ERR_LIB}" \
-         "${LIBBLKID_LIB}" "${LIBUUID_LIB}" "${LIBECONF_LIB}"; do
+         "${LIBBLKID_LIB}" "${LIBUUID_LIB}" "${LIBECONF_LIB}" \
+         "${IW_BIN}" "${LIBNL3_LIB}" "${LIBNL_GENL3_LIB}"; do
 	if [ ! -e "$f" ]; then
 		echo "apk payload missing: $f" >&2
 		exit 1
@@ -267,9 +282,58 @@ ln -sf libcom_err.so.2.1 "${ROOT}/usr/lib/libcom_err.so.2"
 ln -sf libblkid.so.1.1.0 "${ROOT}/usr/lib/libblkid.so.1"
 ln -sf libuuid.so.1.3.0 "${ROOT}/usr/lib/libuuid.so.1"
 ln -sf libeconf.so.0.8.4 "${ROOT}/usr/lib/libeconf.so.0"
+cp "${IW_BIN}" "${ROOT}/usr/sbin/iw"
+chmod 0755 "${ROOT}/usr/sbin/iw"
+cp "${LIBNL3_LIB}" "${ROOT}/usr/lib/libnl-3.so.200.26.0"
+chmod 0755 "${ROOT}/usr/lib/libnl-3.so.200.26.0"
+ln -sf libnl-3.so.200.26.0 "${ROOT}/usr/lib/libnl-3.so.200"
+cp "${LIBNL_GENL3_LIB}" "${ROOT}/usr/lib/libnl-genl-3.so.200.26.0"
+chmod 0755 "${ROOT}/usr/lib/libnl-genl-3.so.200.26.0"
+ln -sf libnl-genl-3.so.200.26.0 "${ROOT}/usr/lib/libnl-genl-3.so.200"
 cp "${RESCUE_DIR}/initramfs/etc/sudoers" "${ROOT}/etc/sudoers"
 cp "${RESCUE_DIR}/initramfs/etc/sudoers.d/90-rescue" "${ROOT}/etc/sudoers.d/90-rescue"
 cp "${RESCUE_DIR}/initramfs/etc/pam.d/sudo" "${ROOT}/etc/pam.d/sudo"
+
+# Optional gitignored local stock p3s BCM4389 firmware/NVRAM/CLM (#52 Stage 7).
+# Proprietary blobs are never committed; stage into /lib/firmware/brcm (default)
+# and /lib/firmware/brcm-p3s (stock C0/C1/B0 + SEMCO/1WK fallback variants).
+# Never print firmware bytes or NVRAM contents.
+WLAN_FW_DIR="${P3S_WLAN_FW_DIR:-${RESCUE_DIR}/firmware/p3s}"
+WLAN_FW_FILES=(
+	"brcmfmac4389-pcie.bin"
+	"brcmfmac4389-pcie.clm_blob"
+	"brcmfmac4389-pcie.txt"
+)
+mkdir -p "${ROOT}/lib/firmware/brcm" "${ROOT}/lib/firmware/brcm-p3s"
+WLAN_FW_STAGED=()
+WLAN_FW_ALT_STAGED=()
+WLAN_FW_MISSING=0
+for fw_name in "${WLAN_FW_FILES[@]}"; do
+	fw_src="${WLAN_FW_DIR}/${fw_name}"
+	if [ -s "${fw_src}" ]; then
+		cp "${fw_src}" "${ROOT}/lib/firmware/brcm/${fw_name}"
+		chmod 0644 "${ROOT}/lib/firmware/brcm/${fw_name}"
+		WLAN_FW_STAGED+=("${fw_name}")
+		echo "wlan firmware staged: /lib/firmware/brcm/${fw_name} size=$(stat -c %s "${fw_src}") sha256=$(sha256_of "${ROOT}/lib/firmware/brcm/${fw_name}")" | tee -a "${LOG}"
+	else
+		WLAN_FW_MISSING=1
+		echo "wlan firmware missing: ${fw_name} (not at ${fw_src})" | tee -a "${LOG}"
+	fi
+done
+if [ -d "${WLAN_FW_DIR}/alt" ]; then
+	for fw_src in "${WLAN_FW_DIR}/alt/"*; do
+		[ -s "${fw_src}" ] || continue
+		fw_name="${fw_src##*/}"
+		cp "${fw_src}" "${ROOT}/lib/firmware/brcm-p3s/${fw_name}"
+		chmod 0644 "${ROOT}/lib/firmware/brcm-p3s/${fw_name}"
+		WLAN_FW_ALT_STAGED+=("${fw_name}")
+		echo "wlan alt staged: /lib/firmware/brcm-p3s/${fw_name} size=$(stat -c %s "${fw_src}") sha256=$(sha256_of "${ROOT}/lib/firmware/brcm-p3s/${fw_name}")" | tee -a "${LOG}"
+	done
+fi
+if [ "${P3S_REQUIRE_WLAN_FW:-0}" = "1" ] && [ "${WLAN_FW_MISSING}" -ne 0 ]; then
+	echo "ERROR: P3S_REQUIRE_WLAN_FW=1 and required WLAN firmware input(s) missing in ${WLAN_FW_DIR}" >&2
+	exit 1
+fi
 
 AUTHKEYS="${P3S_AUTHORIZED_KEYS:-}"
 if [ -n "${AUTHKEYS}" ] && [ -f "${AUTHKEYS}" ]; then
@@ -335,6 +399,9 @@ LIST="${WORK}/cpio.list"
 	echo "dir /lib 0755 0 0"
 	echo "dir /lib/modules 0755 0 0"
 	echo "dir /lib/modules/p3s 0755 0 0"
+	echo "dir /lib/firmware 0755 0 0"
+	echo "dir /lib/firmware/brcm 0755 0 0"
+	echo "dir /lib/firmware/brcm-p3s 0755 0 0"
 	echo "dir /etc 0755 0 0"
 	echo "dir /etc/sudoers.d 0755 0 0"
 	echo "dir /etc/pam.d 0755 0 0"
@@ -397,6 +464,11 @@ LIST="${WORK}/cpio.list"
 	echo "slink /usr/lib/libuuid.so.1 libuuid.so.1.3.0 0755 0 0"
 	echo "file /usr/lib/libeconf.so.0.8.4 ${ROOT}/usr/lib/libeconf.so.0.8.4 0755 0 0"
 	echo "slink /usr/lib/libeconf.so.0 libeconf.so.0.8.4 0755 0 0"
+	echo "file /usr/sbin/iw ${ROOT}/usr/sbin/iw 0755 0 0"
+	echo "file /usr/lib/libnl-3.so.200.26.0 ${ROOT}/usr/lib/libnl-3.so.200.26.0 0755 0 0"
+	echo "slink /usr/lib/libnl-3.so.200 libnl-3.so.200.26.0 0755 0 0"
+	echo "file /usr/lib/libnl-genl-3.so.200.26.0 ${ROOT}/usr/lib/libnl-genl-3.so.200.26.0 0755 0 0"
+	echo "slink /usr/lib/libnl-genl-3.so.200 libnl-genl-3.so.200.26.0 0755 0 0"
 	echo "file /etc/sudoers ${ROOT}/etc/sudoers 0440 0 0"
 	echo "file /etc/sudoers.d/90-rescue ${ROOT}/etc/sudoers.d/90-rescue 0440 0 0"
 	echo "file /etc/pam.d/sudo ${ROOT}/etc/pam.d/sudo 0644 0 0"
@@ -408,6 +480,12 @@ LIST="${WORK}/cpio.list"
 	echo "nod /dev/console 0600 0 0 c 5 1"
 	for mod in phy-exynos-ufs.ko ufshcd-core.ko ufshcd-pltfrm.ko ufs-exynos.ko; do
 		echo "file /lib/modules/p3s/${mod} ${ROOT}/lib/modules/p3s/${mod} 0644 0 0"
+	done
+	for fw_name in ${WLAN_FW_STAGED[@]+"${WLAN_FW_STAGED[@]}"}; do
+		echo "file /lib/firmware/brcm/${fw_name} ${ROOT}/lib/firmware/brcm/${fw_name} 0644 0 0"
+	done
+	for fw_name in ${WLAN_FW_ALT_STAGED[@]+"${WLAN_FW_ALT_STAGED[@]}"}; do
+		echo "file /lib/firmware/brcm-p3s/${fw_name} ${ROOT}/lib/firmware/brcm-p3s/${fw_name} 0644 0 0"
 	done
 	if [ -f "${ROOT}/root/.ssh/authorized_keys" ]; then
 		echo "file /root/.ssh/authorized_keys ${ROOT}/root/.ssh/authorized_keys 0600 0 0"
@@ -460,6 +538,15 @@ step "build results"
 	echo "  size:     $(stat -c %s "${WORK}/initramfs.cpio.gz") bytes"
 	echo "  sha256:   $(sha256_of "${WORK}/initramfs.cpio.gz")"
 	echo "  cpio:     $(sha256_of "${WORK}/initramfs.cpio")"
+	echo "  iw:       $(sha256_of "${ROOT}/usr/sbin/iw") ($(stat -c %s "${ROOT}/usr/sbin/iw") bytes)"
+	for fw_name in "${WLAN_FW_FILES[@]}"; do
+		fw_dst="${ROOT}/lib/firmware/brcm/${fw_name}"
+		if [ -s "${fw_dst}" ]; then
+			echo "  fw/${fw_name}: $(sha256_of "${fw_dst}") ($(stat -c %s "${fw_dst}") bytes)"
+		else
+			echo "  fw/${fw_name}: missing"
+		fi
+	done
 	echo "log:        ${LOG}"
 } | tee "${OUTDIR}/build-record.txt" | tee -a "${LOG}"
 

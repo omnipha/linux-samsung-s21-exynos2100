@@ -1676,6 +1676,24 @@ brcmf_pcie_init_share_ram_info(struct brcmf_pciedev_info *devinfo,
 	addr = sharedram_addr + BRCMF_SHARED_RING_INFO_ADDR_OFFSET;
 	shared->ring_info_addr = brcmf_pcie_read_tcm32(devinfo, addr);
 
+	/*
+	 * BCM4389 PCIE shared v6+ firmware requires host capability flags at
+	 * sharedram_addr + 84 (pciedev_shared_t.host_cap) before HOSTRDY,
+	 * matching Samsung bcmdhd_101_18 dhd_set_host_cap().
+	 */
+	if (devinfo->ci->chip == BRCM_CC_4389_CHIP_ID && shared->version >= 6) {
+		u32 host_cap = (shared->version & 0xff) |
+			       0x00000400 | /* HOSTCAP_H2D_ENABLE_HOSTRDY */
+			       0x00001000 | /* HOSTCAP_DS_NO_OOB_DW */
+			       0x00020000 | /* HOSTCAP_EXTENDED_TRAP_DATA */
+			       0x00800000;  /* HOSTCAP_UR_FW_NO_TRAP */
+
+		brcmf_pcie_write_tcm32(devinfo, sharedram_addr + 84, host_cap);
+		dev_info(&devinfo->pdev->dev,
+			 "BCM4389 wrote host_cap=0x%08x at shared+84 (ipc v%u)\n",
+			 host_cap, shared->version);
+	}
+
 	brcmf_dbg(PCIE, "max rx buf post %d, rx dataoffset %d\n",
 		  shared->max_rxbufpost, shared->rx_dataoffset);
 
@@ -2470,6 +2488,15 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	}
 
 	brcmf_dbg(PCIE, "Enter %x:%x\n", pdev->vendor, pdev->device);
+
+	if (pdev->device == BRCM_PCIE_4389_DEVICE_ID) {
+		ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
+		if (ret) {
+			pci_err(pdev, "BCM4389 32-bit DMA mask failed: %d\n",
+				ret);
+			return ret;
+		}
+	}
 
 	ret = -ENOMEM;
 	devinfo = kzalloc_obj(*devinfo);

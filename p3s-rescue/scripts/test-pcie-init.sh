@@ -394,6 +394,44 @@ else
     bad "case 11b failed (rc=${rc}): ${out11b}"
 fi
 
+# Case 12: --select-fw (positive stock variant swap + stage-7 lock + bad-variant controls)
+c12="${TEST_TMP}/case12"
+setup_case "${c12}" 6
+mkdir -p "${c12}/fw/brcm" "${c12}/fw/alt"
+printf 'bin-c1\n' > "${c12}/fw/alt/bcmdhd_sta.bin_c1"
+printf 'clm-blob\n' > "${c12}/fw/alt/bcmdhd_clm.blob"
+printf 'nv-c1-semco\n' > "${c12}/fw/alt/nvram.txt_ES40_semco_c1"
+out12=$(P3S_FW_BRCM_DIR="${c12}/fw/brcm" P3S_FW_ALT_DIR="${c12}/fw/alt" \
+        run_pcie_init "${c12}" --select-fw c1-semco 2>&1)
+rc=$?
+if [ "${rc}" -eq 0 ] \
+   && cmp -s "${c12}/fw/alt/bcmdhd_sta.bin_c1" "${c12}/fw/brcm/brcmfmac4389-pcie.bin" \
+   && cmp -s "${c12}/fw/alt/bcmdhd_clm.blob" "${c12}/fw/brcm/brcmfmac4389-pcie.clm_blob" \
+   && cmp -s "${c12}/fw/alt/nvram.txt_ES40_semco_c1" "${c12}/fw/brcm/brcmfmac4389-pcie.txt"; then
+    ok "case 12a (positive, --select-fw c1-semco): staged C1 firmware, CLM, and SEMCO NVRAM"
+else
+    bad "case 12a failed (rc=${rc}): ${out12}"
+fi
+
+out12b=$(P3S_FW_BRCM_DIR="${c12}/fw/brcm" P3S_FW_ALT_DIR="${c12}/fw/alt" \
+         run_pcie_init "${c12}" --select-fw bogus 2>&1)
+rc=$?
+if [ "${rc}" -eq 2 ] && grep -q 'unknown firmware variant' "${c12}/pcie.log"; then
+    ok "case 12b (negative control, --select-fw bogus): exited rc=2"
+else
+    bad "case 12b failed (rc=${rc}): $(cat "${c12}/pcie.log" 2>/dev/null || true) ${out12b}"
+fi
+
+printf '7\n' > "${c12}/sys/bus/platform/devices/113b0000.pcie/stage"
+out12c=$(P3S_FW_BRCM_DIR="${c12}/fw/brcm" P3S_FW_ALT_DIR="${c12}/fw/alt" \
+         run_pcie_init "${c12}" --select-fw c1-semco 2>&1)
+rc=$?
+if [ "${rc}" -eq 6 ] && grep -q 'refusing --select-fw at stage 7' "${c12}/pcie.log"; then
+    ok "case 12c (negative control, --select-fw at stage 7): exited rc=6"
+else
+    bad "case 12c failed (rc=${rc}): $(cat "${c12}/pcie.log" 2>/dev/null || true) ${out12c}"
+fi
+
 echo ""
 echo "### host test limitations (cannot be observed without p3s hardware):"
 echo "###   - real Exynos2100 PCIe0 power/clocks/PHY/PERST/DBI/ASPM hardware transitions"

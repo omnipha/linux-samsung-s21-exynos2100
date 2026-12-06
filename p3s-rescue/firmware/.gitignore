@@ -1,0 +1,5 @@
+# Proprietary / board-specific WLAN firmware and NVRAM must never be committed.
+# Place verified local SM-G998B (p3s) inputs under p3s-rescue/firmware/p3s/ for packaging only.
+*
+!.gitignore
+!README.md
