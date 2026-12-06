@@ -35,9 +35,15 @@
 #define EXYNOS_S2MPU_LOW_RAM_PAGES	((EXYNOS_S2MPU_LOW_RAM_END - \
 					  EXYNOS_S2MPU_LOW_RAM_BASE) / \
 					 EXYNOS_S2MPU_GRANULE)
+#define EXYNOS_S2MPU_HIGH_RAM_BASE	0x880000000ULL
+#define EXYNOS_S2MPU_HIGH_RAM_END	0xc00000000ULL
+#define EXYNOS_S2MPU_HIGH_RAM_PAGES	((EXYNOS_S2MPU_HIGH_RAM_END - \
+					  EXYNOS_S2MPU_HIGH_RAM_BASE) / \
+					 EXYNOS_S2MPU_GRANULE)
 
 static DEFINE_SPINLOCK(brcmf_s2mpu_lock);
-static u32 brcmf_s2mpu_refs[EXYNOS_S2MPU_LOW_RAM_PAGES];
+static u16 brcmf_s2mpu_low_refs[EXYNOS_S2MPU_LOW_RAM_PAGES];
+static u16 brcmf_s2mpu_high_refs[EXYNOS_S2MPU_HIGH_RAM_PAGES];
 
 static bool brcmf_s2mpu_required(struct device *dev)
 {
@@ -78,11 +84,23 @@ static int brcmf_s2mpu_bounds(dma_addr_t dma_addr, size_t size,
 	*first = round_down(dma_addr, (dma_addr_t)EXYNOS_S2MPU_GRANULE);
 	*last = round_up(end, (u64)EXYNOS_S2MPU_GRANULE);
 
-	if (*first < EXYNOS_S2MPU_LOW_RAM_BASE ||
-	    *last > EXYNOS_S2MPU_LOW_RAM_END)
-		return -ERANGE;
+	if ((*first >= EXYNOS_S2MPU_LOW_RAM_BASE &&
+	     *last <= EXYNOS_S2MPU_LOW_RAM_END) ||
+	    (*first >= EXYNOS_S2MPU_HIGH_RAM_BASE &&
+	     *last <= EXYNOS_S2MPU_HIGH_RAM_END))
+		return 0;
 
-	return 0;
+	return -ERANGE;
+}
+
+static u16 *brcmf_s2mpu_ref(dma_addr_t addr)
+{
+	if (addr >= EXYNOS_S2MPU_LOW_RAM_BASE && addr < EXYNOS_S2MPU_LOW_RAM_END)
+		return &brcmf_s2mpu_low_refs[(addr - EXYNOS_S2MPU_LOW_RAM_BASE) /
+					     EXYNOS_S2MPU_GRANULE];
+
+	return &brcmf_s2mpu_high_refs[(addr - EXYNOS_S2MPU_HIGH_RAM_BASE) /
+				      EXYNOS_S2MPU_GRANULE];
 }
 
 static int brcmf_s2mpu_grant(struct device *dev, dma_addr_t dma_addr,
@@ -93,7 +111,7 @@ static int brcmf_s2mpu_grant(struct device *dev, dma_addr_t dma_addr,
 	dma_addr_t addr;
 	unsigned long flags;
 	unsigned long hvc_ret;
-	u32 index;
+	u16 *ref;
 	int ret;
 
 	ret = brcmf_s2mpu_bounds(dma_addr, size, &first, &last);
@@ -105,13 +123,12 @@ static int brcmf_s2mpu_grant(struct device *dev, dma_addr_t dma_addr,
 
 	spin_lock_irqsave(&brcmf_s2mpu_lock, flags);
 	for (addr = first; addr < last; addr += EXYNOS_S2MPU_GRANULE) {
-		index = (addr - EXYNOS_S2MPU_LOW_RAM_BASE) /
-			EXYNOS_S2MPU_GRANULE;
-		if (brcmf_s2mpu_refs[index] == U32_MAX) {
+		ref = brcmf_s2mpu_ref(addr);
+		if (*ref == U16_MAX) {
 			ret = -EOVERFLOW;
 			goto rollback;
 		}
-		if (!brcmf_s2mpu_refs[index]) {
+		if (!*ref) {
 			hvc_ret = brcmf_s2mpu_hvc(addr,
 						  EXYNOS_S2MPU_READ_WRITE);
 			if (hvc_ret) {
@@ -123,7 +140,7 @@ static int brcmf_s2mpu_grant(struct device *dev, dma_addr_t dma_addr,
 				goto rollback;
 			}
 		}
-		brcmf_s2mpu_refs[index]++;
+		(*ref)++;
 	}
 	spin_unlock_irqrestore(&brcmf_s2mpu_lock, flags);
 
@@ -133,10 +150,9 @@ static int brcmf_s2mpu_grant(struct device *dev, dma_addr_t dma_addr,
 rollback:
 	while (addr > first) {
 		addr -= EXYNOS_S2MPU_GRANULE;
-		index = (addr - EXYNOS_S2MPU_LOW_RAM_BASE) /
-			EXYNOS_S2MPU_GRANULE;
-		brcmf_s2mpu_refs[index]--;
-		if (!brcmf_s2mpu_refs[index])
+		ref = brcmf_s2mpu_ref(addr);
+		(*ref)--;
+		if (!*ref)
 			brcmf_s2mpu_hvc(addr, EXYNOS_S2MPU_NO_ACCESS);
 	}
 	spin_unlock_irqrestore(&brcmf_s2mpu_lock, flags);
@@ -151,7 +167,7 @@ static void brcmf_s2mpu_revoke(struct device *dev, dma_addr_t dma_addr,
 	dma_addr_t addr;
 	unsigned long flags;
 	unsigned long hvc_ret;
-	u32 index;
+	u16 *ref;
 	int ret;
 
 	ret = brcmf_s2mpu_bounds(dma_addr, size, &first, &last);
@@ -163,23 +179,22 @@ static void brcmf_s2mpu_revoke(struct device *dev, dma_addr_t dma_addr,
 
 	spin_lock_irqsave(&brcmf_s2mpu_lock, flags);
 	for (addr = first; addr < last; addr += EXYNOS_S2MPU_GRANULE) {
-		index = (addr - EXYNOS_S2MPU_LOW_RAM_BASE) /
-			EXYNOS_S2MPU_GRANULE;
-		if (!brcmf_s2mpu_refs[index]) {
+		ref = brcmf_s2mpu_ref(addr);
+		if (!*ref) {
 			dev_warn(dev, "unbalanced S2MPU revoke for %pad\n",
 				 &addr);
 			continue;
 		}
 
-		brcmf_s2mpu_refs[index]--;
-		if (!brcmf_s2mpu_refs[index]) {
+		(*ref)--;
+		if (!*ref) {
 			hvc_ret = brcmf_s2mpu_hvc(addr,
 						  EXYNOS_S2MPU_NO_ACCESS);
 			if (hvc_ret) {
 				dev_err(dev,
 					"S2MPU revoke failed for %pad: 0x%lx\n",
 					&addr, hvc_ret);
-				brcmf_s2mpu_refs[index]++;
+				(*ref)++;
 			}
 		}
 	}

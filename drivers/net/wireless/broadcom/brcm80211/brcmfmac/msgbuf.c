@@ -49,7 +49,7 @@
 #define MSGBUF_TYPE_LPBK_DMAXFER_CMPLT		0x14
 
 #define NR_TX_PKTIDS				2048
-#define NR_RX_PKTIDS				1024
+#define NR_RX_PKTIDS				4096
 
 #define BRCMF_IOCTL_REQ_PKTID			0xFFFE
 
@@ -1004,6 +1004,10 @@ static u32 brcmf_msgbuf_rxbuf_data_post(struct brcmf_msgbuf *msgbuf, u32 count)
 					     MSGBUF_TYPE_RXBUF_POST, 0, pktid);
 
 		address = (u64)physaddr;
+		if (!msgbuf->rxbufpost && !i)
+			dev_info(drvr->bus_if->dev,
+				 "msgbuf first rxbuf dma=%pad len=%u\n",
+				 &physaddr, pktlen);
 		rx_bufpost->data_buf_len = cpu_to_le16((u16)pktlen);
 		rx_bufpost->data_buf_addr.high_addr =
 			cpu_to_le32(address >> 32);
@@ -1645,7 +1649,12 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 		goto fail;
 
 	msgbuf->rx_dataoffset = if_msgbuf->rx_dataoffset;
-	msgbuf->max_rxbufpost = if_msgbuf->max_rxbufpost;
+	/*
+	 * Keep RX data buffer posting comfortably inside Ring 1 (h2drx) depth
+	 * and NR_RX_PKTIDS so control-response and event rings are never starved.
+	 */
+	msgbuf->max_rxbufpost = min_t(u16, if_msgbuf->max_rxbufpost,
+				      BRCMF_H2D_MSGRING_RXPOST_SUBMIT_MAX_ITEM / 2);
 
 	msgbuf->max_ioctlrespbuf = BRCMF_MSGBUF_MAX_IOCTLRESPBUF_POST;
 	msgbuf->max_eventbuf = BRCMF_MSGBUF_MAX_EVENTBUF_POST;
@@ -1668,6 +1677,8 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 	brcmf_dbg(MSGBUF, "Feeding buffers, rx data %d, rx event %d, rx ioctl resp %d\n",
 		  msgbuf->max_rxbufpost, msgbuf->max_eventbuf,
 		  msgbuf->max_ioctlrespbuf);
+	brcmf_msgbuf_rxbuf_ioctlresp_post(msgbuf);
+	brcmf_msgbuf_rxbuf_event_post(msgbuf);
 	count = 0;
 	do {
 		brcmf_msgbuf_rxbuf_data_fill(msgbuf);
@@ -1677,8 +1688,12 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 			break;
 		count++;
 	} while (count < 10);
-	brcmf_msgbuf_rxbuf_event_post(msgbuf);
-	brcmf_msgbuf_rxbuf_ioctlresp_post(msgbuf);
+
+	dev_info(drvr->bus_if->dev,
+		 "msgbuf attached: ioctbuf=%pad max_rxbufpost=%u rxbufpost=%u eventbuf=%u ioctlresp=%u\n",
+		 &msgbuf->ioctbuf_handle, msgbuf->max_rxbufpost,
+		 msgbuf->rxbufpost, msgbuf->cur_eventbuf,
+		 msgbuf->cur_ioctlrespbuf);
 
 	INIT_WORK(&msgbuf->flowring_work, brcmf_msgbuf_flowring_worker);
 	spin_lock_init(&msgbuf->flowring_work_lock);

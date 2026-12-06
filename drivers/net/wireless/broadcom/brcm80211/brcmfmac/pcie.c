@@ -2011,7 +2011,6 @@ brcmf_pcie_init_share_ram_info(struct brcmf_pciedev_info *devinfo,
 			       0x00000100 | /* HOSTCAP_H2D_VALID_PHASE */
 			       0x00000400 | /* HOSTCAP_H2D_ENABLE_HOSTRDY */
 			       0x00001000 | /* HOSTCAP_DS_NO_OOB_DW */
-			       0x00020000 | /* HOSTCAP_EXTENDED_TRAP_DATA */
 			       0x00800000;  /* HOSTCAP_UR_FW_NO_TRAP */
 
 		brcmf_pcie_write_tcm32(devinfo, sharedram_addr + 84, host_cap);
@@ -2641,6 +2640,13 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 	init_waitqueue_head(&devinfo->mbdata_resp_wait);
 
 	if (devinfo->ci->chip == BRCM_CC_4389_CHIP_ID) {
+		dev_info(&devinfo->pdev->dev,
+			 "BCM4389 DMA addrs: scratch=%pad idxbuf=%pad h2dctl=%pad h2drx=%pad d2hctl=%pad\n",
+			 &devinfo->shared.scratch_dmahandle,
+			 &devinfo->idxbuf_dmahandle,
+			 &devinfo->shared.commonrings[0]->dma_handle,
+			 &devinfo->shared.commonrings[1]->dma_handle,
+			 &devinfo->shared.commonrings[2]->dma_handle);
 		brcmf_pcie_hostready(devinfo);
 		devinfo->hostready_sent = true;
 	}
@@ -2888,12 +2894,18 @@ brcmf_pcie_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	brcmf_dbg(PCIE, "Enter %x:%x\n", pdev->vendor, pdev->device);
 
 	if (pdev->device == BRCM_PCIE_4389_DEVICE_ID) {
-		ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(32));
+		/*
+		 * Exynos 2100 PCIE_GEN2 S2MPU covers both low (0x80000000..) and
+		 * high (0x880000000..) DRAM within a 36-bit physical window; using
+		 * 36-bit DMA avoids bouncing SKBs through 32-bit SWIOTLB.
+		 */
+		ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(36));
 		if (ret) {
-			pci_err(pdev, "BCM4389 32-bit DMA mask failed: %d\n",
+			pci_err(pdev, "BCM4389 36-bit DMA mask failed: %d\n",
 				ret);
 			return ret;
 		}
+		dma_set_seg_boundary(&pdev->dev, DMA_BIT_MASK(36));
 	}
 
 	ret = -ENOMEM;

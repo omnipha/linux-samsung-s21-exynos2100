@@ -1101,13 +1101,17 @@ if grep -q 'BRCM_PCIE_4389_DEVICE_ID.*0x4441' "${REPO_DIR}/drivers/net/wireless/
    && grep -q 'BRCMF_PCIE_BAR1_WINDOW.*0x84' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q 'brcmf_pcie_tcm_win_locked' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q 'bus_if->drvr->bus_reset.func' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.c" \
-   && grep -q 'DMA_BIT_MASK(32)' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && grep -q 'DMA_BIT_MASK(36)' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && grep -q 'dma_set_seg_boundary.*DMA_BIT_MASK(36)' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q 'sharedram_addr + 84' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q '0x00000100' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && ! grep -q '0x00020000' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q 'devinfo->shared.version < 6' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q 'hostready_sent' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q 'BRCMF_COMMONRING_H2D_PHASE_BIT' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/commonring.h" \
    && grep -q 'brcmf_msgbuf_set_h2d_cmn_hdr' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c" \
+   && grep -q 'NR_RX_PKTIDS[[:space:]]*4096' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/msgbuf.c" \
+   && grep -q 'EXYNOS_S2MPU_HIGH_RAM_BASE' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/s2mpu.c" \
    && grep -q 'exynos2100_pcie_reset_ep' "${REPO_DIR}/drivers/pci/controller/dwc/pci-exynos.c" \
    && grep -q '0xc6000100UL' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/s2mpu.c" \
    && grep -q 'EXYNOS_S2MPU_PCIE_GEN2_IDX.*7UL' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/s2mpu.c"; then
