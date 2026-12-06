@@ -251,6 +251,20 @@ if grep -q "ufshcd_is_write_cdb" "${REPO_DIR}/drivers/ufs/core/ufshcd.c" \
 else
 	bad "missing samsung,ufs-read-only write-blocking guard"
 fi
+if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1]).read()
+for sym in ("CLK_GOUT_CMU_HSI0_USB31DRD", "CLK_GOUT_CMU_HSI0_DPGTC",
+            "CLK_GOUT_CMU_PERIC0_IP0", "CLK_GOUT_CMU_PERIC0_IP1"):
+    m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
+    if not m or "CLK_IS_CRITICAL" not in m.group(0):
+        sys.exit(1)
+PYEOF
+then
+	ok "CMU_TOP USB/PERIC0 IP gates marked CLK_IS_CRITICAL"
+else
+	bad "CMU_TOP USB/PERIC0 IP gates missing CLK_IS_CRITICAL"
+fi
 
 section "p3s-flash-boot host simulation (v12)"
 FLASH_SIM=$(mktemp -d)
