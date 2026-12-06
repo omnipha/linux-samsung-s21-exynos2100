@@ -1,6 +1,9 @@
 # Exynos2100 PCIe0 post-USB-SSH stage activation library (sourced, POSIX sh).
 #
 # Advances /sys/bus/platform/devices/113b0000.pcie/stage sequentially from
+# (symlink to /sys/devices/platform/soc@0/113b0000.pcie/stage; note that
+# /sys/devices/platform/113b0000.pcie does not exist because pcie@113b0000
+# resides under soc@0 in exynos2100.dtsi)
 # its current stage (0..7) through P3S_PCIE_TARGET (default 7), verifying
 # each stage via sysfs readback and stopping visibly on the first error.
 #
@@ -108,6 +111,45 @@ p3s_pcie_list_pci_devs() {
 		_devs="${_devs:+${_devs} }${_entry}"
 	done
 	printf '%s' "${_devs}"
+}
+
+p3s_pcie_status() {
+	_dev="${P3S_PCIE_DEV}"
+	_stage_file="${_dev}/stage"
+	_status_file="${_dev}/status"
+	_real_dev=""
+	if command -v readlink >/dev/null 2>&1; then
+		_real_dev=$(readlink -f "${_dev}" 2>/dev/null || true)
+	fi
+
+	printf 'dev=%s\n' "${_dev}"
+	[ -n "${_real_dev}" ] && printf 'real_dev=%s\n' "${_real_dev}"
+	printf 'stage_path=%s\n' "${_stage_file}"
+
+	if [ ! -d "${_dev}" ]; then
+		printf 'present=0\n'
+		return 2
+	fi
+	printf 'present=1\n'
+
+	if [ ! -r "${_stage_file}" ]; then
+		printf 'stage=unreadable\n'
+		return 3
+	fi
+	_cur=$(tr -d ' \t\r\n' < "${_stage_file}" 2>/dev/null || true)
+	_st=$(p3s_pcie_read_status_attr "${_status_file}")
+	_pcis=$(p3s_pcie_list_pci_devs)
+	_wlans=$(p3s_pcie_list_wlans)
+
+	printf 'stage=%s\n' "${_cur:-empty}"
+	[ -n "${_st}" ] && printf 'kernel_status=%s\n' "${_st}"
+	printf 'pci=%s\n' "${_pcis:-none}"
+	printf 'net=%s\n' "${_wlans:-none}"
+	if [ -n "${P3S_PCIE_STATE_FILE}" ] && [ -r "${P3S_PCIE_STATE_FILE}" ]; then
+		printf 'state_file=%s\n' "${P3S_PCIE_STATE_FILE}"
+		sed 's/^/  /' "${P3S_PCIE_STATE_FILE}" 2>/dev/null || true
+	fi
+	return 0
 }
 
 p3s_pcie_activate() {

@@ -4,17 +4,27 @@
 # /usr/sbin/p3s-pcie-init: bounded, idempotent Exynos2100 PCIe0 stage 1..7
 # activation helper for p3s (issue #52).
 #
-# Usage: p3s-pcie-init [--target N]
+# Usage: p3s-pcie-init [--status | --target N]
+#   --status     print current Exynos2100 PCIe0 stage/status, PCI IDs, and netdevs (read-only)
 #   --target N   advance sequentially from current stage up to N (1..7, default 7)
+#
+# Canonical sysfs path: /sys/bus/platform/devices/113b0000.pcie/stage
+# (DT parent soc@0 puts the physical directory under /sys/devices/platform/soc@0/113b0000.pcie).
 
 set -u
 
+ACTION="activate"
+
 usage() {
-	echo "Usage: p3s-pcie-init [--target 1..7]" >&2
+	echo "Usage: p3s-pcie-init [--status | --target 1..7]" >&2
 }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
+	--status)
+		ACTION="status"
+		shift
+		;;
 	--target)
 		[ $# -ge 2 ] || { usage; exit 2; }
 		export P3S_PCIE_TARGET="$2"
@@ -40,4 +50,8 @@ fi
 
 # shellcheck source=/dev/null
 . "${PCIE_LIB}"
-p3s_pcie_activate
+if [ "${ACTION}" = "status" ]; then
+	p3s_pcie_status
+else
+	p3s_pcie_activate
+fi

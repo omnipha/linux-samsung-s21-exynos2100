@@ -933,9 +933,23 @@ fi
 rm -rf "${SW_SIM}"
 
 section "Exynos2100 PCIe0 staged bring-up (#52)"
-for sym in CONFIG_PCI CONFIG_PCI_MSI CONFIG_PCIEPORTBUS CONFIG_PCI_EXYNOS; do
+for sym in CONFIG_PCI CONFIG_PCI_MSI CONFIG_PCIEPORTBUS CONFIG_PCI_EXYNOS \
+	   CONFIG_CFG80211 CONFIG_BRCMFMAC CONFIG_BRCMFMAC_PCIE; do
 	require_cfg "${sym#CONFIG_}" y
 done
+if grep -q 'BRCM_PCIE_4389_DEVICE_ID.*0x4441' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h" \
+   && grep -q 'BRCM_CC_4389_CHIP_ID.*0x4389' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h" \
+   && grep -q 'BRCM_CC_4389_CHIP_ID' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c" \
+   && grep -q 'BRCM_PCIE_4389_DEVICE_ID' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c"; then
+	ok "brcmfmac maps 14e4:4441 / BCM4389 (0x4389, RAM 0x200000, legacy INTx)"
+else
+	bad "brcmfmac missing 14e4:4441 / BCM4389 mappings"
+fi
+if grep -q ' --status)' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init"; then
+	ok "p3s-pcie-init supports --status"
+else
+	bad "p3s-pcie-init missing --status"
+fi
 for node in 'pcie@113b0000' 'samsung,exynos2100-pcie' 'regulator-wlan' \
 	    'pcie0-clkreq-pins' 'pcie0-perst-pins' 'cfg-wlanen-pins' \
 	    '0x21000000'; do
@@ -956,7 +970,7 @@ if grep -q 'EXYNOS2100_CLK_GATE_MANUAL' "${REPO_DIR}/drivers/pci/controller/dwc/
 else
 	bad "pci-exynos missing GATE_MANUAL or PCIE_L12ERR_CTRL handling"
 fi
-for sym in exynos_pcie_probe dw_pcie_host_scan_bus dw_pcie_host_finish_probe dw_pcie_host_bind_endpoints; do
+for sym in exynos_pcie_probe dw_pcie_host_scan_bus dw_pcie_host_finish_probe dw_pcie_host_bind_endpoints brcmf_pcie_probe; do
 	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
 		ok "vmlinux has ${sym}"
 	else

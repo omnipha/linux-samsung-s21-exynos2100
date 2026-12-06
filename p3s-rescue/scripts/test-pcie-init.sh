@@ -368,6 +368,32 @@ else
     bad "case 10c failed: ${SH_BIN##*/} -n syntax error"
 fi
 
+# Case 11: --status (positive read-only report + negative missing-device control)
+c11="${TEST_TMP}/case11"
+setup_case "${c11}" 6
+mkdir -p "${c11}/sys/bus/pci/devices/0000:01:00.0" "${c11}/sys/class/net/wlan0"
+printf '0x14e4\n' > "${c11}/sys/bus/pci/devices/0000:01:00.0/vendor"
+printf '0x4441\n' > "${c11}/sys/bus/pci/devices/0000:01:00.0/device"
+out11=$(run_pcie_init "${c11}" --status 2>&1)
+rc=$?
+if [ "${rc}" -eq 0 ] \
+   && printf '%s\n' "${out11}" | grep -q '^stage=6$' \
+   && printf '%s\n' "${out11}" | grep -q '^pci=0000:01:00.0(0x14e4:0x4441)$' \
+   && printf '%s\n' "${out11}" | grep -q '^net=wlan0$'; then
+    ok "case 11a (positive, --status): prints stage, PCI ID, and wlan0 non-destructively"
+else
+    bad "case 11a failed (rc=${rc}): ${out11}"
+fi
+
+rm -rf "${c11}/sys/bus/platform/devices/113b0000.pcie"
+out11b=$(run_pcie_init "${c11}" --status 2>&1)
+rc=$?
+if [ "${rc}" -eq 2 ] && printf '%s\n' "${out11b}" | grep -q '^present=0$'; then
+    ok "case 11b (negative control, --status missing device): exited rc=2 with present=0"
+else
+    bad "case 11b failed (rc=${rc}): ${out11b}"
+fi
+
 echo ""
 echo "### host test limitations (cannot be observed without p3s hardware):"
 echo "###   - real Exynos2100 PCIe0 power/clocks/PHY/PERST/DBI/ASPM hardware transitions"
