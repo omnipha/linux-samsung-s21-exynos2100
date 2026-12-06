@@ -256,3 +256,46 @@ Observed host dry-run against `v12-boot-writer/boot.img` (`67108864` B, SHA-256 
 2. **Negative path (`PARTNAME=recovery`)**:
    - Changed `uevent` to `PARTNAME=recovery` and re-ran `p3s-flash-boot`.
    - Result: rejected immediately with `FAIL: refusing target PARTNAME='recovery' (must be strictly 'boot')`, exited `1`.
+
+---
+
+## Recovery Path Back to TWRP & Rollback to `v5-boot-usb`
+
+If a `v12-boot-writer` boot shows no USB (`18d1:4ee2` absent on host):
+
+### 1. Hardware Key Combo Back to TWRP (Primary Path Without USB)
+
+- **Key hardware / DT mapping**: `arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:38-57` defines `Volume Down` (`gpa0 4`, `KEY_VOLUMEDOWN`) and `Volume Up` (`gpa0 3`, `KEY_VOLUMEUP`); the `SM-G998B` (`p3s`) side key is `Power` (no separate Bixby button).
+- **Verified `mb011` key sequence** (documented in `phone-second-life/devices/mb011/tastenkombis-usb-modes.md:7-15`, matching `phone-second-life-data/mb011/images/v2-usb-fbcon/RESULT.txt:7-8` and `recovery/RESEARCH-REPORT.md:26,64`):
+  1. Keep the USB-C cable plugged in.
+  2. Hold **`Vol Down + Power`** for ~7 s until the display turns black (forced hardware reset).
+  3. Release both keys and **immediately hold `Vol Up + Power`** until TWRP (`18d1:6860`, `adb` state `recovery`) appears.
+- **Why single combos fail when mainline is running**:
+  - Holding `Vol Up + Power` alone while mainline Linux is running has no effect (`tastenkombis-usb-modes.md:10`).
+  - Holding `Vol Down + Power` continuously reboots back into `boot` rather than TWRP (`tastenkombis-usb-modes.md:11`).
+  - Automatic fallback to TWRP only occurred when the kernel failed to start at all (`v2-usb-fbcon`, `v2-usb-fbcon/RESULT.txt:1-3`); once a kernel starts (`v5`, `v12`), `boot` is retried unless the recovery key combo or PMU recovery token is set.
+
+### 2. PMU `syscon-reboot-mode` Path (`0x80c = 0x12345604`)
+
+- **Mechanism in repo**:
+  - `arch/arm64/boot/dts/exynos/exynos2100.dtsi:662-695` configures `pmu_system_controller@15860000` with:
+    - `syscon-reboot` (`offset = <0x3c00>`, `mask = <0x2>`, `value = <0x2>`)
+    - `syscon-reboot-mode` (`offset = <0x80c>`, `mode-normal = <0x12345600>`, `mode-download = <0x12345601>`, `mode-recovery = <0x12345604>`, `mode-bootloader = <0x1234560d>`)
+  - These offsets and tokens match `parts-twrp-20261205/dtbo.img` (entries `0` and `7`: `sec-reboot { panic-inform = <0x80c>; magic-inform = <0x808>; }`), `x_twrp370/recovery.img` `recovery_dtbo`, and `android_kernel_samsung_universal2100/drivers/samsung/sec_reboot.c:90-104,364-365` (`SEC_RESET_REASON_RECOVERY = 0x12345604`).
+  - `p3s-rescue/initramfs/usr/sbin/p3s-reboot-recovery:1-10` invokes `p3s-rescue/src/p3s-reboot-mode.c:14-24`, which calls `sync()` and `syscall(SYS_reboot, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_RESTART2, "recovery")`. `reboot_mode_notify()` (`drivers/power/reset/reboot-mode.c:104-116`) + `syscon_reboot_mode_write()` (`drivers/power/reset/syscon-reboot-mode.c:23-37`) writes `0x12345604` to PMU offset `0x80c`, then `syscon_restart_handle()` (`drivers/power/reset/syscon-reboot.c:38-64`) asserts `0x3c00` bit `1`.
+- **Scope / limit when USB is down**:
+  - Without USB (`18d1:4ee2` / `ttyACM0` / SSH), `p3s-reboot-recovery` cannot be invoked remotely (only via `/dev/console` if an interactive local shell + input device is available, untested on `v12`).
+  - A kernel panic reboot (`panic=10`, `arch/arm64/configs/p3s_rescue_defconfig:28`) calls `emergency_restart()` with `cmd == NULL`, which triggers `syscon-reboot` (`0x3c00`) **without** writing `mode-recovery` (`0x12345604`) to `0x80c`. Use the hardware key combo above when USB is absent.
+- **TWRP `ramoops` compatibility**:
+  - `TWRP 3.7.0` (`x_twrp370/recovery.img` `dtb` and `android_kernel_samsung_universal2100/arch/arm64/boot/dts/exynos/exynos2100.dts:8952-8957`) uses `ramoops@8f000000` (`reg = <0x00 0x8f000000 0x40000>`, `record-size = <0x20000>`, `pmsg-size = <0x20000>`), matching `arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:211-217` and `CONFIG_CMDLINE` (`arch/arm64/configs/p3s_rescue_defconfig:28`). After returning to TWRP via the hardware key combo, inspect `/sys/fs/pstore` with [`p3s-rescue/scripts/measure-twrp.sh`](../scripts/measure-twrp.sh).
+
+### 3. Restoring `v5-boot-usb` (`c9b86def...`) via TWRP/`adb` Is Sufficient
+
+- **`v12-boot-writer` modifies only `boot` (`sda13`)**:
+  - `pit/pit.txt:346-389,496-508` defines `BOOT` (`sda13`, `16384` x `4096` B = `67108864` B) separately from `DTBO`, `VENDOR_BOOT`, `RECOVERY` (`sda15`), and `VBMETA` (`sda23`).
+  - `v12-boot-writer` embeds its own DTB (`CONFIG_BUILTIN_DTB_FORCE=y`) and initramfs (`CONFIG_INITRAMFS_FORCE=y`, `p3s_rescue_defconfig:22-23,30-33`) inside `boot.img`; flashing `v12` touches `boot` only (`v12-boot-writer/FLASH-REQUEST.txt:4`).
+  - During boot, `p3s-rescue/initramfs/init:24-32,150-154` mounts only virtual filesystems (`proc`, `sysfs`, `devtmpfs`, `devpts`, `tmpfs`, `configfs`, `pstore`) and never mounts or writes UFS partitions; `p3s-rescue/initramfs/usr/sbin/p3s-flash-boot:58-86` is only invoked manually and hard-enforces `PARTNAME == "boot"`.
+  - On `mb011`, `recovery` (`70ba6ba84224e2fba903f3e97db40384bb1a0ed7c9c1c37c28ba65c251701cc5`, TWRP 3.7.0) and `vbmeta` (`61c0116ccf43b61dcab3815ede70ebece6517a5886727976fc7fb9a46a91c0bb`, verification disabled) remain untouched (`phone-second-life/devices/mb011/README.md:14`, `v5-boot-usb/RESULT.txt:1`).
+- **Rollback image verified on host**:
+  - `phone-second-life-data/mb011/images/v5-boot-usb/boot.img` is `67108864` B, SHA-256 `c9b86def8dbdb7ade2c716774d9b8423bb16080175ee9b747637bfca5330da36` (`v5-boot-usb/SHA256SUMS`: `boot.img: OK`), self-contained (header v3 with embedded DTB + initramfs), and previously measured working on `mb011` (`18d1:4ee2`, `ttyACM0`, NCM `172.16.42.2`, SSH OK, `v5-boot-usb/RESULT.txt:7`).
+  - Writing `v5-boot-usb/boot.img` back to the `boot` partition (`/dev/block/platform/13100000.ufs/by-name/boot` per `x_twrp370/recovery.img` `init.recovery.exynos2100.rc` / `measure-twrp.sh:137-154`) and verifying its `sha256sum` equals `c9b86def8dbdb7ade2c716774d9b8423bb16080175ee9b747637bfca5330da36` restores the prior working `boot` state without reflashing `recovery`, `vbmeta`, `dtbo`, or `vendor_boot`.
