@@ -1,0 +1,123 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+#
+# /usr/sbin/p3s-touch-probe: read-only diagnostic for S6SY792 touchscreen (#12)
+# Reports dmesg axis check, /proc/interrupts s6sy761 counter, sysfs devid/irq_count,
+# s2dos05 regulators, and optional --watch N IRQ delta check during finger test.
+#
+# Usage: p3s-touch-probe [--watch SECS]
+
+set -u
+
+WATCH_SECS="0"
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--watch)
+		[ $# -ge 2 ] || { echo "Usage: p3s-touch-probe [--watch SECS]" >&2; exit 2; }
+		WATCH_SECS="$2"
+		shift 2
+		;;
+	-h|--help)
+		echo "Usage: p3s-touch-probe [--watch SECS]"
+		exit 0
+		;;
+	*)
+		echo "p3s-touch-probe: unknown argument: $1" >&2
+		exit 2
+		;;
+	esac
+done
+
+case "${WATCH_SECS}" in
+	''|*[!0-9]*) echo "p3s-touch-probe: invalid --watch seconds: ${WATCH_SECS}" >&2; exit 2 ;;
+esac
+
+DMESG_CMD="${P3S_TOUCH_DMESG_CMD:-dmesg}"
+PROC_IRQS="${P3S_TOUCH_PROC_IRQS:-/proc/interrupts}"
+PROC_INPUT="${P3S_TOUCH_PROC_INPUT:-/proc/bus/input/devices}"
+I2C_DIR="${P3S_TOUCH_I2C_DIR:-/sys/bus/i2c/devices}"
+REG_DIR="${P3S_TOUCH_REG_DIR:-/sys/class/regulator}"
+
+read_proc_irq_sum() {
+	if [ -r "${PROC_IRQS}" ]; then
+		awk '/s6sy761/ { s=0; for (i=2; i<=NF; i++) if ($i ~ /^[0-9]+$/) s+=$i; else break; print s; found=1; exit } END { if (!found) print -1 }' "${PROC_IRQS}" 2>/dev/null
+	else
+		echo -1
+	fi
+}
+
+find_touch_sysfs() {
+	for d in "${I2C_DIR}"/*-0048; do
+		[ -d "${d}" ] || continue
+		echo "${d}"
+		return 0
+	done
+	return 1
+}
+
+SYSFS_DEV=$(find_touch_sysfs || true)
+
+DMESG_OUT=$("${DMESG_CMD}" 2>/dev/null || true)
+AXIS_WARN=0
+if printf '%s\n' "${DMESG_OUT}" | grep -q 'the axis have not been set'; then
+	AXIS_WARN=1
+fi
+
+echo "=== p3s Touch Probe (#12) ==="
+echo "sysfs_dev=${SYSFS_DEV:-absent}"
+echo "axis_warning_present=${AXIS_WARN}"
+printf '%s\n' "${DMESG_OUT}" | grep -iE 's6sy761|s2dos05|105d0000|10560000' || true
+
+if [ -n "${SYSFS_DEV}" ]; then
+	for attr in devid irq_count event_count; do
+		if [ -r "${SYSFS_DEV}/${attr}" ]; then
+			printf 'sysfs.%s=%s\n' "${attr}" "$(tr -d '\r\n' < "${SYSFS_DEV}/${attr}" 2>/dev/null)"
+		fi
+	done
+fi
+
+if [ -r "${PROC_IRQS}" ]; then
+	grep -E 's6sy761|105d0000|10560000' "${PROC_IRQS}" || true
+fi
+
+if [ -r "${PROC_INPUT}" ]; then
+	awk '/Name="s6sy761"/,/^$/' "${PROC_INPUT}" || true
+fi
+
+if [ -d "${REG_DIR}" ]; then
+	for r in "${REG_DIR}"/*; do
+		[ -d "${r}" ] || continue
+		rname=$(tr -d '\r\n' < "${r}/name" 2>/dev/null || printf '%s' "${r##*/}")
+		case "${rname}" in
+		*tsp*|*s2dos05*|*ldo2*|*ldo3*)
+			rst=$([ -r "${r}/state" ] && tr -d '\r\n' < "${r}/state" 2>/dev/null || echo "unknown")
+			ruv=$([ -r "${r}/microvolts" ] && tr -d '\r\n' < "${r}/microvolts" 2>/dev/null || echo "unknown")
+			printf 'regulator.%s=state:%s microvolts:%s\n' "${rname}" "${rst}" "${ruv}"
+			;;
+		esac
+	done
+fi
+
+IRQ_BEFORE=$(read_proc_irq_sum)
+SYS_IRQ_BEFORE="0"
+[ -n "${SYSFS_DEV}" ] && [ -r "${SYSFS_DEV}/irq_count" ] && SYS_IRQ_BEFORE=$(tr -d '\r\n' < "${SYSFS_DEV}/irq_count" 2>/dev/null || echo 0)
+echo "proc_irq_before=${IRQ_BEFORE}"
+echo "sysfs_irq_before=${SYS_IRQ_BEFORE}"
+
+if [ "${WATCH_SECS}" -gt 0 ]; then
+	echo "watching ${WATCH_SECS}s for touch IRQs..."
+	sleep "${WATCH_SECS}"
+	IRQ_AFTER=$(read_proc_irq_sum)
+	SYS_IRQ_AFTER="0"
+	[ -n "${SYSFS_DEV}" ] && [ -r "${SYSFS_DEV}/irq_count" ] && SYS_IRQ_AFTER=$(tr -d '\r\n' < "${SYSFS_DEV}/irq_count" 2>/dev/null || echo 0)
+	IRQ_DELTA=$((IRQ_AFTER - IRQ_BEFORE))
+	SYS_IRQ_DELTA=$((SYS_IRQ_AFTER - SYS_IRQ_BEFORE))
+	echo "proc_irq_after=${IRQ_AFTER}"
+	echo "proc_irq_delta=${IRQ_DELTA}"
+	echo "sysfs_irq_after=${SYS_IRQ_AFTER}"
+	echo "sysfs_irq_delta=${SYS_IRQ_DELTA}"
+	[ "${AXIS_WARN}" -eq 0 ] && [ "${IRQ_DELTA}" -gt 0 ]
+	exit $?
+fi
+
+[ "${AXIS_WARN}" -eq 0 ]

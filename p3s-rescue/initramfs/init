@@ -101,6 +101,7 @@ try_switch_root() {
     _label_want="${P3S_ROOTFS_LABEL:-p3s-root}"
     _src_gadget_init="${P3S_GADGET_INIT_SRC:-/usr/sbin/p3s-gadget-init}"
     _src_gadget_link="${P3S_GADGET_LINK_SRC:-/etc/systemd/network/10-gadget.link}"
+    _src_touch_probe="${P3S_TOUCH_PROBE_SRC:-/usr/sbin/p3s-touch-probe}"
     _elapsed=0
     _found=0
     _target=""
@@ -166,6 +167,11 @@ try_switch_root() {
                 cp -f "${_src_gadget_link}" "${_newroot}/etc/systemd/network/10-gadget.link" 2>/dev/null || true
                 chmod 0644 "${_newroot}/etc/systemd/network/10-gadget.link" 2>/dev/null || true
             fi
+        fi
+        if [ -f "${_src_touch_probe}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-touch-probe into rootfs"
+            cp -f "${_src_touch_probe}" "${_newroot}/usr/sbin/p3s-touch-probe" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-touch-probe" 2>/dev/null || true
         fi
 
         log "switch_root: stopping rescue daemons before handing console/USB to rootfs..."
