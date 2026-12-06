@@ -526,11 +526,32 @@ struct brcmf_join_scan_params_le {
 				 */
 };
 
+#define BRCMF_MIN_JOINEXT_V1_FW_MAJOR	17
+#define BRCMF_ASSOC_HINT_BSSID_PRESENT	BIT(0)
+
+struct brcmf_assoc_params_v1_le {
+	__le16 version;
+	__le16 flags;
+	u8 bssid[ETH_ALEN];
+	__le16 bssid_cnt;
+	__le32 chanspec_num;
+	__le16 chanspec_list[1];
+};
+
 /* extended join params */
 struct brcmf_ext_join_params_le {
 	struct brcmf_ssid_le ssid_le;	/* {0, ""}: wildcard scan */
 	struct brcmf_join_scan_params_le scan_le;
 	struct brcmf_assoc_params_le assoc_le;
+};
+
+/* extended join params v1 (WLC >= 17) */
+struct brcmf_ext_join_params_v1_le {
+	__le16 version;
+	__le16 reserved;
+	struct brcmf_ssid_le ssid_le;
+	struct brcmf_join_scan_params_le scan_le;
+	struct brcmf_assoc_params_v1_le assoc_le;
 };
 
 struct brcmf_wsec_key {

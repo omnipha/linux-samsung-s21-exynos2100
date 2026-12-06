@@ -153,6 +153,8 @@ static void brcmf_feat_wlc_version_overrides(struct brcmf_pub *drv)
 
 	major = le16_to_cpu(ver.wlc_ver_major);
 	minor = le16_to_cpu(ver.wlc_ver_minor);
+	drv->wlc_ver_major = major;
+	drv->wlc_ver_minor = minor;
 
 	brcmf_dbg(INFO, "WLC version: %d.%d\n", major, minor);
 
@@ -338,7 +340,12 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
 	if (!err)
 		ifp->drvr->feat_flags |= BIT(BRCMF_FEAT_SCAN_RANDOM_MAC);
 
-	brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_FWSUP, "sup_wpa");
+	/* Samsung stock bcmdhd_101_18 on BCM4389 does not enable
+	 * BCMSUP_4WAY_HANDSHAKE; leave 4-way handshake and RSN IE construction
+	 * to userspace wpa_supplicant instead of triggering FWSUP/wsec_pmk_le.
+	 */
+	if (drvr->bus_if->chip != BRCM_CC_4389_CHIP_ID)
+		brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_FWSUP, "sup_wpa");
 	brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_SCAN_V2, "scan_ver");
 
 	brcmf_feat_wlc_version_overrides(drvr);
