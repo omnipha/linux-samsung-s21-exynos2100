@@ -526,7 +526,12 @@ struct brcmf_join_scan_params_le {
 				 */
 };
 
-#define BRCMF_MIN_JOINEXT_V1_FW_MAJOR	17
+#define BRCMF_MIN_JOINEXT_V1_FW_MAJOR		17
+#define BRCMF_MIN_JOINEXT_V1_BR2_FW_MAJOR	16
+#define BRCMF_MIN_JOINEXT_V1_BR2_FW_MINOR	1
+#define BRCMF_MIN_JOINEXT_V1_BR1_FW_MAJOR	14
+#define BRCMF_MIN_JOINEXT_V1_BR1_FW_MINOR_2	2
+#define BRCMF_MIN_JOINEXT_V1_BR1_FW_MINOR_4	4
 #define BRCMF_ASSOC_HINT_BSSID_PRESENT	BIT(0)
 
 struct brcmf_assoc_params_v1_le {
@@ -538,6 +543,12 @@ struct brcmf_assoc_params_v1_le {
 	__le16 chanspec_list[1];
 };
 
+/* used for join v1 with or without a specific bssid and channel list */
+struct brcmf_join_params_v1 {
+	struct brcmf_ssid_le ssid_le;
+	struct brcmf_assoc_params_v1_le params_le;
+};
+
 /* extended join params */
 struct brcmf_ext_join_params_le {
 	struct brcmf_ssid_le ssid_le;	/* {0, ""}: wildcard scan */
@@ -545,7 +556,7 @@ struct brcmf_ext_join_params_le {
 	struct brcmf_assoc_params_le assoc_le;
 };
 
-/* extended join params v1 (WLC >= 17) */
+/* extended join params v1 (WLC >= 17, 16.1+, 14.2, 14.4) */
 struct brcmf_ext_join_params_v1_le {
 	__le16 version;
 	__le16 reserved;

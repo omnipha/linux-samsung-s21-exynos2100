@@ -2459,28 +2459,42 @@ static void brcmf_fill_join_scan(struct brcmf_join_scan_params_le *scan_le,
 }
 
 /**
- * brcmf_fill_extjoin_fields() - populate shared v0/v1 extjoin fields.
+ * brcmf_use_join_v1() - check whether firmware uses v1 join/assoc structs.
+ * @drvr: driver public context with WLC major/minor version.
+ */
+static bool brcmf_use_join_v1(const struct brcmf_pub *drvr)
+{
+	u16 maj = drvr->wlc_ver_major;
+	u16 min = drvr->wlc_ver_minor;
+
+	return maj >= BRCMF_MIN_JOINEXT_V1_FW_MAJOR ||
+	       (maj == BRCMF_MIN_JOINEXT_V1_BR2_FW_MAJOR &&
+		min >= BRCMF_MIN_JOINEXT_V1_BR2_FW_MINOR) ||
+	       (maj == BRCMF_MIN_JOINEXT_V1_BR1_FW_MAJOR &&
+		(min == BRCMF_MIN_JOINEXT_V1_BR1_FW_MINOR_2 ||
+		 min == BRCMF_MIN_JOINEXT_V1_BR1_FW_MINOR_4));
+}
+
+/**
+ * brcmf_fill_assoc_fields() - populate shared v0/v1 SSID and assoc fields.
  * @sme: cfg80211 connection parameters.
  * @ssid_len: clamped SSID length.
  * @chanspec: target chanspec when channel is known.
  * @has_channel: true when target channel is set.
  * @ssid_le: destination SSID block.
- * @scan_le: destination scan parameter block.
  * @bssid: destination BSSID buffer.
  * @chanspec_num: destination chanspec count field.
  * @chanspec0: destination first chanspec entry.
  */
-static void brcmf_fill_extjoin_fields(struct cfg80211_connect_params *sme,
-				      u32 ssid_len, u16 chanspec,
-				      bool has_channel,
-				      struct brcmf_ssid_le *ssid_le,
-				      struct brcmf_join_scan_params_le *scan_le,
-				      u8 *bssid, __le32 *chanspec_num,
-				      __le16 *chanspec0)
+static void brcmf_fill_assoc_fields(struct cfg80211_connect_params *sme,
+				    u32 ssid_len, u16 chanspec,
+				    bool has_channel,
+				    struct brcmf_ssid_le *ssid_le,
+				    u8 *bssid, __le32 *chanspec_num,
+				    __le16 *chanspec0)
 {
 	ssid_le->SSID_len = cpu_to_le32(ssid_len);
 	memcpy(ssid_le->SSID, sme->ssid, ssid_len);
-	brcmf_fill_join_scan(scan_le, has_channel);
 	if (sme->bssid)
 		memcpy(bssid, sme->bssid, ETH_ALEN);
 	else
@@ -2506,10 +2520,13 @@ static s32 brcmf_send_extjoin(struct brcmf_if *ifp,
 			      bool has_channel, bool hint_bssid)
 {
 	struct brcmf_pub *drvr = ifp->drvr;
-	bool use_v1 = drvr->wlc_ver_major >= BRCMF_MIN_JOINEXT_V1_FW_MAJOR;
+	bool use_v1 = brcmf_use_join_v1(drvr);
 	void *buf;
 	size_t join_params_size;
 	s32 err;
+
+	brcmf_dbg(CONN, "extjoin v%d (wlc_ver %u.%u)\n",
+		  use_v1 ? 1 : 0, drvr->wlc_ver_major, drvr->wlc_ver_minor);
 
 	if (use_v1) {
 		struct brcmf_ext_join_params_v1_le *p1;
@@ -2526,11 +2543,11 @@ static s32 brcmf_send_extjoin(struct brcmf_if *ifp,
 		if (hint_bssid)
 			p1->assoc_le.flags =
 				cpu_to_le16(BRCMF_ASSOC_HINT_BSSID_PRESENT);
-		brcmf_fill_extjoin_fields(sme, ssid_len, chanspec, has_channel,
-					  &p1->ssid_le, &p1->scan_le,
-					  p1->assoc_le.bssid,
-					  &p1->assoc_le.chanspec_num,
-					  &p1->assoc_le.chanspec_list[0]);
+		brcmf_fill_join_scan(&p1->scan_le, has_channel);
+		brcmf_fill_assoc_fields(sme, ssid_len, chanspec, has_channel,
+					&p1->ssid_le, p1->assoc_le.bssid,
+					&p1->assoc_le.chanspec_num,
+					&p1->assoc_le.chanspec_list[0]);
 		buf = p1;
 	} else {
 		struct brcmf_ext_join_params_le *p0;
@@ -2544,11 +2561,11 @@ static s32 brcmf_send_extjoin(struct brcmf_if *ifp,
 		if (!p0)
 			return -ENOMEM;
 
-		brcmf_fill_extjoin_fields(sme, ssid_len, chanspec, has_channel,
-					  &p0->ssid_le, &p0->scan_le,
-					  p0->assoc_le.bssid,
-					  &p0->assoc_le.chanspec_num,
-					  &p0->assoc_le.chanspec_list[0]);
+		brcmf_fill_join_scan(&p0->scan_le, has_channel);
+		brcmf_fill_assoc_fields(sme, ssid_len, chanspec, has_channel,
+					&p0->ssid_le, p0->assoc_le.bssid,
+					&p0->assoc_le.chanspec_num,
+					&p0->assoc_le.chanspec_list[0]);
 		buf = p0;
 	}
 
@@ -2556,6 +2573,62 @@ static s32 brcmf_send_extjoin(struct brcmf_if *ifp,
 	kfree(buf);
 	if (err)
 		bphy_err(drvr, "join v%d failed (%d)\n", use_v1 ? 1 : 0, err);
+	return err;
+}
+
+/**
+ * brcmf_send_set_ssid() - issue v1 or v0 BRCMF_C_SET_SSID fallback ioctl.
+ * @ifp: interface instance.
+ * @sme: cfg80211 connection parameters.
+ * @ssid_len: clamped SSID length.
+ * @chanspec: target chanspec when channel is known.
+ * @has_channel: true when target channel is set.
+ * @hint_bssid: true when bssid came from bssid_hint.
+ */
+static s32 brcmf_send_set_ssid(struct brcmf_if *ifp,
+			       struct cfg80211_connect_params *sme,
+			       u32 ssid_len, u16 chanspec,
+			       bool has_channel, bool hint_bssid)
+{
+	struct brcmf_pub *drvr = ifp->drvr;
+	bool use_v1 = brcmf_use_join_v1(drvr);
+	size_t join_params_size;
+	s32 err;
+
+	if (use_v1) {
+		struct brcmf_join_params_v1 join_v1 = {};
+
+		if (hint_bssid)
+			join_v1.params_le.flags =
+				cpu_to_le16(BRCMF_ASSOC_HINT_BSSID_PRESENT);
+		brcmf_fill_assoc_fields(sme, ssid_len, chanspec, has_channel,
+					&join_v1.ssid_le,
+					join_v1.params_le.bssid,
+					&join_v1.params_le.chanspec_num,
+					&join_v1.params_le.chanspec_list[0]);
+		join_params_size = has_channel ? sizeof(join_v1) :
+			offsetof(struct brcmf_join_params_v1, params_le) +
+			offsetof(struct brcmf_assoc_params_v1_le,
+				 chanspec_list);
+		err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_SSID,
+					     &join_v1, join_params_size);
+	} else {
+		struct brcmf_join_params join_v0 = {};
+
+		brcmf_fill_assoc_fields(sme, ssid_len, chanspec, has_channel,
+					&join_v0.ssid_le,
+					join_v0.params_le.bssid,
+					&join_v0.params_le.chanspec_num,
+					&join_v0.params_le.chanspec_list[0]);
+		join_params_size = has_channel ?
+			sizeof(join_v0) : sizeof(join_v0.ssid_le);
+		err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_SSID,
+					     &join_v0, join_params_size);
+	}
+
+	if (err)
+		bphy_err(drvr, "BRCMF_C_SET_SSID v%d failed (%d)\n",
+			 use_v1 ? 1 : 0, err);
 	return err;
 }
 
@@ -2568,8 +2641,6 @@ brcmf_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
 	struct brcmf_cfg80211_profile *profile = &ifp->vif->profile;
 	struct ieee80211_channel *chan = sme->channel;
 	struct brcmf_pub *drvr = ifp->drvr;
-	struct brcmf_join_params join_params;
-	size_t join_params_size;
 	bool hint_bssid = false;
 	bool clear_wpaie = false;
 	u16 chanspec;
@@ -2703,26 +2774,8 @@ brcmf_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
 		goto done;
 
 	/* join command failed, fallback to set ssid */
-	memset(&join_params, 0, sizeof(join_params));
-	join_params_size = sizeof(join_params.ssid_le);
-
-	memcpy(&join_params.ssid_le.SSID, sme->ssid, ssid_len);
-	join_params.ssid_le.SSID_len = cpu_to_le32(ssid_len);
-
-	if (sme->bssid)
-		memcpy(join_params.params_le.bssid, sme->bssid, ETH_ALEN);
-	else
-		eth_broadcast_addr(join_params.params_le.bssid);
-
-	if (cfg->channel) {
-		join_params.params_le.chanspec_list[0] = cpu_to_le16(chanspec);
-		join_params.params_le.chanspec_num = cpu_to_le32(1);
-		join_params_size += sizeof(join_params.params_le);
-	}
-	err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_SSID,
-				     &join_params, join_params_size);
-	if (err)
-		bphy_err(drvr, "BRCMF_C_SET_SSID failed (%d)\n", err);
+	err = brcmf_send_set_ssid(ifp, sme, ssid_len, chanspec,
+				  cfg->channel != 0, hint_bssid);
 
 done:
 	if (err)
