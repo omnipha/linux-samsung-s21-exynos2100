@@ -37,7 +37,11 @@ if [ "${CONFIRM_WIPE}" -eq 0 ] && [ -z "${VERIFY_PERSIST}" ]; then
 fi
 
 mkdir -p "${LOGDIR}"
+# Initramfs dropbear generates a fresh ephemeral hostkey per boot; reset KH
+# at start of invocation so --verify-persist after reboot succeeds while still
+# pinning the hostkey during the run.
 KH="${LOGDIR}/known_hosts"
+rm -f "${KH}" "${LOGDIR}/monitor.fail"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="${KH}")
 
 if [ -n "${VERIFY_PERSIST}" ]; then
@@ -57,7 +61,7 @@ rm -f "${MONITOR_STOP}"
 (
     while [ ! -f "${MONITOR_STOP}" ]; do
         if ! ping -c 1 -W 2 "${HOST}" >/dev/null 2>&1; then
-            echo "FAIL: USB NCM ping lost at $(date -Iseconds)" | tee -a "${LOGDIR}/monitor.log"
+            echo "FAIL: USB NCM ping lost at $(date -Iseconds)" | tee -a "${LOGDIR}/monitor.log" > "${LOGDIR}/monitor.fail"
             exit 1
         fi
         sleep 2
@@ -80,7 +84,11 @@ if [ "${SOAK_SECONDS}" -gt 0 ]; then
 fi
 
 touch "${MONITOR_STOP}"
-wait "${MON_PID}"
+wait "${MON_PID}" || { echo "FAIL: USB NCM ping monitor failed" >&2; exit 1; }
+if [ -e "${LOGDIR}/monitor.fail" ]; then
+    cat "${LOGDIR}/monitor.fail" >&2
+    exit 1
+fi
 
 ssh "${SSH_OPTS[@]}" "${USER}@${HOST}" \
     "sudo -n dmesg > /tmp/dmesg-issue48.txt && grep -E 'saved_err|OCS_|SYSTEM_BUS_FATAL_ERROR|rcu.*stall|Oops|Kernel panic|Call trace|I/O error' /tmp/dmesg-issue48.txt || echo 'DMESG_CLEAN'; cat /tmp/dmesg-issue48.txt" \

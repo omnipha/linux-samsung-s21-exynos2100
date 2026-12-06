@@ -451,7 +451,7 @@ sudo -n mkdir -p "${MNT}/usr/lib" "${MNT}/usr/sbin"
 sudo -n cp "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" "${MNT}/usr/lib/p3s-gadget.sh"
 sudo -n chmod 0644 "${MNT}/usr/lib/p3s-gadget.sh"
 
-for tool in p3s-flash-boot p3s-reboot-recovery p3s-find-userdata p3s-ufs-stress p3s-gadget-init; do
+for tool in p3s-flash-boot p3s-flash-rootfs p3s-reboot-recovery p3s-find-userdata p3s-ufs-stress p3s-gadget-init; do
     if [ -f "${RESCUE_DIR}/initramfs/usr/sbin/${tool}" ]; then
         sudo -n cp "${RESCUE_DIR}/initramfs/usr/sbin/${tool}" "${MNT}/usr/sbin/${tool}"
         sudo -n chmod 0755 "${MNT}/usr/sbin/${tool}"

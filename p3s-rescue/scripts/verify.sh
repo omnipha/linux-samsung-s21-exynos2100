@@ -117,7 +117,7 @@ for f in init bin/busybox bin/insmod bin/lsmod bin/mktemp bin/mkfifo sbin/switch
          usr/lib/p3s-gadget.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
          usr/bin/rescue-telnet usr/sbin/p3s-blockmap usr/sbin/p3s-flash-boot \
          usr/sbin/p3s-ufs-stress usr/sbin/p3s-reboot-recovery usr/sbin/p3s-find-userdata \
-         usr/sbin/p3s-gadget-init usr/sbin/p3s-go-rootfs \
+         usr/sbin/p3s-gadget-init usr/sbin/p3s-go-rootfs usr/sbin/p3s-flash-rootfs \
          etc/rescue.conf etc/e2fsck.conf etc/sudoers etc/systemd/network/10-gadget.link \
          lib/modules/p3s/phy-exynos-ufs.ko lib/modules/p3s/ufshcd-core.ko \
          lib/modules/p3s/ufshcd-pltfrm.ko lib/modules/p3s/ufs-exynos.ko; do
@@ -489,7 +489,85 @@ if ! P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${STRESS_SIM}/dev" P3S_SYSFS_DIR="${S
 else
 	bad "p3s-ufs-stress failed to reject sda13 target"
 fi
+mkdir -p "${STRESS_SIM}/sys/class/block/sda15"
+truncate -s 4194304 "${STRESS_SIM}/dev/sda15"
+echo 8192 > "${STRESS_SIM}/sys/class/block/sda15/size"
+printf 'DEVNAME=sda15\nPARTN=15\nPARTNAME=recovery\nPARTUUID=00000000-0000-0000-0000-000000000015\n' > "${STRESS_SIM}/sys/class/block/sda15/uevent"
+ln -sf "${STRESS_SIM}/dev/sda15" "${STRESS_SIM}/dev/block/by-name/userdata"
+if ! P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${STRESS_SIM}/dev" P3S_SYSFS_DIR="${STRESS_SIM}/sys" \
+     P3S_TEST_SKIP_BLOCKDEV=1 P3S_TEST_SKIP_DMESG=1 P3S_TEST_NO_DIRECT=1 \
+     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-ufs-stress" --confirm-userdata-wipe --streams 1 --chunk-mib 4 --bs-mib 4 >/dev/null 2>&1; then
+	ok "p3s-ufs-stress refuses writable recovery (sda15 / PARTNAME=recovery)"
+else
+	bad "p3s-ufs-stress failed to reject sda15 recovery target"
+fi
+ln -sf "${STRESS_SIM}/dev/sda34" "${STRESS_SIM}/dev/block/by-name/userdata"
+truncate -s 1048576 "${STRESS_SIM}/short_src"
+if ! P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${STRESS_SIM}/dev" P3S_SYSFS_DIR="${STRESS_SIM}/sys" \
+     P3S_TEST_SKIP_BLOCKDEV=1 P3S_TEST_SKIP_DMESG=1 P3S_TEST_NO_DIRECT=1 \
+     P3S_STRESS_SRC="${STRESS_SIM}/short_src" \
+     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-ufs-stress" --confirm-userdata-wipe --streams 1 --chunk-mib 4 --bs-mib 4 >/dev/null 2>&1; then
+	ok "p3s-ufs-stress catches truncated stream / pipeline byte-count mismatch"
+else
+	bad "p3s-ufs-stress failed to catch short write pipeline"
+fi
+mkdir -p "${STRESS_SIM}/badbin"
+cat <<'EOF' > "${STRESS_SIM}/badbin/sha256sum"
+#!/bin/sh
+exit 42
+EOF
+chmod 0755 "${STRESS_SIM}/badbin/sha256sum"
+if ! PATH="${STRESS_SIM}/badbin:${PATH}" P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${STRESS_SIM}/dev" P3S_SYSFS_DIR="${STRESS_SIM}/sys" \
+     P3S_TEST_SKIP_BLOCKDEV=1 P3S_TEST_SKIP_DMESG=1 P3S_TEST_NO_DIRECT=1 \
+     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-ufs-stress" --confirm-userdata-wipe --streams 1 --chunk-mib 4 --bs-mib 4 >/dev/null 2>&1; then
+	ok "p3s-ufs-stress propagates pipeline stage exit failures"
+else
+	bad "p3s-ufs-stress failed to catch pipeline stage exit failure"
+fi
 rm -rf "${STRESS_SIM}"
+
+RFS_SIM=$(mktemp -d)
+mkdir -p "${RFS_SIM}/dev/block/by-name" "${RFS_SIM}/sys/class/block/sda34" "${RFS_SIM}/sys/class/block/sda15"
+truncate -s 16777216 "${RFS_SIM}/dev/sda34"
+truncate -s 16777216 "${RFS_SIM}/dev/sda15"
+truncate -s 16777216 "${RFS_SIM}/rootfs.img"
+mkfs.ext4 -q -F -L p3s-root "${RFS_SIM}/rootfs.img"
+RFS_BYTES=$(stat -c %s "${RFS_SIM}/rootfs.img")
+RFS_SHA=$(sha256sum "${RFS_SIM}/rootfs.img" | awk '{print $1}')
+echo 32768 > "${RFS_SIM}/sys/class/block/sda34/size"
+echo 0 > "${RFS_SIM}/sys/class/block/sda34/ro"
+printf 'DEVNAME=sda34\nPARTN=34\nPARTNAME=userdata\nPARTUUID=00000000-0000-0000-0000-000000000034\n' > "${RFS_SIM}/sys/class/block/sda34/uevent"
+echo 32768 > "${RFS_SIM}/sys/class/block/sda15/size"
+echo 0 > "${RFS_SIM}/sys/class/block/sda15/ro"
+printf 'DEVNAME=sda15\nPARTN=15\nPARTNAME=recovery\nPARTUUID=00000000-0000-0000-0000-000000000015\n' > "${RFS_SIM}/sys/class/block/sda15/uevent"
+ln -sf "${RFS_SIM}/dev/sda34" "${RFS_SIM}/dev/block/by-name/userdata"
+if P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${RFS_SIM}/dev" P3S_SYSFS_DIR="${RFS_SIM}/sys" \
+   P3S_FIND_USERDATA="${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" P3S_TEST_SKIP_BLOCKDEV=1 \
+   sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" - "${RFS_BYTES}" "${RFS_SHA}" < "${RFS_SIM}/rootfs.img" >/dev/null 2>&1 \
+   && [ "$(sha256sum "${RFS_SIM}/dev/sda34" | awk '{print $1}')" = "${RFS_SHA}" ]; then
+	ok "p3s-flash-rootfs streams ext4 p3s-root to PARTNAME=userdata with byte+sha256 readback"
+else
+	bad "p3s-flash-rootfs positive stream simulation failed"
+fi
+ln -sf "${RFS_SIM}/dev/sda15" "${RFS_SIM}/dev/block/by-name/userdata"
+if ! P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${RFS_SIM}/dev" P3S_SYSFS_DIR="${RFS_SIM}/sys" \
+     P3S_FIND_USERDATA="${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" P3S_TEST_SKIP_BLOCKDEV=1 \
+     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" "${RFS_SIM}/rootfs.img" "${RFS_BYTES}" "${RFS_SHA}" >/dev/null 2>&1; then
+	ok "p3s-flash-rootfs refuses writable recovery (sda15 / PARTNAME=recovery)"
+else
+	bad "p3s-flash-rootfs failed to reject sda15 recovery"
+fi
+ln -sf "${RFS_SIM}/dev/sda34" "${RFS_SIM}/dev/block/by-name/userdata"
+dd if=/dev/zero of="${RFS_SIM}/bad_rb.img" bs=4096 count=4096 status=none
+if ! P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${RFS_SIM}/dev" P3S_SYSFS_DIR="${RFS_SIM}/sys" \
+     P3S_FIND_USERDATA="${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" P3S_TEST_SKIP_BLOCKDEV=1 \
+     P3S_TEST_READBACK_DEV="${RFS_SIM}/bad_rb.img" \
+     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" "${RFS_SIM}/rootfs.img" "${RFS_BYTES}" "${RFS_SHA}" >/dev/null 2>&1; then
+	ok "p3s-flash-rootfs catches readback sha256 mismatch"
+else
+	bad "p3s-flash-rootfs failed to detect readback mismatch"
+fi
+rm -rf "${RFS_SIM}"
 
 for sym in CONFIG_EXT4_FS CONFIG_EXT4_FS_POSIX_ACL CONFIG_CGROUPS CONFIG_MEMCG \
 	   CONFIG_AUTOFS_FS CONFIG_SECCOMP; do

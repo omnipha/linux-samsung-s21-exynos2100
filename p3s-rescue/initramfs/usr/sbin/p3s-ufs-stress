@@ -119,14 +119,23 @@ if [ -n "${VERIFY_PERSIST}" ]; then
     if [ "${P3S_TEST_SKIP_BLOCKDEV:-0}" != "1" ]; then
         blockdev --flushbufs "${REAL_DEV}"
     fi
+    P_EXPECTED_BYTES=$((PERSIST_MIB * 1048576))
+    TMP_P="$(mktemp /tmp/p3s-persist-check.XXXXXX)"
+    trap 'rm -f "${TMP_P}"' EXIT INT TERM
     SKIP_BLK=$((PERSIST_OFFSET_MIB / BS_MIB))
     P_CNT=$((PERSIST_MIB / BS_MIB))
-    GOT_SHA="$(dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${SKIP_BLK}" count="${P_CNT}" iflag=fullblock status=none | sha256sum | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+    dd if="${REAL_DEV}" of="${TMP_P}" bs="${BS_MIB}M" skip="${SKIP_BLK}" count="${P_CNT}" iflag=fullblock status=none
+    GOT_BYTES="$(stat -c %s "${TMP_P}")"
+    if [ "${GOT_BYTES}" -ne "${P_EXPECTED_BYTES}" ]; then
+        echo "FAIL: persistence read byte count ${GOT_BYTES} != ${P_EXPECTED_BYTES}" >&2
+        exit 1
+    fi
+    GOT_SHA="$(sha256sum "${TMP_P}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
     if [ "${GOT_SHA}" != "${VERIFY_PERSIST}" ]; then
         echo "FAIL: persistence sha256 mismatch at ${PERSIST_OFFSET_MIB} MiB (got ${GOT_SHA}, expected ${VERIFY_PERSIST})" >&2
         exit 1
     fi
-    echo "OK: persistence verified on ${REAL_DEV} offset=${PERSIST_OFFSET_MIB} MiB sha256=${GOT_SHA}"
+    echo "OK: persistence verified on ${REAL_DEV} offset=${PERSIST_OFFSET_MIB} MiB bytes=${GOT_BYTES} sha256=${GOT_SHA}"
     exit 0
 fi
 
@@ -159,6 +168,7 @@ fi
 echo "p3s-ufs-stress: target=${REAL_DEV} (${PART_MIB} MiB), streams=${STREAMS} x ${CHUNK_MIB} MiB, bs=${BS_MIB}M, direct_w='${DIRECT_W}', direct_r='${DIRECT_R:-buffered}'"
 
 COUNT=$((CHUNK_MIB / BS_MIB))
+EXPECTED_BYTES=$((CHUNK_MIB * 1048576))
 SRC_DEV="${P3S_STRESS_SRC:-/dev/urandom}"
 
 i=0
@@ -166,23 +176,29 @@ PIDS=""
 while [ "${i}" -lt "${STREAMS}" ]; do
     SEEK=$((i * COUNT))
     FIFO="${WORK}/w${i}.fifo"
-    WSHA="${WORK}/w${i}.sha"
-    mkfifo "${FIFO}"
+    FIFO_WC="${WORK}/w${i}.wc.fifo"
+    WSHA="${WORK}/w${i}.sha.raw"
+    WBYTES="${WORK}/w${i}.bytes"
+    mkfifo "${FIFO}" "${FIFO_WC}"
     (
-        sha256sum < "${FIFO}" | awk '{print $1}' > "${WSHA}"
+        ( wc -c < "${FIFO_WC}" > "${WBYTES}"; echo $? > "${WORK}/w${i}.wc.rc" ) &
+        WCPID=$!
+        ( tee "${FIFO_WC}" < "${FIFO}"; echo $? > "${WORK}/w${i}.tee2.rc" ) \
+            | ( sha256sum > "${WSHA}"; echo $? > "${WORK}/w${i}.sha.rc" )
+        wait "${WCPID}"
     ) &
     SHAPID=$!
     (
-        dd if="${SRC_DEV}" bs="${BS_MIB}M" count="${COUNT}" iflag=fullblock status=none \
-            | tee "${FIFO}" \
-            | dd of="${REAL_DEV}" bs="${BS_MIB}M" seek="${SEEK}" count="${COUNT}" iflag=fullblock ${DIRECT_W} status=none
+        ( dd if="${SRC_DEV}" bs="${BS_MIB}M" count="${COUNT}" iflag=fullblock status=none; echo $? > "${WORK}/w${i}.dd1.rc" ) \
+            | ( tee "${FIFO}"; echo $? > "${WORK}/w${i}.tee1.rc" ) \
+            | ( dd of="${REAL_DEV}" bs="${BS_MIB}M" seek="${SEEK}" count="${COUNT}" iflag=fullblock ${DIRECT_W} status=none; echo $? > "${WORK}/w${i}.dd2.rc" )
     ) &
     PIDS="${PIDS} $! ${SHAPID}"
     i=$((i + 1))
 done
 
 for p in ${PIDS}; do
-    wait "${p}"
+    wait "${p}" || { echo "FAIL: write worker exited non-zero" >&2; exit 1; }
 done
 sync
 if [ "${P3S_TEST_SKIP_BLOCKDEV:-0}" != "1" ]; then
@@ -194,45 +210,78 @@ i=0
 RPIDS=""
 while [ "${i}" -lt "${STREAMS}" ]; do
     SKIP=$((i * COUNT))
-    RSHA="${WORK}/r${i}.sha"
+    RFIFO="${WORK}/r${i}.fifo"
+    RSHA="${WORK}/r${i}.sha.raw"
+    RBYTES="${WORK}/r${i}.bytes"
+    mkfifo "${RFIFO}"
     (
-        if [ -n "${DIRECT_R}" ]; then
-            dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${SKIP}" count="${COUNT}" ${DIRECT_R} status=none
-        else
-            dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${SKIP}" count="${COUNT}" iflag=fullblock status=none
-        fi | sha256sum | awk '{print $1}' > "${RSHA}"
+        ( wc -c < "${RFIFO}" > "${RBYTES}"; echo $? > "${WORK}/r${i}.wc.rc" ) &
+        RWCPID=$!
+        (
+            if [ -n "${DIRECT_R}" ]; then
+                dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${SKIP}" count="${COUNT}" ${DIRECT_R} status=none
+            else
+                dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${SKIP}" count="${COUNT}" iflag=fullblock status=none
+            fi
+            echo $? > "${WORK}/r${i}.dd.rc"
+        ) | ( tee "${RFIFO}"; echo $? > "${WORK}/r${i}.tee.rc" ) \
+          | ( sha256sum > "${RSHA}"; echo $? > "${WORK}/r${i}.sha.rc" )
+        wait "${RWCPID}"
     ) &
     RPIDS="${RPIDS} $!"
     i=$((i + 1))
 done
 
 for p in ${RPIDS}; do
-    wait "${p}"
+    wait "${p}" || { echo "FAIL: readback worker exited non-zero" >&2; exit 1; }
 done
 
 i=0
 while [ "${i}" -lt "${STREAMS}" ]; do
-    W="$(cat "${WORK}/w${i}.sha")"
-    R="$(cat "${WORK}/r${i}.sha")"
-    if [ -z "${W}" ] || [ "${W}" != "${R}" ]; then
+    for stage in w${i}.dd1 w${i}.tee1 w${i}.dd2 w${i}.tee2 w${i}.wc w${i}.sha r${i}.dd r${i}.tee r${i}.wc r${i}.sha; do
+        RC="$(cat "${WORK}/${stage}.rc" 2>/dev/null || echo missing)"
+        if [ "${RC}" != "0" ]; then
+            echo "FAIL: stream ${i} stage '${stage}' failed (rc=${RC})" >&2
+            exit 1
+        fi
+    done
+    WB="$(tr -dc '0-9' < "${WORK}/w${i}.bytes" 2>/dev/null || true)"
+    RB="$(tr -dc '0-9' < "${WORK}/r${i}.bytes" 2>/dev/null || true)"
+    if [ "${WB}" != "${EXPECTED_BYTES}" ] || [ "${RB}" != "${EXPECTED_BYTES}" ]; then
+        echo "FAIL: stream ${i} byte count mismatch (write=${WB}, read=${RB}, expected=${EXPECTED_BYTES})" >&2
+        exit 1
+    fi
+    W="$(awk '{print $1}' "${WORK}/w${i}.sha.raw" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+    R="$(awk '{print $1}' "${WORK}/r${i}.sha.raw" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+    if ! printf '%s\n' "${W}" | grep -Eq '^[0-9a-f]{64}$' || [ "${W}" != "${R}" ]; then
         echo "FAIL: stream ${i} checksum mismatch (write=${W}, read=${R})" >&2
         exit 1
     fi
-    echo "PASS: stream ${i} (${CHUNK_MIB} MiB at $((i * CHUNK_MIB)) MiB) sha256=${R}"
+    echo "PASS: stream ${i} (${CHUNK_MIB} MiB / ${RB} B at $((i * CHUNK_MIB)) MiB) sha256=${R}"
     i=$((i + 1))
 done
 
 # Write persistence sample at PERSIST_OFFSET_MIB
 P_SEEK=$((PERSIST_OFFSET_MIB / BS_MIB))
 P_CNT=$((PERSIST_MIB / BS_MIB))
+P_EXPECTED_BYTES=$((PERSIST_MIB * 1048576))
 dd if="${SRC_DEV}" bs="${BS_MIB}M" count="${P_CNT}" iflag=fullblock status=none > "${WORK}/persist.bin"
-P_WSHA="$(sha256sum "${WORK}/persist.bin" | awk '{print $1}')"
+if [ "$(stat -c %s "${WORK}/persist.bin")" -ne "${P_EXPECTED_BYTES}" ]; then
+    echo "FAIL: persistence sample size mismatch" >&2
+    exit 1
+fi
+P_WSHA="$(sha256sum "${WORK}/persist.bin" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
 dd if="${WORK}/persist.bin" of="${REAL_DEV}" bs="${BS_MIB}M" seek="${P_SEEK}" count="${P_CNT}" ${DIRECT_W} status=none
 sync
 if [ "${P3S_TEST_SKIP_BLOCKDEV:-0}" != "1" ]; then
     blockdev --flushbufs "${REAL_DEV}"
 fi
-P_RSHA="$(dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${P_SEEK}" count="${P_CNT}" iflag=fullblock status=none | sha256sum | awk '{print $1}')"
+dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${P_SEEK}" count="${P_CNT}" iflag=fullblock status=none > "${WORK}/persist_rb.bin"
+if [ "$(stat -c %s "${WORK}/persist_rb.bin")" -ne "${P_EXPECTED_BYTES}" ]; then
+    echo "FAIL: persistence readback size mismatch" >&2
+    exit 1
+fi
+P_RSHA="$(sha256sum "${WORK}/persist_rb.bin" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
 if [ "${P_WSHA}" != "${P_RSHA}" ]; then
     echo "FAIL: persistence write/readback mismatch (write=${P_WSHA}, read=${P_RSHA})" >&2
     exit 1
