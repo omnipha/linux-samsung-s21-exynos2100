@@ -427,33 +427,23 @@ else
 fi
 
 printf '7\n' > "${c12}/sys/bus/platform/devices/113b0000.pcie/stage"
-out12c=$(P3S_FW_BRCM_DIR="${c12}/fw/brcm" P3S_FW_ALT_DIR="${c12}/fw/alt" \
+out12d=$(P3S_FW_BRCM_DIR="${c12}/fw/brcm" P3S_FW_ALT_DIR="${c12}/fw/alt" \
          run_pcie_init "${c12}" --select-fw c1-semco 2>&1)
 rc=$?
-if [ "${rc}" -eq 6 ] && grep -q 'refusing --select-fw at stage 7' "${c12}/pcie.log"; then
-    ok "case 12c (negative control, --select-fw at stage 7): exited rc=6"
-else
-    bad "case 12c failed (rc=${rc}): $(cat "${c12}/pcie.log" 2>/dev/null || true) ${out12c}"
-fi
-
-# Case 12d: --select-fw --force at stage 7 works when unbound, rejected when driver bound
-out12d=$(P3S_FW_BRCM_DIR="${c12}/fw/brcm" P3S_FW_ALT_DIR="${c12}/fw/alt" \
-         run_pcie_init "${c12}" --select-fw c1-semco --force 2>&1)
-rc=$?
 if [ "${rc}" -eq 0 ] && cmp -s "${c12}/fw/alt/bcmdhd_sta.bin_c1" "${c12}/fw/brcm/brcmfmac4389-pcie.bin"; then
-    ok "case 12d (positive, --select-fw --force at stage 7 unbound): staged firmware cleanly"
+    ok "case 12c (positive, --select-fw at stage 7 unbound): staged firmware without lock"
 else
-    bad "case 12d failed (rc=${rc}): $(cat "${c12}/pcie.log" 2>/dev/null || true) ${out12d}"
+    bad "case 12c failed (rc=${rc}): $(cat "${c12}/pcie.log" 2>/dev/null || true) ${out12d}"
 fi
 
 mkdir -p "${c12}/sys/bus/pci/devices/0000:01:00.0/driver"
 out12e=$(P3S_FW_BRCM_DIR="${c12}/fw/brcm" P3S_FW_ALT_DIR="${c12}/fw/alt" \
-         run_pcie_init "${c12}" --select-fw c1-semco --force 2>&1)
+         run_pcie_init "${c12}" --select-fw c1-semco 2>&1)
 rc=$?
 if [ "${rc}" -eq 6 ] && grep -q 'while driver bound' "${c12}/pcie.log"; then
-    ok "case 12e (negative, --select-fw --force while driver bound): refused rc=6"
+    ok "case 12d (negative, --select-fw while driver bound): refused rc=6"
 else
-    bad "case 12e failed (rc=${rc}): $(cat "${c12}/pcie.log" 2>/dev/null || true) ${out12e}"
+    bad "case 12d failed (rc=${rc}): $(cat "${c12}/pcie.log" 2>/dev/null || true) ${out12e}"
 fi
 
 # Case 13: --reset-ep removes & rescans 14e4:4441

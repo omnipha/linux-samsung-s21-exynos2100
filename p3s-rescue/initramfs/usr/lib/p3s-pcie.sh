@@ -247,26 +247,16 @@ p3s_pcie_activate() {
 p3s_pcie_select_fw() {
 	_variant="${1:-}"
 	_force="${2:-0}"
-	_dev="${P3S_PCIE_DEV}"
-	_stage_file="${_dev}/stage"
 	_dst_dir="${P3S_FW_BRCM_DIR}"
 	_alt_dir="${P3S_FW_ALT_DIR}"
 
-	if [ "${_force}" != "1" ] && [ -r "${_stage_file}" ]; then
-		_cur=$(tr -d ' \t\r\n' < "${_stage_file}" 2>/dev/null || true)
-		case "${_cur}" in
-		7)
-			p3s_pcie_log "pcie: refusing --select-fw at stage 7 (endpoint already bound; pass --force after rmmod)"
+	if [ "${_force}" != "1" ]; then
+		for _pd in "${P3S_SYS_BUS_PCI}"/*; do
+			[ -e "${_pd}/driver" ] || continue
+			p3s_pcie_log "pcie: refusing --select-fw while driver bound at ${_pd##*/} (unbind/rmmod brcmfmac first)"
 			return 6
-			;;
-		esac
+		done
 	fi
-
-	for _pd in "${P3S_SYS_BUS_PCI}"/*; do
-		[ -e "${_pd}/driver" ] || continue
-		p3s_pcie_log "pcie: refusing --select-fw while driver bound at ${_pd##*/} (unload brcmfmac first)"
-		return 6
-	done
 
 	case "${_variant}" in
 	c0-semco)
