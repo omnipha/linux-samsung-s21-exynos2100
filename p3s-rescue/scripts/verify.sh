@@ -114,10 +114,11 @@ CPIO_DIR=$(mktemp -d)
 (cd "${CPIO_DIR}" && gzip -dc "${INITRAMFS}" | cpio -idm --no-absolute-filenames >/dev/null 2>&1)
 for f in init bin/busybox bin/insmod bin/lsmod bin/mktemp bin/mkfifo sbin/switch_root \
          sbin/e2fsck sbin/fsck.ext4 usr/sbin/dropbear usr/bin/dropbearkey usr/bin/sudo \
-         usr/lib/p3s-gadget.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
+         usr/lib/p3s-gadget.sh usr/lib/p3s-gpu.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
          usr/bin/rescue-telnet usr/sbin/p3s-blockmap usr/sbin/p3s-flash-boot \
          usr/sbin/p3s-ufs-stress usr/sbin/p3s-reboot-recovery usr/sbin/p3s-find-userdata \
          usr/sbin/p3s-gadget-init usr/sbin/p3s-go-rootfs usr/sbin/p3s-flash-rootfs \
+         usr/sbin/p3s-gpu-init usr/sbin/p3s-gpu-accept \
          etc/rescue.conf etc/e2fsck.conf etc/sudoers etc/systemd/network/10-gadget.link \
          lib/modules/p3s/phy-exynos-ufs.ko lib/modules/p3s/ufshcd-core.ko \
          lib/modules/p3s/ufshcd-pltfrm.ko lib/modules/p3s/ufs-exynos.ko; do
@@ -831,7 +832,7 @@ fi
 
 SW_SIM=$(mktemp -d)
 mkdir -p "${SW_SIM}/bin" "${SW_SIM}/run" "${SW_SIM}/dev" "${SW_SIM}/proc" "${SW_SIM}/sys/class/block/sda34" "${SW_SIM}/sys/class/graphics/fb0" \
-         "${SW_SIM}/newroot/lib/systemd" "${SW_SIM}/newroot/usr/sbin" "${SW_SIM}/newroot/etc/systemd/network" \
+         "${SW_SIM}/newroot/lib/systemd" "${SW_SIM}/newroot/usr/sbin" "${SW_SIM}/newroot/usr/lib" "${SW_SIM}/newroot/etc/systemd/network" \
          "${SW_SIM}/cfg/usb_gadget/p3s/functions/ncm.usb0" "${SW_SIM}/net/ncm0"
 printf '1\n' > "${SW_SIM}/sys/class/graphics/fb0/blank"
 printf 'ncm0\n' > "${SW_SIM}/cfg/usb_gadget/p3s/functions/ncm.usb0/ifname"
@@ -913,6 +914,9 @@ if (
 	export P3S_SWITCH_ROOT_CMD="${SW_SIM}/bin/switch_root"
 	export P3S_GADGET_INIT_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-gadget-init"
 	export P3S_GADGET_LINK_SRC="${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link"
+	export P3S_GPU_INIT_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-gpu-init"
+	export P3S_GPU_LIB_SRC="${RESCUE_DIR}/initramfs/usr/lib/p3s-gpu.sh"
+	export P3S_GPU_ACCEPT_SRC="${RESCUE_DIR}/scripts/p3s-gpu-accept.sh"
 	export P3S_SWITCH_ROOT_TIMEOUT=2 P3S_SWITCH_SLEEP=0 P3S_LOG="${SW_SIM}/sw.log"
 	${SH_BIN} -c '. "'"${RESCUE_DIR}"'/initramfs/init"; try_switch_root'
 ) && grep -q "e2fsck -p ${SW_SIM}/dev/sda34" "${SW_SIM}/calls.log" \
@@ -921,12 +925,67 @@ if (
   && grep -q "switch_root -c /dev/console ${SW_SIM}/newroot /sbin/init" "${SW_SIM}/calls.log" \
   && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gadget-init" "${SW_SIM}/newroot/usr/sbin/p3s-gadget-init" \
   && cmp -s "${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link" "${SW_SIM}/newroot/etc/systemd/network/10-gadget.link" \
+  && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gpu-init" "${SW_SIM}/newroot/usr/sbin/p3s-gpu-init" \
+  && cmp -s "${RESCUE_DIR}/initramfs/usr/lib/p3s-gpu.sh" "${SW_SIM}/newroot/usr/lib/p3s-gpu.sh" \
+  && cmp -s "${RESCUE_DIR}/scripts/p3s-gpu-accept.sh" "${SW_SIM}/newroot/usr/sbin/p3s-gpu-accept" \
   && [ "$(cat "${SW_SIM}/sys/class/graphics/fb0/blank")" = "0" ]; then
-	ok "try_switch_root checks p3s-root, syncs gadget unit/link, unblanks fb0, moves mounts, and execs switch_root"
+	ok "try_switch_root checks p3s-root, syncs gadget+gpu helpers, unblanks fb0, moves mounts, and execs switch_root"
 else
 	bad "try_switch_root positive simulation failed"
 fi
 rm -rf "${SW_SIM}"
+
+section "Mali-G78 Panfrost GPU staged bring-up (#13)"
+for sym in CONFIG_DRM_PANFROST CONFIG_DRM_SCHED CONFIG_IOMMU_SUPPORT \
+	   CONFIG_IOMMU_IO_PGTABLE_LPAE CONFIG_PM_DEVFREQ \
+	   CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND; do
+	require_cfg "${sym#CONFIG_}" y
+done
+for pat in 'clock-g3d' 'regulator-vdd-g3d' 'vdd_g3d' 'gpu@18500000' 'samsung,exynos2100-mali'; do
+	if grep -q "${pat}" "${OUTDIR}/verify-dtb.dts"; then
+		ok "DTB has ${pat}"
+	else
+		bad "DTB missing ${pat}"
+	fi
+done
+if sed -n '/gpu@18500000/,/};/p' "${OUTDIR}/verify-dtb.dts" | grep -q 'dma-coherent' \
+   && sed -n '/gpu@18500000/,/};/p' "${OUTDIR}/verify-dtb.dts" | grep -q 'mali-supply' \
+   && sed -n '/gpu@18500000/,/};/p' "${OUTDIR}/verify-dtb.dts" | grep -q 'status = "okay"'; then
+	ok "DTB enables gpu@18500000 with mali-supply and dma-coherent"
+else
+	bad "DTB gpu@18500000 missing mali-supply, dma-coherent, or status okay"
+fi
+for sym in panfrost_probe exynos2100_gpu_attr_group panfrost_device_init_resources panfrost_device_init_gpu panfrost_device_init_subsystems panfrost_gpu_init panfrost_mmu_init; do
+	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
+		ok "vmlinux has ${sym}"
+	else
+		bad "vmlinux missing ${sym}"
+	fi
+done
+if grep -q '0x9002' "${REPO_DIR}/drivers/gpu/drm/panfrost/panfrost_gpu.c" \
+   && grep -q 'COHERENCY_ACE_LITE' "${REPO_DIR}/drivers/gpu/drm/panfrost/panfrost_gpu.c" \
+   && grep -q 'GPU_COHERENCY_ENABLE' "${REPO_DIR}/drivers/gpu/drm/panfrost/panfrost_gpu.c" \
+   && grep -q 'pm_runtime_forbid' "${REPO_DIR}/drivers/gpu/drm/panfrost/panfrost_drv.c"; then
+	ok "panfrost enables Mali-G78 (0x9002), ACE-Lite GPU_COHERENCY_ENABLE, and pm_runtime_forbid default"
+else
+	bad "panfrost missing Mali-G78 / ACE-Lite / GPU_COHERENCY_ENABLE / pm_runtime_forbid"
+fi
+if grep -q '^RESCUE_GPU_AUTO="0"$' "${RESCUE_DIR}/initramfs/etc/rescue.conf" \
+   && grep -q -- '--status)' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gpu-init"; then
+	ok "p3s-gpu-init keeps RESCUE_GPU_AUTO=\"0\" opt-in and supports --status"
+else
+	bad "p3s-gpu-init opt-in default or --status support missing"
+fi
+if "${SCRIPT_DIR}/test-gpu-init.sh" "${OUTDIR}" >/dev/null 2>&1; then
+	ok "test-gpu-init.sh passed against built output (${OUTDIR})"
+else
+	bad "test-gpu-init.sh failed against built output (${OUTDIR})"
+fi
+if "${SCRIPT_DIR}/test-gpu-accept.sh" >/dev/null 2>&1; then
+	ok "test-gpu-accept.sh passed (positive + negative host controls)"
+else
+	bad "test-gpu-accept.sh failed"
+fi
 
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"

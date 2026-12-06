@@ -7,6 +7,7 @@
 
 #include <linux/atomic.h>
 #include <linux/io-pgtable.h>
+#include <linux/mutex.h>
 #include <linux/pm.h>
 #include <linux/regulator/consumer.h>
 #include <linux/spinlock.h>
@@ -172,6 +173,14 @@ struct panfrost_device {
 	struct list_head shrinker_list;
 	struct shrinker *shrinker;
 
+	struct mutex stage_lock;
+	unsigned int stage;
+	bool is_exynos2100;
+	bool resources_ready;
+	bool gpu_hw_ready;
+	bool subsystems_ready;
+	bool drm_registered;
+
 	struct panfrost_devfreq pfdevfreq;
 
 	struct {
@@ -248,6 +257,12 @@ static inline bool panfrost_model_eq(struct panfrost_device *pfdev, s32 id)
 
 int panfrost_unstable_ioctl_check(void);
 
+int panfrost_device_init_resources(struct panfrost_device *pfdev);
+void panfrost_device_fini_resources(struct panfrost_device *pfdev);
+int panfrost_device_init_gpu(struct panfrost_device *pfdev);
+void panfrost_device_fini_gpu(struct panfrost_device *pfdev);
+int panfrost_device_init_subsystems(struct panfrost_device *pfdev);
+void panfrost_device_fini_subsystems(struct panfrost_device *pfdev);
 int panfrost_device_init(struct panfrost_device *pfdev);
 void panfrost_device_fini(struct panfrost_device *pfdev);
 void panfrost_device_reset(struct panfrost_device *pfdev, bool enable_job_int);
