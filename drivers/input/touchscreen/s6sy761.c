@@ -85,6 +85,7 @@
 #define S6SY761_APP_SLEEP		0x4
 
 #define S6SY761_EVENT_SIZE		8
+#define S6SY792_EVENT_SIZE		16
 #define S6SY761_EVENT_COUNT		32
 #define S6SY761_DEVID_SIZE		3
 #define S6SY761_PANEL_ID_SIZE		11
@@ -104,7 +105,9 @@ struct s6sy761_data {
 	struct input_dev *input;
 	struct touchscreen_properties prop;
 
-	u8 data[S6SY761_EVENT_SIZE * S6SY761_EVENT_COUNT];
+	u8 data[S6SY792_EVENT_SIZE * S6SY761_EVENT_COUNT];
+	u8 event_size;		/* 8 (S6SY761) or 16 (S6SY792) bytes */
+	u8 left_mask;		/* "events left" field in byte 7 */
 
 	u16 devid;
 	u8 tx_channel;
@@ -126,8 +129,8 @@ static int s6sy761_read_events(struct s6sy761_data *sdata, u16 n_events)
 		{
 			.addr	= sdata->client->addr,
 			.flags	= I2C_M_RD,
-			.len	= (n_events * S6SY761_EVENT_SIZE),
-			.buf	= sdata->data + S6SY761_EVENT_SIZE,
+			.len	= (n_events * sdata->event_size),
+			.buf	= sdata->data + sdata->event_size,
 		},
 	};
 	int ret;
@@ -199,7 +202,7 @@ static void s6sy761_handle_events(struct s6sy761_data *sdata, u8 n_events)
 	int i;
 
 	for (i = 0; i < n_events; i++) {
-		u8 *event = &sdata->data[i * S6SY761_EVENT_SIZE];
+		u8 *event = &sdata->data[i * sdata->event_size];
 		u8 event_id = event[0] & S6SY761_MASK_EID;
 
 		if (!event[0])
@@ -228,7 +231,7 @@ static irqreturn_t s6sy761_irq_handler(int irq, void *dev)
 
 	ret = i2c_smbus_read_i2c_block_data(sdata->client,
 					    S6SY761_READ_ONE_EVENT,
-					    S6SY761_EVENT_SIZE,
+					    sdata->event_size,
 					    sdata->data);
 	if (ret < 0) {
 		dev_err(&sdata->client->dev, "failed to read events\n");
@@ -238,7 +241,7 @@ static irqreturn_t s6sy761_irq_handler(int irq, void *dev)
 	if (!sdata->data[0])
 		return IRQ_HANDLED;
 
-	n_events = sdata->data[7] & S6SY761_MASK_LEFT_EVENTS;
+	n_events = sdata->data[7] & sdata->left_mask;
 	if (unlikely(n_events > S6SY761_EVENT_COUNT - 1))
 		return IRQ_HANDLED;
 
@@ -404,6 +407,16 @@ static int s6sy761_probe(struct i2c_client *client)
 	i2c_set_clientdata(client, sdata);
 	sdata->client = client;
 
+	/* S6SY792 (Galaxy S21 / p3s) uses 16-byte events with a 5-bit "left" count */
+	if (device_is_compatible(&client->dev, "samsung,s6sy792") ||
+	    device_is_compatible(&client->dev, "slsi,slsi_ts")) {
+		sdata->event_size = S6SY792_EVENT_SIZE;
+		sdata->left_mask = 0x1f;
+	} else {
+		sdata->event_size = S6SY761_EVENT_SIZE;
+		sdata->left_mask = S6SY761_MASK_LEFT_EVENTS;
+	}
+
 	sdata->regulators[S6SY761_REGULATOR_VDD].supply = "vdd";
 	sdata->regulators[S6SY761_REGULATOR_AVDD].supply = "avdd";
 	err = devm_regulator_bulk_get(&client->dev,
@@ -463,6 +476,9 @@ static int s6sy761_probe(struct i2c_client *client)
 		return err;
 
 	pm_runtime_enable(&client->dev);
+
+	dev_info(&client->dev, "probed devid=0x%04x max=%ux%u event_size=%u irq=%d\n",
+		 sdata->devid, max_x, max_y, sdata->event_size, client->irq);
 
 	return 0;
 }
@@ -526,6 +542,8 @@ static const struct dev_pm_ops s6sy761_pm_ops = {
 #ifdef CONFIG_OF
 static const struct of_device_id s6sy761_of_match[] = {
 	{ .compatible = "samsung,s6sy761", },
+	{ .compatible = "samsung,s6sy792", },
+	{ .compatible = "slsi,slsi_ts", },
 	{ },
 };
 MODULE_DEVICE_TABLE(of, s6sy761_of_match);
