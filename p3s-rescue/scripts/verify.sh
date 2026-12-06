@@ -945,6 +945,17 @@ for node in 'pcie@113b0000' 'samsung,exynos2100-pcie' 'regulator-wlan' \
 		bad "DTB missing ${node}"
 	fi
 done
+if grep -A3 'syscon@11020000' "${OUTDIR}/verify-dtb.dts" | grep -q '0x11020000 0x2000'; then
+	ok "DTB syscon@11020000 spans 0x2000 (covers PCIe 0x1044/0x1050/0x1064)"
+else
+	bad "DTB syscon@11020000 does not span 0x2000"
+fi
+if grep -q 'EXYNOS2100_CLK_GATE_MANUAL' "${REPO_DIR}/drivers/pci/controller/dwc/pci-exynos.c" \
+   && grep -q 'EXYNOS2100_PCIE_L12ERR_CTRL' "${REPO_DIR}/drivers/pci/controller/dwc/pci-exynos.c"; then
+	ok "pci-exynos clears HWACG/sets GATE_MANUAL and clears PCIE_L12ERR_CTRL NCLK_OFF"
+else
+	bad "pci-exynos missing GATE_MANUAL or PCIE_L12ERR_CTRL handling"
+fi
 for sym in exynos_pcie_probe dw_pcie_host_scan_bus dw_pcie_host_finish_probe dw_pcie_host_bind_endpoints; do
 	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
 		ok "vmlinux has ${sym}"

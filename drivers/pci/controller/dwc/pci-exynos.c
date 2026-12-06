@@ -66,7 +66,9 @@
 #define EXYNOS2100_HSI1_PCIE_APB_GATE	0x2030
 #define EXYNOS2100_HSI1_PCIE_PCS_GATE	0x2034
 #define EXYNOS2100_HSI1_PCIE_SLV_GATE	0x2038
+#define EXYNOS2100_CLK_GATE_MANUAL	BIT(20)
 #define EXYNOS2100_CLK_GATE_ENABLE	BIT(21)
+#define EXYNOS2100_CLK_GATE_HWACG	BIT(28)
 
 #define EXYNOS2100_HSI1_QCH_REF		0x3000
 #define EXYNOS2100_HSI1_QCH_APB		0x303c
@@ -89,6 +91,7 @@
 #define EXYNOS2100_PCIE_LINKDOWN_RST	0x01b8
 #define EXYNOS2100_PCIE_SOFT_CORE_RESET	0x01d0
 #define EXYNOS2100_PCIE_QCH_SEL		0x02c8
+#define EXYNOS2100_PCIE_L12ERR_CTRL	0x02f0
 #define EXYNOS2100_PCS_RX_ELECIDLE	0x00ec
 #define EXYNOS2100_PCS_IGNORE_ELECIDLE	BIT(3)
 #define EXYNOS2100_PHY_PLL_STATE	0x00bc
@@ -122,7 +125,13 @@ static void exynos2100_hsi1_gate(struct exynos_pcie *ep, u32 reg)
 {
 	u32 val = readl(ep->cmu_base + reg);
 
-	writel(val | EXYNOS2100_CLK_GATE_ENABLE, ep->cmu_base + reg);
+	/*
+	 * Exynos2100 CMU gates only honor CG_VAL (BIT(21)) when MANUAL (BIT(20))
+	 * is set and automatic HWACG (BIT(28)) is disabled.
+	 */
+	val |= EXYNOS2100_CLK_GATE_MANUAL | EXYNOS2100_CLK_GATE_ENABLE;
+	val &= ~EXYNOS2100_CLK_GATE_HWACG;
+	writel(val, ep->cmu_base + reg);
 }
 
 static void exynos2100_hsi1_qch_req(struct exynos_pcie *ep, u32 reg)
@@ -168,6 +177,29 @@ static void exynos2100_pcie_check_rx_elecidle(struct exynos_pcie *ep, bool ignor
 	else
 		val &= ~EXYNOS2100_PCS_IGNORE_ELECIDLE;
 	writel(val, ep->pcs_base + EXYNOS2100_PCS_RX_ELECIDLE);
+}
+
+static int exynos2100_pcie_phy_all_pwrdn_clear(struct exynos_pcie *ep)
+{
+	u32 val;
+	int ret;
+
+	ret = regmap_update_bits(ep->sysreg, EXYNOS2100_SYSREG_HSI1_PHY_CTRL,
+				 BIT(12), BIT(12));
+	if (ret)
+		return ret;
+
+	val = readl(ep->pcs_base + 0x100);
+	val &= ~BIT(6);
+	writel(val, ep->pcs_base + 0x100);
+
+	val = readl(ep->pcs_base + 0x104);
+	val &= ~BIT(7);
+	writel(val, ep->pcs_base + 0x104);
+
+	writel(0xc0, ep->phy_base + (0x20 * 4));
+	writel(0x7e, ep->phy_base + (0x57 * 4));
+	return 0;
 }
 
 static int exynos2100_pcie_phy_init(struct exynos_pcie *ep)
@@ -244,6 +276,10 @@ static int exynos2100_pcie_phy_init(struct exynos_pcie *ep)
 		 "Exynos2100 PCIe0 PHY syscon: pmu+0x71c %08x->%08x sysreg+0x1044 %08x->%08x sysreg+0x1050 %08x->%08x\n",
 		 pmu_before, pmu_after, sr0_before, sr0_after,
 		 src_before, src_after);
+
+	ret = exynos2100_pcie_phy_all_pwrdn_clear(ep);
+	if (ret)
+		return ret;
 
 	/* PHY / MAC / PCS reset sequence. */
 	writel(0x1, pci->elbi_base + 0x288);
@@ -562,6 +598,7 @@ static int exynos_pcie_host_init(struct dw_pcie_rp *pp)
 		if (ep->perst)
 			gpiod_set_value_cansleep(ep->perst, 1);
 
+		writel(0, pci->elbi_base + EXYNOS2100_PCIE_L12ERR_CTRL);
 		ret = exynos2100_pcie_check_dbi(ep);
 		if (ret)
 			return ret;
@@ -736,12 +773,29 @@ static int exynos2100_pcie_set_stage(struct exynos_pcie *ep, unsigned int target
 				return ret;
 			}
 		}
-		/* Ensure HSI TCXO_FAR is active and Gen4 nclkoff is cleared. */
-		regmap_update_bits(ep->pmu, EXYNOS2100_PMU_PHY_TCXO_CON,
-				   EXYNOS2100_PMU_TCXO_FAR_BIT,
-				   EXYNOS2100_PMU_TCXO_FAR_BIT);
-		regmap_update_bits(ep->sysreg, EXYNOS2100_SYSREG_GEN4_NCLKOFF,
-				   BIT(1), 0);
+		/* Ensure HSI TCXO_FAR, PHY isolation release, and Gen4 nclkoff clear. */
+		ret = regmap_update_bits(ep->pmu, EXYNOS2100_PMU_PHY_TCXO_CON,
+					 EXYNOS2100_PMU_TCXO_FAR_BIT,
+					 EXYNOS2100_PMU_TCXO_FAR_BIT);
+		if (ret) {
+			dev_err(dev, "Exynos2100 PCIe0 stage 2 TCXO_FAR failed: %d\n",
+				ret);
+			return ret;
+		}
+		ret = regmap_update_bits(ep->pmu, EXYNOS2100_PMU_PCIE_PHY_CTRL,
+					 BIT(0), BIT(0));
+		if (ret) {
+			dev_err(dev, "Exynos2100 PCIe0 stage 2 PMU isolation release failed: %d\n",
+				ret);
+			return ret;
+		}
+		ret = regmap_update_bits(ep->sysreg, EXYNOS2100_SYSREG_GEN4_NCLKOFF,
+					 BIT(1), 0);
+		if (ret) {
+			dev_err(dev, "Exynos2100 PCIe0 stage 2 GEN4_NCLKOFF clear failed: %d\n",
+				ret);
+			return ret;
+		}
 
 		ret = clk_bulk_prepare_enable(ep->num_clks, ep->clks);
 		if (ret) {
@@ -751,6 +805,7 @@ static int exynos2100_pcie_set_stage(struct exynos_pcie *ep, unsigned int target
 		}
 		ep->clks_enabled = true;
 		exynos2100_pcie_enable_clocks(ep);
+		writel(0, pci->elbi_base + EXYNOS2100_PCIE_L12ERR_CTRL);
 		mux = readl(ep->cmu_base + EXYNOS2100_HSI1_PCIE_MUX_USER);
 		dbi_gate = readl(ep->cmu_base + EXYNOS2100_HSI1_PCIE_DBI_GATE);
 		ctrl_gate = readl(ep->cmu_base + EXYNOS2100_HSI1_PCIE_APB_GATE);
@@ -775,10 +830,11 @@ static int exynos2100_pcie_set_stage(struct exynos_pcie *ep, unsigned int target
 		udelay(20);
 		writel(1, pci->elbi_base + EXYNOS2100_PCIE_SOFT_CORE_RESET);
 		usleep_range(1000, 1200);
-		/* Keep AXI/APB/PMU clocks ungated during initial link training. */
+		/* Keep AXI/APB/PMU clocks ungated and clear NCLK_OFF for DBI. */
 		writel(readl(pci->elbi_base + EXYNOS2100_PCIE_QCH_SEL) &
 		       ~GENMASK(11, 0),
 		       pci->elbi_base + EXYNOS2100_PCIE_QCH_SEL);
+		writel(0, pci->elbi_base + EXYNOS2100_PCIE_L12ERR_CTRL);
 		ret = exynos2100_pcie_check_dbi(ep);
 		if (ret)
 			return ret;

@@ -468,7 +468,7 @@
 
 		sysreg_hsi1: syscon@11020000 {
 			compatible = "samsung,exynos2100-sysreg-hsi1", "syscon";
-			reg = <0x11020000 0x1000>;
+			reg = <0x11020000 0x2000>;
 		};
 
 		pinctrl_hsi1: pinctrl@11040000 {
