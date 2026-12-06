@@ -1,7 +1,7 @@
-# p3s-rescue v13 Boot-Failure Triage Tree (`v13-cmu-usb-critical`)
+# p3s-rescue v14 Boot-Failure Triage Tree (`v14-gadget-retry`)
 
 Target unit: `mb011` (Samsung Galaxy S21 Ultra 5G, `SM-G998B`, Exynos 2100 / `p3s`).
-Reference image: `v13-cmu-usb-critical` (`2c876e6f4`, `boot.img` `67108864` bytes, SHA-256 `f3ed43fe7f90ea3092f7ae892e00cdfa1b6dc66a6afac4cece2876022ac348ca`; `v12-boot-writer` `b4c3553d5` / `ed5879c1` + `CLK_IS_CRITICAL` on the four `CMU_TOP` `HSI0`/`PERIC0` IP gates in `drivers/clk/samsung/clk-exynos2100.c:218-236`).
+Reference image: `v14-gadget-retry` (`afb5cc87e` / `main` `73a9cea4c`, `boot.img` `67108864` bytes, SHA-256 `91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c`, expected `UTS_VERSION` `#1 SMP PREEMPT 1796538463`; `v13` `CMU_TOP` `CLK_IS_CRITICAL` gates in `drivers/clk/samsung/clk-exynos2100.c:218-236` + single-variable PID 1 USB gadget retry/rebind loop in `p3s-rescue/initramfs/init:126-157,200-215,242-252` and `p3s-rescue/initramfs/usr/lib/p3s-gadget.sh:35-47,70-91,112-126`).
 
 > Scope: facts and file/line references from this repository only. Measurement entrypoints:
 > - Host USB / SSH probe: [`p3s-rescue/scripts/measure.sh`](../scripts/measure.sh)
@@ -80,7 +80,7 @@ Reboot from TWRP -> System
   - `/proc/last_kmsg`: `<empty>` on TWRP 5.4 (`p3s-rescue/scripts/measure-twrp.sh:120-133`).
   - `USB`: none at this stage.
 - **Next single-variable fix if missing**:
-  - If `M1` is missing: confirm `boot` partition SHA-256 equals `f3ed43fe...` via `p3s-rescue/scripts/measure-twrp.sh:135-154`, and check `boot.img` header v3 / `ARM64_TEXT_OFFSET=0x80000` / `Image` size `< 29360128` B / `avbtool verify_image` (`p3s-rescue/scripts/verify.sh:34-40,69,95-99,325-350`).
+  - If `M1` is missing: confirm `boot` partition SHA-256 equals `91f4135a...` (`91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c`) via `p3s-rescue/scripts/measure-twrp.sh:135-154`, and check `boot.img` header v3 / `ARM64_TEXT_OFFSET=0x80000` / `Image` size `< 29360128` B / `avbtool verify_image` (`p3s-rescue/scripts/verify.sh:34-40,69,95-99,325-350`).
   - If `M1..M4/M2/C1` appear without `C2`: `setup_arch()` / `setup_machine_fdt()` failed — verify `CONFIG_BUILTIN_DTB*` (`arch/arm64/configs/p3s_rescue_defconfig:30-33`) and `memory@*` / `reserved-memory` ranges (`arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:80-315`).
 
 ### Stage 2: Kernel Decompress & Built-in Initramfs Unpack
@@ -154,32 +154,32 @@ Reboot from TWRP -> System
 - **Mechanism in repo**:
   - Hardware dependency chain: `acpm_ipc` (`arch/arm64/boot/dts/exynos/exynos2100.dtsi:178-196`) -> `main_pmic`/`sub_pmic` (`s2mps2x-acpm-regulator`: `usb_ldo10`, `usb_ldo12`, `usb_ldo6s`, `arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:397-415`) -> `pd_hsi0` (`exynos2100.dtsi:697-701`) + `clk_hsi0_26m`/`clk_hsi0_bus` (`exynos2100.dtsi:163-175`) -> `usbdrd_phy` (`10c00000`, PMU isol `0x72c`/`0x730`, `drivers/phy/samsung/phy-exynos5-usbdrd.c:2942-2957`, `exynos2100-p3s.dts:371-377`) -> `usb_dwc3` (`10e00000`, `dr_mode = "otg"`, `usb-role-switch`, `role-switch-default-mode = "peripheral"`, `exynos2100.dtsi:718-730`, `exynos2100-p3s.dts:379-384`) + `max77705-typec` (`0x66` on `hsi2c_2`, `drivers/usb/typec/max77705_typec.c:251-301,420-494`).
   - `dwc3_core_probe()` (`drivers/usb/dwc3/core.c:2412`) -> `dwc3_core_init_mode()` (`core.c:1652-1656`) -> `dwc3_drd_init()` -> `dwc3_setup_role_switch()` (`drivers/usb/dwc3/drd.c:504-540`) defaults to `DWC3_GCTL_PRTCAP_DEVICE` -> `dwc3_gadget_init()` (`drd.c:411`) -> `usb_add_gadget()` (`drivers/usb/gadget/udc/core.c:1411-1472`), creating `/sys/class/udc/10e00000.usb` and painting `C5` teal (`core.c:1471`).
-  - `p3s_gadget_setup()` (`p3s-rescue/initramfs/usr/lib/p3s-gadget.sh:68-85,149-162`) checks that `<udc>/function` is non-empty before taking `kernel-bound` (`#31` guard) and polls `/sys/class/udc` up to `P3S_UDC_TRIES=10` x `P3S_UDC_DELAY=0.5`s.
+  - `p3s_gadget_setup()` (`p3s-rescue/initramfs/usr/lib/p3s-gadget.sh:93-130,173-186`) checks that `<udc>/function` is non-empty and not `configfs-gadget.*` before taking `kernel-bound` (`#31` guard + retry safety), polls `/sys/class/udc` up to `P3S_UDC_TRIES=10` x `P3S_UDC_DELAY=0.5`s on initial `/init` pass (`p3s-gadget.sh:16-17`), and then continues polling every `1`s in the PID 1 loop (`p3s-rescue/initramfs/init:126-140,242-252,269`) with `P3S_UDC_TRIES=1`, `P3S_BIND_TRIES=1`, `P3S_QUIET_RETRY=1`.
 - **Expected log lines**:
   - Kernel: `max77705-typec ...: probe: cc=sink ...` and `MAX77705 USB-C hw ... fw ...` (`drivers/usb/typec/max77705_typec.c:333-339,491-493`).
-  - Userspace: `p3s-rescue: gadget branch=configfs udc=10e00000.usb function=empty state=<...>` (`p3s-rescue/initramfs/usr/lib/p3s-gadget.sh:82`).
-  - Failure if absent: `p3s-rescue: gadget stage=2:udc-absent no UDC in /sys/class/udc` (`p3s-gadget.sh:160`) and `p3s-rescue: USB stage 2: no UDC present - NOTHING enumerated` (`p3s-rescue/initramfs/init:140`).
+  - Userspace: `p3s-rescue: gadget branch=configfs udc=10e00000.usb function=empty state=<...>` (`p3s-rescue/initramfs/usr/lib/p3s-gadget.sh:127`).
+  - Initial miss / retry: `p3s-rescue: gadget stage=2:udc-absent no UDC in /sys/class/udc` (`p3s-gadget.sh:184`, deduplicated across retries by `p3s_glog_fail` at `40-47`) and `p3s-rescue: USB stage 2: no UDC present - will keep retrying in PID 1 loop` (`p3s-rescue/initramfs/init:207`).
 - **Proving artifacts**:
   - `screen`: `C5` (teal, rows `2304..2431`) + `gadget branch=configfs udc=10e00000.usb` on `tty0`.
   - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` contains `max77705-typec` probe and `gadget branch=configfs udc=10e00000.usb` (or any deferred/failed `dwc3`/`phy`/`acpm`/`s2mps2x` probe error).
   - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
   - `USB`: host still sees nothing until Stage 6 binds the gadget.
 - **Next single-variable fix if missing**:
-  - If `C5` is missing and `stage=2:udc-absent` is logged: inspect `pmsg-ramoops-0` for the first failing/deferred dependency (`exynos-acpm`, `s2mps2x-acpm-regulator`, `pd_hsi0`, `usbdrd_phy`, or `dwc3`) and fix that DT node or driver; if `10e00000.usb` probes late (>5s), increase `P3S_UDC_TRIES` in `p3s-rescue/initramfs/usr/lib/p3s-gadget.sh:16`.
+  - If `C5` is missing and `stage=2:udc-absent` persists even with the 1s PID 1 retry loop: inspect `pmsg-ramoops-0` for the first failing/deferred dependency (`exynos-acpm`, `s2mps2x-acpm-regulator`, `pd_hsi0`, `usbdrd_phy`, or `dwc3`) and fix that single DT node or driver dependency.
   - If `gadget branch=kernel-bound` is taken unexpectedly: verify `# CONFIG_USB_CDC_COMPOSITE is not set` (`arch/arm64/configs/p3s_rescue_defconfig:68`, `p3s-rescue/scripts/verify.sh:73-77`).
 
 ### Stage 6: ConfigFS Gadget Bind
 
 - **Mechanism in repo**:
-  - `p3s_gadget_setup()` (`p3s-rescue/initramfs/usr/lib/p3s-gadget.sh:87-191`) configures `/sys/kernel/config/usb_gadget/p3s` (`idVendor=0x18d1`, `idProduct=0x4ee2`, `manufacturer="omnipha"`, `product="p3s rescue"`, `serialnumber="p3s-rescue"`), links `acm.usb2` (`console=1`), `ncm.usb0` (`dev_addr=02:50:33:50:00:01`, `host_addr=02:50:33:50:00:02`), and `rndis.usb1` (`02:50:33:50:00:03`/`04`), then writes `10e00000.usb` to `UDC` (`p3s_bind_udc`, `P3S_BIND_TRIES=5` x `1`s).
-  - `gadget_dev_desc_UDC_store()` (`drivers/usb/gadget/configfs.c:271-312`) -> `gadget_bind_driver()` (`drivers/usb/gadget/udc/core.c:1643-1709`) binds the composite driver, connects pullup, and paints `C6` violet (`core.c:1683`) or `C6 fail` dark red (`core.c:1698`). On full-bind failure, `p3s-gadget.sh:171-190` unlinks `ncm.usb0` + `rndis.usb1` and retries ACM-only bind.
+  - `p3s_gadget_setup()` (`p3s-rescue/initramfs/usr/lib/p3s-gadget.sh:132-227`) idempotently configures `/sys/kernel/config/usb_gadget/p3s` (`idVendor=0x18d1`, `idProduct=0x4ee2`, `manufacturer="omnipha"`, `product="p3s rescue"`, `serialnumber="p3s-rescue"`), links `acm.usb2` (`console=1`), `ncm.usb0` (`dev_addr=02:50:33:50:00:01`, `host_addr=02:50:33:50:00:02`), and `rndis.usb1` (`02:50:33:50:00:03`/`04`) via `p3s_link_net_func` (`70-91`), then writes `10e00000.usb` to `UDC` (`p3s_bind_udc`, `49-61`, `P3S_BIND_TRIES=5` x `1`s on initial pass, `P3S_BIND_TRIES=1` in PID 1 loop).
+  - `gadget_dev_desc_UDC_store()` (`drivers/usb/gadget/configfs.c:271-312`) -> `gadget_bind_driver()` (`drivers/usb/gadget/udc/core.c:1643-1709`) binds the composite driver, connects pullup, and paints `C6` violet (`core.c:1683`) or `C6 fail` dark red (`core.c:1698`). On full-bind failure, `p3s-gadget.sh:196-217` unlinks `ncm.usb0` + `rndis.usb1` and retries ACM-only bind; if ACM-only also fails (`stage=3:bind-failed-all`), `supervise_gadget_step` (`init:126-140`) keeps retrying every `1`s and also detects an unexpected ConfigFS `UDC` unbind (`gadget UDC unbound; retrying bind`, `init:129-132`).
 - **Expected log lines**:
   - Userspace:
-    - `p3s-rescue: gadget stage=0:acm-linked ttyGS0 console registered` (`p3s-gadget.sh:121`)
-    - `p3s-rescue: gadget stage=0:ncm-linked` (`p3s-gadget.sh:129`)
-    - `p3s-rescue: gadget stage=0:rndis-linked` (`p3s-gadget.sh:142`)
-    - `p3s-rescue: gadget branch=configfs stage=0:bound udc=10e00000.usb state=<...> linked=[acm.usb2 ncm.usb0 rndis.usb1]` (`p3s-gadget.sh:169`)
-    - (Fallback/failure: `stage=1:bind-failed-full ...; retrying ACM only` -> `stage=0:bound-acm-fallback`, or `stage=3:bind-failed-all` + `USB stage 3: UDC present but every bind attempt failed`, `p3s-gadget.sh:172-188`, `init:143`)
+    - `p3s-rescue: gadget stage=0:acm-linked ttyGS0 console registered` (first-pass log at `p3s-gadget.sh:168`; suppressed when `P3S_QUIET_RETRY=1`)
+    - `p3s-rescue: gadget stage=0:ncm-linked` (`p3s-gadget.sh:84`)
+    - `p3s-rescue: gadget stage=0:rndis-linked` (`p3s-gadget.sh:84`)
+    - `p3s-rescue: gadget branch=configfs stage=0:bound udc=10e00000.usb state=<...> linked=[acm.usb2 ncm.usb0 rndis.usb1]` (`p3s-gadget.sh:194`)
+    - (Fallback/failure: `stage=1:bind-failed-full ...; retrying ACM only` -> `stage=0:bound-acm-fallback`, or `stage=3:bind-failed-all` + `USB stage 3: UDC present but initial bind attempts failed - will keep retrying in PID 1 loop`, `p3s-gadget.sh:197-215`, `init:210`)
   - Kernel:
     - `configfs-gadget.p3s gadget.0: HOST MAC 02:50:33:50:00:02` / `MAC 02:50:33:50:00:01` (`drivers/usb/gadget/function/u_ether.c:813-814,889-890`)
     - `configfs-gadget.p3s gadget.0: configfs-gadget.p3s ready` (`drivers/usb/gadget/composite.c:2572`)
@@ -190,21 +190,21 @@ Reboot from TWRP -> System
   - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` contains the `gadget stage=...` lines and any `failed to start configfs-gadget.p3s: <err>` (`drivers/usb/gadget/udc/core.c:1700`).
   - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
 - **Next single-variable fix if missing**:
-  - If `C6` is dark red (`bind-failed-all`): inspect `failed to start ...: <err>` in `pmsg-ramoops-0` (if endpoint exhaustion on full composite, drop `rndis.usb1` in `p3s-gadget.sh:136-147` and re-test `acm.usb2 + ncm.usb0`).
-  - If `C6` is violet (`stage=0:bound`) yet host `lsusb -d 18d1:4ee2` is empty: check `state=` in `pmsg-ramoops-0`, `max77705-typec` role (`drivers/usb/typec/max77705_typec.c:261-295`), `snps,dis_u2_susphy_quirk` (`arch/arm64/boot/dts/exynos/exynos2100.dtsi:727`), and `usbdrd_phy` regulators (`arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:371-377`).
+  - If `C6` is dark red (`bind-failed-all` persisting across retries): inspect `failed to start ...: <err>` in `pmsg-ramoops-0` (if endpoint exhaustion on full composite, drop `rndis.usb1` in `p3s-gadget.sh:171` and re-test `acm.usb2 + ncm.usb0`; if UDC/PHY start fails, fix the single failing DT/driver error logged before `failed to start`).
+  - If `C6` is violet (`stage=0:bound`) yet host `lsusb -d 18d1:4ee2` is empty: check `state=` and `max77705-typec` role lines in `pmsg-ramoops-0`, `snps,dis_u2_susphy_quirk` (`arch/arm64/boot/dts/exynos/exynos2100.dtsi:727`), `max77705-typec` role switch (`drivers/usb/typec/max77705_typec.c:261-295`), and `usbdrd_phy` regulators (`arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:371-377`), changing one variable at a time.
 
 ### Stage 7: NCM / ACM Interfaces Up
 
 - **Mechanism in repo**:
-  - `p3s-gadget.sh:193-199` reads `ncm.usb0/ifname` (`ncm0`) and `rndis.usb1/ifname` (`rndis0`).
-  - `p3s-rescue/initramfs/init:100-117` assigns `172.16.42.2/24` to `ncm0` and `192.168.62.1/24` to `rndis0` (`p3s-rescue/initramfs/etc/rescue.conf:7-9`) and brings interfaces up (re-checked every 1s in PID 1 loop, `init:206-217`).
+  - `p3s-gadget.sh:219-225` reads `ncm.usb0/ifname` (`ncm0`) and `rndis.usb1/ifname` (`rndis0`).
+  - `p3s-rescue/initramfs/init:75-96` assigns `172.16.42.2/24` to `ncm0` and `192.168.62.1/24` to `rndis0` (`p3s-rescue/initramfs/etc/rescue.conf:7-9`) and brings interfaces up (re-checked every `1`s in `supervise_gadget_step` at `init:142-143` once `GADGET_STATUS=0`).
   - When USB host sets configuration, `gether_connect()` (`drivers/usb/gadget/function/u_ether.c:1199-1200`) calls `netif_carrier_on()` and paints `C7` spring green (`0xff00ff7f`).
-  - `spawn_acm_shell()` (`init:176-182,192-199`) runs `setsid cttyhack sh` on `/dev/ttyGS0`.
+  - `spawn_acm_shell()` (`init:69-73,148-155,238`) runs `setsid cttyhack sh` on `/dev/ttyGS0`.
   - On host, `cdc_acm` binds `/dev/ttyACM0`, and `cdc_ncm` + udev rule `/etc/udev/rules.d/90-omnipha-usb-net.rules` (`p3s-gadget.sh:6`, `rescue.conf:5`) assign `172.16.42.1/24`.
 - **Expected log lines**:
   - Target:
-    - `p3s-rescue: gadget stage=bound:netdevs ncm=ncm0 rndis=rndis0` (`p3s-gadget.sh:199`)
-    - `p3s-rescue: addresses: ncm=ncm0=172.16.42.2 rndis=rndis0=192.168.62.1` (`p3s-rescue/initramfs/init:113`)
+    - `p3s-rescue: gadget stage=bound:netdevs ncm=ncm0 rndis=rndis0` (`p3s-gadget.sh:225`)
+    - `p3s-rescue: addresses: ncm=ncm0=172.16.42.2 rndis=rndis0=192.168.62.1` (`p3s-rescue/initramfs/init:93`)
   - Host (`p3s-rescue/scripts/measure.sh:91-135`):
     - `tty_driver: ttyACM0 -> cdc_acm`
     - `net_if: <iface> driver=cdc_ncm` with `inet 172.16.42.1/24`
@@ -215,22 +215,22 @@ Reboot from TWRP -> System
   - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` contains `stage=bound:netdevs` and `addresses: ncm=ncm0=172.16.42.2`.
   - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
 - **Next single-variable fix if missing**:
-  - If `18d1:4ee2` enumerates and `C6` is violet, but `C7` is missing or host lacks `cdc_ncm`: check `pmsg-ramoops-0` for `ncm-skipped` or `bound-acm-fallback` (`p3s-gadget.sh:133,179`), and verify `CONFIG_USB_CONFIGFS_NCM=y` (`p3s_rescue_defconfig:71`) + `eth_note_gadget()` (`drivers/usb/gadget/function/u_ether.c:113,803,909`).
+  - If `18d1:4ee2` enumerates and `C6` is violet, but `C7` is missing or host lacks `cdc_ncm`: check `pmsg-ramoops-0` for `ncm-skipped` or `bound-acm-fallback` (`p3s-gadget.sh:89,204`), and verify `CONFIG_USB_CONFIGFS_NCM=y` (`p3s_rescue_defconfig:71`) + `eth_note_gadget()` (`drivers/usb/gadget/function/u_ether.c:113,803,909`).
   - If `cdc_ncm` appears on host without `172.16.42.1/24`: check host udev rule `/etc/udev/rules.d/90-omnipha-usb-net.rules` (`rescue.conf:5`), and verify target `ncm0` address via `/dev/ttyACM0`.
 
 ### Stage 8: `dropbear` (SSH Up)
 
 - **Mechanism in repo**:
-  - When `P3S_NCM_IF` or `P3S_RNDIS_IF` is non-empty, `p3s-rescue/initramfs/init:118-137` checks `/home/rescue/.ssh/authorized_keys` and `/root/.ssh/authorized_keys`, enforces `0700`/`0600` modes, and calls `start_dropbear()` (`init:65-80`):
+  - When `P3S_NCM_IF` or `P3S_RNDIS_IF` is non-empty, `p3s-rescue/initramfs/init:98-114` checks `/home/rescue/.ssh/authorized_keys` and `/root/.ssh/authorized_keys`, enforces `0700`/`0600` modes, and calls `start_dropbear()` (`init:36-51`):
     `dropbear -R -F -E -b /etc/issue -P /run/dropbear.pid -p 172.16.42.2:22 -p 192.168.62.1:22 >> /run/dropbear.log 2>&1 &`
   - Compiled with `p3s-rescue/dropbear/localoptions.h:9-14` (`DROPBEAR_SVR_PUBKEY_AUTH 1`, `DROPBEAR_SVR_PASSWORD_AUTH 0`, `DROPBEAR_SVR_PAM_AUTH 0`, `DROPBEAR_SVR_MULTIUSER 1`).
-  - Supervised by PID 1 loop (`init:201-204`).
+  - Supervised by PID 1 loop (`init:144-147`).
 - **Expected log lines**:
   - Target:
-    - `p3s-rescue: dropbear start` (`p3s-rescue/initramfs/init:66`)
-    - `p3s-rescue: dropbear hostkey: ssh-ed25519 ...` (`p3s-rescue/initramfs/init:73`)
-    - `p3s-rescue: dropbear up on 172.16.42.2:22 and 192.168.62.1:22 (pubkey only)` (`p3s-rescue/initramfs/init:133`)
-    - (If keys absent: `p3s-rescue: no authorized_keys for rescue or root: dropbear NOT started`, `init:135`)
+    - `p3s-rescue: dropbear start` (`p3s-rescue/initramfs/init:37`)
+    - `p3s-rescue: dropbear hostkey: ssh-ed25519 ...` (`p3s-rescue/initramfs/init:44`)
+    - `p3s-rescue: dropbear up on 172.16.42.2:22 and 192.168.62.1:22 (pubkey only)` (`p3s-rescue/initramfs/init:110`)
+    - (If keys absent: `p3s-rescue: no authorized_keys for rescue or root: dropbear NOT started`, `init:112`)
   - Host (`p3s-rescue/scripts/measure.sh:137-196`):
     - `ssh_rc: 0`, `uid=0(root) ...` (or `uid=1000(rescue) ...` + `sudo -n id`), followed by `uname -a`, `/proc/cmdline`, `/proc/partitions`, `sha256sum /dev/block/by-name/boot`, and `dmesg`.
 - **Proving artifacts**:
@@ -240,7 +240,7 @@ Reboot from TWRP -> System
   - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
 - **Next single-variable fix if missing**:
   - If `pmsg-ramoops-0` shows `no authorized_keys for rescue or root: dropbear NOT started`: rebuild with `P3S_AUTHORIZED_KEYS=/home/gregor/.ssh/authorized_keys` (`p3s-rescue/scripts/build.sh:226-233,294-299`).
-  - If `dropbear up` was logged and `ping 172.16.42.2` works yet `ssh` fails: connect over `/dev/ttyACM0` and inspect `/run/dropbear.log`, `/dev/pts` mount (`init:28`), and `.ssh/authorized_keys` ownership/permissions (`build.sh:250-254,294-299`).
+  - If `dropbear up` was logged and `ping 172.16.42.2` works yet `ssh` fails: connect over `/dev/ttyACM0` and inspect `/run/dropbear.log`, `/dev/pts` mount (`init:167`), and `.ssh/authorized_keys` ownership/permissions (`build.sh:250-254,294-299`).
 
 ---
 
@@ -261,7 +261,7 @@ Observed host dry-run against `v12-boot-writer/boot.img` (`67108864` B, SHA-256 
 
 ## Recovery Path Back to TWRP & Rollback to `v5-boot-usb`
 
-If a `v13-cmu-usb-critical` boot shows no USB (`18d1:4ee2` absent on host):
+If a `v14-gadget-retry` boot shows no USB (`18d1:4ee2` absent on host):
 
 ### 1. Hardware Key Combo Back to TWRP (Primary Path Without USB)
 
@@ -291,10 +291,10 @@ If a `v13-cmu-usb-critical` boot shows no USB (`18d1:4ee2` absent on host):
 
 ### 3. Restoring `v5-boot-usb` (`c9b86def...`) via TWRP/`adb` Is Sufficient
 
-- **`v13-cmu-usb-critical` modifies only `boot` (`sda13`)**:
+- **`v14-gadget-retry` modifies only `boot` (`sda13`)**:
   - `pit/pit.txt:346-389,496-508` defines `BOOT` (`sda13`, `16384` x `4096` B = `67108864` B) separately from `DTBO`, `VENDOR_BOOT`, `RECOVERY` (`sda15`), and `VBMETA` (`sda23`).
-  - `v13-cmu-usb-critical` embeds its own DTB (`CONFIG_BUILTIN_DTB_FORCE=y`) and initramfs (`CONFIG_INITRAMFS_FORCE=y`, `p3s_rescue_defconfig:22-23,30-33`) inside `boot.img`; flashing `v13` touches `boot` only (`v13-cmu-usb-critical/FLASH-REQUEST.txt:4`).
-  - During boot, `p3s-rescue/initramfs/init:24-32,150-154` mounts only virtual filesystems (`proc`, `sysfs`, `devtmpfs`, `devpts`, `tmpfs`, `configfs`, `pstore`) and never mounts or writes UFS partitions; `p3s-rescue/initramfs/usr/sbin/p3s-flash-boot:58-86` is only invoked manually and hard-enforces `PARTNAME == "boot"`.
+  - `v14-gadget-retry` embeds its own DTB (`CONFIG_BUILTIN_DTB_FORCE=y`) and initramfs (`CONFIG_INITRAMFS_FORCE=y`, `p3s_rescue_defconfig:22-23,30-33`) inside `boot.img`; flashing `v14` touches `boot` only (`v14-gadget-retry/FLASH-REQUEST.txt:4`).
+  - During boot, `p3s-rescue/initramfs/init:163-171` mounts only virtual filesystems (`proc`, `sysfs`, `devtmpfs`, `devpts`, `tmpfs`, `configfs`, `pstore`) and never mounts or writes UFS partitions (`p3s-blockmap` at `init:218-221,263-267` maps block symlinks read-only); `p3s-rescue/initramfs/usr/sbin/p3s-flash-boot:58-86` is only invoked manually and hard-enforces `PARTNAME == "boot"`.
   - On `mb011`, `recovery` (`70ba6ba84224e2fba903f3e97db40384bb1a0ed7c9c1c37c28ba65c251701cc5`, TWRP 3.7.0) and `vbmeta` (`61c0116ccf43b61dcab3815ede70ebece6517a5886727976fc7fb9a46a91c0bb`, verification disabled) remain untouched (`phone-second-life/devices/mb011/README.md:14`, `v5-boot-usb/RESULT.txt:1`).
 - **Rollback image verified on host**:
   - `phone-second-life-data/mb011/images/v5-boot-usb/boot.img` is `67108864` B, SHA-256 `c9b86def8dbdb7ade2c716774d9b8423bb16080175ee9b747637bfca5330da36` (`v5-boot-usb/SHA256SUMS`: `boot.img: OK`), self-contained (header v3 with embedded DTB + initramfs), and previously measured working on `mb011` (`18d1:4ee2`, `ttyACM0`, NCM `172.16.42.2`, SSH OK, `v5-boot-usb/RESULT.txt:7`).
@@ -302,25 +302,35 @@ If a `v13-cmu-usb-critical` boot shows no USB (`18d1:4ee2` absent on host):
 
 ---
 
-## `v13-cmu-usb-critical` Post-Boot Measurement & `CMU_TOP` Gate Proof Matrix
+## `v14-gadget-retry` Post-Boot Measurement Plan & Triage Matrix
 
-Reference binary: `v13-cmu-usb-critical` (`2c876e6f4`, `67108864` B, SHA-256 `f3ed43fe7f90ea3092f7ae892e00cdfa1b6dc66a6afac4cece2876022ac348ca`, expected `uname` / `Linux version` build timestamp `#1 SMP PREEMPT 1796527840`).
+Reference binary: `v14-gadget-retry` (`afb5cc87e` / `main` `73a9cea4c`, `67108864` B, SHA-256 `91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c`, expected `uname` / `Linux version` build timestamp `#1 SMP PREEMPT 1796538463`).
 
-1. **Host USB / NCM / ACM / SSH probe (after boot -> System)**:
-   ```bash
-   p3s-rescue/scripts/measure.sh --out /tmp/v13-measure.txt
-   ```
-   Collects host `lsusb -d 18d1:4ee2`, `/sys/bus/usb/devices/*`, `/dev/ttyACM*` (`cdc_acm`), `cdc_ncm` net interface (`ip -4 -o addr show`), `ping -c 3 -W 2 172.16.42.2`, key-only `ssh root@172.16.42.2`, plus target `uname -a`, `/proc/uptime`, `/proc/cmdline`, `/proc/partitions`, `/sys/class/udc/*`, `/sys/fs/pstore/*`, `/proc/last_kmsg`, `sha256sum /dev/block/by-name/boot`, and `dmesg`.
-2. **TWRP fallback probe (if USB does not enumerate or after hardware-combo return to TWRP)**:
-   ```bash
-   p3s-rescue/scripts/measure-twrp.sh --serial R3CR30N3HGA --out /tmp/v13-twrp.txt
-   ```
-   Collects `uname -a`, `/proc/uptime`, `/proc/cmdline`, `/sys/fs/pstore/*`, `/proc/last_kmsg`, `sha256sum` of `boot`, and TWRP `dmesg`.
+### Ordered Post-Boot Checks (Run in Order)
 
-| Observation | What it proves / disproves about the `v13` `CMU_TOP` `CLK_IS_CRITICAL` fix (`clk-exynos2100.c:218-236`) |
-|---|---|
-| `sha256sum` of `boot` `!= f3ed43fe...` | Target did **not** run `v13`; neither proves nor disproves `CMU_TOP` fix (flash/readback mismatch). |
-| `sha256sum == f3ed43fe...` + `lsusb 18d1:4ee2` + `/dev/ttyACM*` + `ping`/`ssh 172.16.42.2` + `uname` `#1 SMP PREEMPT 1796527840` + no `critical clk ... failed to enable` in `dmesg`/`pmsg-ramoops-0` | **Proves** `exynos2100_cmu_top_init()` + `CLK_IS_CRITICAL` on the 4 `HSI0`/`PERIC0` gates (`0x20d0`, `0x20f4`, `0x20f8`, `0x211c`) does not hang EL1 MMIO or break `max77705-typec` (`hsi2c_2`) / `usbdrd_phy` / `usb_dwc3` / ConfigFS (`stage=0:bound`). Note: because `v12` was never flashed on `mb011`, `v13` success alone does not prove `v12` would have failed (only that `v13` with `CLK_IS_CRITICAL` succeeds). |
-| `pstore` (`pmsg-ramoops-0`) has `Linux version ... #1 SMP PREEMPT 1796527840`, `Booting Linux`, `dmesg` timestamps `[0.xxxxxx]` matching `boot`, and `critical clk '<name>' failed to prepare/enable` (`drivers/clk/clk.c:4141,4148`) or `CMU_TOP` fault before/during `max77705-typec` / `dwc3` | **Disproves** sufficiency/safety of `CLK_IS_CRITICAL` on those gates (e.g. parent PLL/mux lock or EL1 access issue on `0x1a330000`). |
-| `pstore` (`pmsg-ramoops-0`) shows `CMU_TOP` registered cleanly and `max77705-typec` + `10e00000.usb` UDC registered (`C5` teal) + `stage=0:bound` (`C6` violet), yet host has no `18d1:4ee2` / `ttyACM` / `172.16.42.2` | **Disproves** `CMU_TOP` gate closure as the blocker; isolates failure to post-`CLK_IS_CRITICAL` USB PHY/DWC3/role-switch/cable link. |
-| `pstore` (`pmsg-ramoops-0` / `dmesg-ramoops-0`) is absent, empty, or contains only an older build timestamp / pre-reboot TWRP uptime | Does **not** evaluate `CMU_TOP` runtime state; proves `v13` stopped before Stage 3 `ramoops_probe()` (if `M1..C2` only) or `ramoops` memory was overwritten before TWRP readback (check `boot` hash + screen bands `M1..C8`). |
+1. **`lsusb` `18d1:4ee2` (Host USB Enumeration)** (`p3s-rescue/scripts/measure.sh:59-89`):
+   - Check `lsusb -d 18d1:4ee2` and `/sys/bus/usb/devices/*` (`manufacturer=omnipha`, `product=p3s rescue`, `serial=p3s-rescue`).
+2. **`ttyACM` (Host Serial Console)** (`p3s-rescue/scripts/measure.sh:91-104`):
+   - Check `/dev/ttyACM*` bound to `cdc_acm` (maps to target `/dev/ttyGS0`; available even when NCM falls back to `stage=0:bound-acm-fallback`).
+3. **`172.16.42.2` `ping` / `ssh` (Host NCM Network + Target Collection)** (`p3s-rescue/scripts/measure.sh:106-196`):
+   - Run `p3s-rescue/scripts/measure.sh --out /tmp/v14-measure.txt` to check `cdc_ncm` (`172.16.42.1/24`), `ping -c 3 -W 2 172.16.42.2`, key-only `ssh root@172.16.42.2`, target `uname -a`, `/proc/uptime`, `/proc/cmdline`, `/proc/partitions`, `/sys/class/udc/*`, `/sys/kernel/debug/clk`, `/sys/fs/pstore/*`, `/proc/last_kmsg`, `sha256sum /dev/block/by-name/boot`, and `dmesg`.
+4. **`dmesg` Gadget Stage** (Target `dmesg` via `measure.sh`, `/dev/ttyACM0`, or TWRP `pstore/pmsg-ramoops-0`):
+   - Inspect `max77705-typec` probe (`cc=...`), `gadget branch=configfs udc=10e00000.usb ...`, initial stage (`stage=0:bound`, `stage=0:bound-acm-fallback`, `USB stage 2: no UDC present - will keep retrying in PID 1 loop`, or `USB stage 3: UDC present but initial bind attempts failed - will keep retrying in PID 1 loop`), any late rebind (`gadget UDC unbound; retrying bind`), `stage=bound:netdevs`, `addresses: ncm=...`, and `dropbear up`.
+5. **`pstore` / `/proc/last_kmsg` Timestamps (TWRP Fallback when USB Absent)** (`p3s-rescue/scripts/measure-twrp.sh --serial R3CR30N3HGA --out /tmp/v14-twrp.txt`):
+   - After returning to TWRP via `Vol Down + Power` (~7s until black) then `Vol Up + Power`, verify:
+     - `/dev/block/platform/13100000.ufs/by-name/boot` `sha256sum` equals `91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c`,
+     - `/sys/fs/pstore/pmsg-ramoops-0` / `dmesg-ramoops-0` and `/proc/last_kmsg` contain `#1 SMP PREEMPT 1796538463` and monotonic `[0.xxxxxx]` timestamps from the failed boot (not an older timestamp or prior TWRP uptime),
+     - On-screen color bands `M1..C8` (`v14` diagnostic bars if visible).
+
+### Triage Matrix (Facts Only -> Single Next Variable)
+
+| Observed Outcome (Checks 1–5) | Facts Established (No Speculation) | Single Next Variable to Change |
+|---|---|---|
+| `sha256sum` of `boot` `!= 91f4135a...` | Target did **not** boot `v14-gadget-retry`; flash/readback mismatch (`v14` untested). | Reflash `v14-gadget-retry/boot.img` to `boot` (`sda13`) only and verify readback `sha256sum == 91f4135a...` before rebooting. |
+| `boot` `== 91f4135a...` + `lsusb 18d1:4ee2` + `/dev/ttyACM*` + `ping`/`ssh 172.16.42.2` + `uname` `#1 SMP PREEMPT 1796538463` + `stage=0:bound` | `v14` kernel, `CMU_TOP` `CLK_IS_CRITICAL` gates, `usbdrd_phy`, `10e00000.usb` `dwc3`, and ConfigFS gadget stack succeeded (check `dmesg` `USB stage` lines to see whether bind succeeded initially or in `supervise_gadget_step`). | None (rescue USB + SSH operational; capture `/tmp/v14-measure.txt` for records). |
+| `lsusb 18d1:4ee2` + `/dev/ttyACM*` present, `172.16.42.2` `ping` or `ssh` fails | Gadget bound (`stage=0:bound` or `stage=0:bound-acm-fallback`) and USB enumeration succeeded; failure is in NCM, host udev rule, or `dropbear`. | Over `/dev/ttyACM0` inspect `dmesg` and host `ip -4 addr`: if `stage=0:bound-acm-fallback`, drop `rndis.usb1` (`p3s-gadget.sh:171`); else if host `cdc_ncm` lacks `172.16.42.1/24`, fix host `/etc/udev/rules.d/90-omnipha-usb-net.rules`; else if `ping` works and `ssh` fails, fix the single error in `/run/dropbear.log` or `authorized_keys`. |
+| No USB (`18d1:4ee2` absent); `boot` `== 91f4135a...`; `pstore` and `/proc/last_kmsg` empty, absent, or only older build timestamp (not `#1 SMP PREEMPT 1796538463`) | Either stopped before Stage 3 `ramoops_probe()` (if screen shows `M1..C2` only) or `ramoops@8f000000` was overwritten before TWRP readback (`v14` runtime state after `C2` unknown without `pstore`). | Check screen bands `M1..C8`: if stopped at `M1..C2`, fix the single DT/FDT or early `init` error before `ramoops_probe()`; if `C3+` painted on screen yet `pstore` is empty in TWRP, relocate `ramoops@8f000000` in `arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:211-217` + `CONFIG_CMDLINE` (`p3s_rescue_defconfig:28`). |
+| No USB (`18d1:4ee2` absent); `boot` `== 91f4135a...`; `pstore` shows `#1 SMP PREEMPT 1796538463` + `[0.xxxxxx]` logs ending before `p3s-rescue: init start` | Kernel failed/panicked in early driver init (`critical clk ... failed`, `exynos-acpm`, `s2mps2x`, `usbdrd_phy`, `dwc3`) or failed executing `/init`. | Fix the single failing driver, clock entry, or `/init` defect identified by the last error/oops line before panic/stall in `pmsg-ramoops-0` / `dmesg-ramoops-0`. |
+| No USB (`18d1:4ee2` absent); `boot` `== 91f4135a...`; `pstore` (`#1 SMP PREEMPT 1796538463`, `[0.xxxxxx]`) reaches PID 1 loop with `gadget stage=2:udc-absent` (`no UDC in /sys/class/udc`) | `dwc3` did not register `/sys/class/udc/10e00000.usb` even with `supervise_gadget_step` polling every `1`s indefinitely (rules out early initramfs timeout). | Inspect `pmsg-ramoops-0` for the first deferred/failed probe in the chain (`exynos-acpm` -> `s2mps2x-acpm-regulator` `usb_ldo*` -> `pd_hsi0` -> `usbdrd_phy` -> `10e00000.usb` `dwc3`) and fix that single DT/driver dependency. |
+| No USB (`18d1:4ee2` absent); `boot` `== 91f4135a...`; `pstore` (`#1 SMP PREEMPT 1796538463`, `[0.xxxxxx]`) shows `10e00000.usb` (`C5`) and `stage=3:bind-failed-all` (`supervise_gadget_step` retrying) | UDC exists, yet both full composite bind and ACM-only bind fail continuously. | Read `failed to start configfs-gadget.p3s: <err>` (`drivers/usb/gadget/udc/core.c:1700`) in `pmsg-ramoops-0` and fix that single UDC/gadget start error (`dwc3` gadget start / EP / PHY error). |
+| No USB (`18d1:4ee2` absent); `boot` `== 91f4135a...`; `pstore` (`#1 SMP PREEMPT 1796538463`, `[0.xxxxxx]`) shows `stage=0:bound` (or `stage=0:bound-acm-fallback`, `C6` violet) without `gadget UDC unbound`, yet host `lsusb -d 18d1:4ee2` stays empty | ConfigFS gadget bind and PID 1 retry loop succeeded; failure is between bound DWC3/PHY pullup/link (`usbdrd_phy`, `usb_dwc3`, `max77705-typec` role switch) and host enumeration (confirm same port/cable sees TWRP `18d1:6860`). | Check `state=` and `max77705-typec` lines in `pmsg-ramoops-0`, then change **one** unverified link variable: e.g. `usb_dwc3` `snps,dis_u2_susphy_quirk` / `maximum-speed` (`exynos2100.dtsi:718-730`), `usbdrd_phy` PMU isolation/regulators (`exynos2100-p3s.dts:371-377`), or `max77705-typec` device role switch (`drivers/usb/typec/max77705_typec.c:261-295`). |

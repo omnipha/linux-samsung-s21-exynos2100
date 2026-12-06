@@ -526,7 +526,7 @@ case "$cmd" in
         printf '%s\n' "$cmd" | grep -q "/proc/last_kmsg" || exit 5
         printf '%s\n' "$cmd" | grep -q "sha256sum /dev/block/by-name/boot" || exit 6
         echo "### target: uname -a"
-        echo "Linux p3s-rescue 7.3.0-p3s-rescue #1 SMP PREEMPT 1796527840 aarch64 GNU/Linux"
+        echo "Linux p3s-rescue 7.3.0-p3s-rescue #1 SMP PREEMPT 1796538463 aarch64 GNU/Linux"
         echo "### target: uptime"
         echo "/proc/uptime: 12.34 45.67"
         echo "### target: /sys/fs/pstore"
@@ -534,7 +534,7 @@ case "$cmd" in
         echo "### target: /proc/last_kmsg"
         echo "/proc/last_kmsg: <absent or unreadable>"
         echo "### target: boot partition hash"
-        echo "f3ed43fe7f90ea3092f7ae892e00cdfa1b6dc66a6afac4cece2876022ac348ca  /dev/block/by-name/boot"
+        echo "91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c  /dev/block/by-name/boot"
         ;;
 esac
 EOF
@@ -549,7 +549,7 @@ if PATH="${MEAS_SIM}/bin:${PATH}" P3S_TTY_DIR="${MEAS_SIM}/dev" P3S_SYS_DIR="${M
    && grep -q "/proc/uptime: 12.34 45.67" "${MEAS_SIM}/out.txt" \
    && grep -q "### target: /sys/fs/pstore" "${MEAS_SIM}/out.txt" \
    && grep -q "### target: /proc/last_kmsg" "${MEAS_SIM}/out.txt" \
-   && grep -q "f3ed43fe7f90ea3092f7ae892e00cdfa1b6dc66a6afac4cece2876022ac348ca" "${MEAS_SIM}/out.txt"; then
+   && grep -q "91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c" "${MEAS_SIM}/out.txt"; then
 	ok "measure.sh host simulation collects 18d1:4ee2, ttyACM0, NCM, ping, ssh, uptime, pstore, last_kmsg, and boot hash"
 else
 	bad "measure.sh host simulation failed"
