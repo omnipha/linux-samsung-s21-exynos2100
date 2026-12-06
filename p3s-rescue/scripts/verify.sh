@@ -111,9 +111,11 @@ fi
 section "initramfs contents"
 CPIO_DIR=$(mktemp -d)
 (cd "${CPIO_DIR}" && gzip -dc "${INITRAMFS}" | cpio -idm --no-absolute-filenames >/dev/null 2>&1)
-for f in init bin/busybox usr/sbin/dropbear usr/bin/dropbearkey usr/bin/sudo \
+for f in init bin/busybox bin/insmod bin/lsmod usr/sbin/dropbear usr/bin/dropbearkey usr/bin/sudo \
          usr/lib/p3s-gadget.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
-         usr/bin/rescue-telnet usr/sbin/p3s-blockmap etc/rescue.conf etc/sudoers; do
+         usr/bin/rescue-telnet usr/sbin/p3s-blockmap etc/rescue.conf etc/sudoers \
+         lib/modules/p3s/phy-exynos-ufs.ko lib/modules/p3s/ufshcd-core.ko \
+         lib/modules/p3s/ufshcd-pltfrm.ko lib/modules/p3s/ufs-exynos.ko; do
 	if [ -e "${CPIO_DIR}/${f}" ]; then
 		ok "cpio has /${f}"
 	else
@@ -133,6 +135,20 @@ if grep -q "spawn_acm_shell" "${CPIO_DIR}/init" && grep -q "/dev/ttyGS0" "${CPIO
 else
 	bad "/init missing /dev/ttyGS0 shell supervisor"
 fi
+if python3 - "${CPIO_DIR}/init" <<'PYEOF'
+import sys
+s = open(sys.argv[1]).read()
+main = s.split('if [ "${P3S_INIT_SOURCE_ONLY:-0}" = "1" ]; then', 1)[1]
+i_drop = main.index("start_dropbear")
+i_acm = main.index("spawn_acm_shell")
+i_ufs = main.index("load_ufs_modules")
+sys.exit(0 if i_drop < i_acm < i_ufs else 1)
+PYEOF
+then
+	ok "/init loads UFS modules strictly after start_dropbear and spawn_acm_shell"
+else
+	bad "/init does not order load_ufs_modules after dropbear and spawn_acm_shell"
+fi
 rm -rf "${CPIO_DIR}"
 
 section "hardened kernel symbols"
@@ -142,9 +158,9 @@ else
 	bad "vmlinux missing u_ether eth_note_gadget guard"
 fi
 if grep -qE "^CONFIG_MODULES=y" "${CONFIG}" 2>/dev/null; then
-	bad "CONFIG_MODULES=y (must be built-in only)"
+	ok "CONFIG_MODULES=y (UFS/PHY loaded as initramfs modules post-dropbear)"
 else
-	ok "CONFIG_MODULES is not set"
+	bad "CONFIG_MODULES is not set (expected =y for modular UFS)"
 fi
 if grep -q "p3s_band_early" "${OUTDIR}/verify-vmlinux.syms" \
    && grep -q "p3s_late_init" "${OUTDIR}/verify-vmlinux.syms" \
@@ -207,9 +223,12 @@ else
 fi
 rm -rf "${SIM_DIR}"
 
-section "UFS read-only storage, clocks, Note 20 / S10 guards (#14, v11)"
+section "UFS read-only storage, clocks, Note 20 / S10 guards (#14, #47 Step 1)"
 for sym in CONFIG_SCSI_UFSHCD CONFIG_SCSI_UFSHCD_PLATFORM CONFIG_SCSI_UFS_EXYNOS \
-	   CONFIG_PHY_SAMSUNG_UFS CONFIG_SCSI_UFS_CRYPTO CONFIG_SWIOTLB; do
+	   CONFIG_PHY_SAMSUNG_UFS; do
+	require_cfg "${sym#CONFIG_}" m
+done
+for sym in CONFIG_SCSI_UFS_CRYPTO CONFIG_SWIOTLB; do
 	require_cfg "${sym#CONFIG_}" y
 done
 if grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -q 'clk_ignore_unused' \
@@ -229,14 +248,42 @@ for node in 'clock-controller@1a330000' 'clock-controller@11000000' \
 		bad "DTB missing ${node}"
 	fi
 done
-for sym in exynos_ufs_set_dma_mask exynos_ufs_async_probe_work \
-	   ufshcd_queuecommand __of_table_exynos2100_cmu_top exynos2100_cmu_probe; do
+for sym in __of_table_exynos2100_cmu_top exynos2100_cmu_probe; do
 	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
 		ok "vmlinux has ${sym}"
 	else
 		bad "vmlinux missing ${sym}"
 	fi
 done
+aarch64-linux-gnu-nm "${KBUILD}/drivers/ufs/host/ufs-exynos.ko" > "${OUTDIR}/verify-ufs-exynos.syms" 2>/dev/null || true
+aarch64-linux-gnu-nm "${KBUILD}/drivers/ufs/core/ufshcd-core.ko" > "${OUTDIR}/verify-ufshcd-core.syms" 2>/dev/null || true
+for sym in exynos_ufs_set_dma_mask exynos_ufs_async_probe_work exynos2100_ufs_drv_init; do
+	if grep -q "${sym}" "${OUTDIR}/verify-ufs-exynos.syms"; then
+		ok "ufs-exynos.ko has ${sym}"
+	else
+		bad "ufs-exynos.ko missing ${sym}"
+	fi
+done
+if grep -q "ufshcd_queuecommand" "${OUTDIR}/verify-ufshcd-core.syms"; then
+	ok "ufshcd-core.ko has ufshcd_queuecommand"
+else
+	bad "ufshcd-core.ko missing ufshcd_queuecommand"
+fi
+if python3 - "${REPO_DIR}/drivers/ufs/host/ufs-exynos.c" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1]).read()
+m = re.search(r"exynos2100_ufs_drvs\s*=\s*\{.*?\};", src, re.S)
+if not m or ".drv_init\t\t= exynos2100_ufs_drv_init" not in m.group(0):
+    sys.exit(1)
+m2 = re.search(r"exynos2100_ufs_drv_init\(.*?\n\}", src, re.S)
+if not m2 or "gs101_ufs_drv_init_common(ufs, false)" not in m2.group(0):
+    sys.exit(1)
+PYEOF
+then
+	ok "exynos2100_ufs_drvs disables UFSHCD_CAP_CLK_GATING / HIBERN8_WITH_CLK_GATING (#47)"
+else
+	bad "exynos2100_ufs_drvs still enables UFS clock gating"
+fi
 if grep -q "ufshcd_is_write_cdb" "${REPO_DIR}/drivers/ufs/core/ufshcd.c" \
    && grep -q "samsung,ufs-read-only" "${REPO_DIR}/drivers/scsi/sd.c"; then
 	ok "SCSI sd and ufshcd enforce samsung,ufs-read-only write blocking"
@@ -247,16 +294,60 @@ if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys
 src = open(sys.argv[1]).read()
 for sym in ("CLK_GOUT_CMU_HSI0_USB31DRD", "CLK_GOUT_CMU_HSI0_DPGTC",
-            "CLK_GOUT_CMU_PERIC0_IP0", "CLK_GOUT_CMU_PERIC0_IP1"):
+            "CLK_GOUT_CMU_PERIC0_IP0", "CLK_GOUT_CMU_PERIC0_IP1",
+            "CLK_GOUT_CMU_HSI1_UFS_EMBD",
+            "CLK_GOUT_HSI1_UFS_EMBD_ACLK",
+            "CLK_GOUT_HSI1_UFS_EMBD_CLK_UNIPRO",
+            "CLK_GOUT_HSI1_UFS_EMBD_FMP_CLK"):
     m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
     if not m or "CLK_IS_CRITICAL" not in m.group(0):
         sys.exit(1)
 PYEOF
 then
-	ok "CMU_TOP USB/PERIC0 IP gates marked CLK_IS_CRITICAL"
+	ok "CMU_TOP USB/PERIC0 and CMU_HSI1 UFS gates marked CLK_IS_CRITICAL"
 else
-	bad "CMU_TOP USB/PERIC0 IP gates missing CLK_IS_CRITICAL"
+	bad "CMU_TOP USB/PERIC0 or CMU_HSI1 UFS gates missing CLK_IS_CRITICAL"
 fi
+SH_BIN=$(command -v busybox >/dev/null 2>&1 && echo "busybox sh" || echo "sh")
+UFS_SIM=$(mktemp -d)
+mkdir -p "${UFS_SIM}/mods" "${UFS_SIM}/root/etc"
+for m in phy-exynos-ufs.ko ufshcd-core.ko ufshcd-pltfrm.ko ufs-exynos.ko; do
+	: > "${UFS_SIM}/mods/${m}"
+done
+if ${SH_BIN} -c '
+set -e
+export P3S_INIT_SOURCE_ONLY=1
+export P3S_UFS_MODULES_DIR="'"${UFS_SIM}"'/mods"
+export P3S_ROOT="'"${UFS_SIM}"'/root"
+export P3S_CMDLINE="'"${UFS_SIM}"'/cmdline"
+export P3S_LOG="'"${UFS_SIM}"'/ufs.log"
+: > "${P3S_CMDLINE}"
+. "'"${RESCUE_DIR}"'/initramfs/init"
+insmod() {
+    echo "${1##*/}" >> "'"${UFS_SIM}"'/insmod.order"
+    [ "${1##*/}" != "ufs-exynos.ko" ]
+}
+if load_ufs_modules; then exit 1; fi
+[ "$(tr "\n" " " < "'"${UFS_SIM}"'/insmod.order")" = "phy-exynos-ufs.ko ufshcd-core.ko ufshcd-pltfrm.ko ufs-exynos.ko " ]
+grep -q "UFS insmod ufs-exynos.ko failed (USB/SSH unaffected)" "${P3S_LOG}"
+' && ${SH_BIN} -c '
+set -e
+export P3S_INIT_SOURCE_ONLY=1
+export P3S_UFS_MODULES_DIR="'"${UFS_SIM}"'/mods"
+export P3S_ROOT="'"${UFS_SIM}"'/root"
+export P3S_CMDLINE="'"${UFS_SIM}"'/cmdline"
+export P3S_LOG="'"${UFS_SIM}"'/skip.log"
+echo "console=ttyGS0 p3s.noufs" > "${P3S_CMDLINE}"
+. "'"${RESCUE_DIR}"'/initramfs/init"
+insmod() { exit 99; }
+load_ufs_modules
+grep -q "UFS module load skipped (rescue override)" "${P3S_LOG}"
+'; then
+	ok "load_ufs_modules loads in dependency order, survives UFS failure, and honors p3s.noufs"
+else
+	bad "load_ufs_modules host simulation failed"
+fi
+rm -rf "${UFS_SIM}"
 
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
