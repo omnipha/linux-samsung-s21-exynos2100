@@ -183,7 +183,7 @@ kill killall pidof ps top setsid cttyhack telnet telnetd udhcpc udhcpd nc \
 netstat sysctl login passwd printf test chmod chown stat dd tar gzip gunzip \
 uname env date echo expr find xargs tee touch which timeout od nproc \
 id whoami groups sha256sum readlink basename sync blockdev df wc reboot devmem \
-insmod lsmod rmmod switch_root findfs"
+insmod lsmod rmmod switch_root findfs mktemp mkfifo seq cmp"
 for a in ${APPLETS}; do
 	ln -sf /bin/busybox "${ROOT}/bin/${a}"
 done
@@ -204,6 +204,8 @@ cp "${RESCUE_DIR}/initramfs/usr/bin/rescue-telnet" "${ROOT}/usr/bin/rescue-telne
 cp "${RESCUE_DIR}/initramfs/usr/bin/rescue-menu" "${ROOT}/usr/bin/rescue-menu"
 cp "${WORK}/rescue-menu-keys" "${ROOT}/usr/bin/rescue-menu-keys"
 cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-blockmap" "${ROOT}/usr/sbin/p3s-blockmap"
+cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-boot" "${ROOT}/usr/sbin/p3s-flash-boot"
+cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-ufs-stress" "${ROOT}/usr/sbin/p3s-ufs-stress"
 cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-reboot-recovery" "${ROOT}/usr/sbin/p3s-reboot-recovery"
 
 cp "${SUDO_BIN}" "${ROOT}/usr/bin/sudo"
@@ -306,6 +308,8 @@ LIST="${WORK}/cpio.list"
 	echo "file /usr/bin/rescue-menu ${ROOT}/usr/bin/rescue-menu 0755 0 0"
 	echo "file /usr/bin/rescue-menu-keys ${ROOT}/usr/bin/rescue-menu-keys 0755 0 0"
 	echo "file /usr/sbin/p3s-blockmap ${ROOT}/usr/sbin/p3s-blockmap 0755 0 0"
+	echo "file /usr/sbin/p3s-flash-boot ${ROOT}/usr/sbin/p3s-flash-boot 0755 0 0"
+	echo "file /usr/sbin/p3s-ufs-stress ${ROOT}/usr/sbin/p3s-ufs-stress 0755 0 0"
 	echo "file /usr/sbin/p3s-reboot-recovery ${ROOT}/usr/sbin/p3s-reboot-recovery 0755 0 0"
 	echo "file /usr/bin/sudo ${ROOT}/usr/bin/sudo 04755 0 0"
 	echo "file /lib/ld-musl-aarch64.so.1 ${ROOT}/lib/ld-musl-aarch64.so.1 0755 0 0"
