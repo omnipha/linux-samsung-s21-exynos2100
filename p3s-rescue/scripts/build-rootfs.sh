@@ -563,12 +563,18 @@ sudo -n mkdir -p "${MNT}/usr/lib" "${MNT}/usr/sbin"
 sudo -n cp "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" "${MNT}/usr/lib/p3s-gadget.sh"
 sudo -n chmod 0644 "${MNT}/usr/lib/p3s-gadget.sh"
 
-for tool in p3s-flash-boot p3s-flash-rootfs p3s-reboot-recovery p3s-find-userdata p3s-ufs-stress p3s-gadget-init; do
+for tool in p3s-blockmap p3s-flash-boot p3s-flash-rootfs p3s-reboot-recovery p3s-find-userdata p3s-ufs-stress p3s-gadget-init; do
     if [ -f "${RESCUE_DIR}/initramfs/usr/sbin/${tool}" ]; then
         sudo -n cp "${RESCUE_DIR}/initramfs/usr/sbin/${tool}" "${MNT}/usr/sbin/${tool}"
         sudo -n chmod 0755 "${MNT}/usr/sbin/${tool}"
     fi
 done
+
+sudo -n mkdir -p "${MNT}/etc/udev/rules.d"
+sudo -n tee "${MNT}/etc/udev/rules.d/60-p3s-by-name.rules" > /dev/null <<'EOF'
+SUBSYSTEM=="block", ENV{PARTNAME}=="?*", SYMLINK+="block/by-name/$env{PARTNAME}"
+EOF
+sudo -n chmod 0644 "${MNT}/etc/udev/rules.d/60-p3s-by-name.rules"
 
 sudo -n mkdir -p "${MNT}/etc/systemd/network"
 sudo -n cp "${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link" "${MNT}/etc/systemd/network/10-gadget.link"

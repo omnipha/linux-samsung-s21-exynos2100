@@ -6,5 +6,28 @@ set -e
 
 echo "p3s-reboot-recovery: syncing and rebooting to recovery..."
 sync
-devmem 0x1586080c 32 0x12345604
-exec busybox reboot -f
+if command -v devmem >/dev/null 2>&1; then
+    devmem 0x1586080c 32 0x12345604
+elif command -v python3 >/dev/null 2>&1; then
+    python3 - "${P3S_DEVMEM_PATH:-/dev/mem}" <<'PYEOF'
+import mmap, os, struct, sys
+
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_SYNC)
+try:
+    m = mmap.mmap(fd, 0x1000, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=0x15860000)
+    try:
+        struct.pack_into("<I", m, 0x80c, 0x12345604)
+    finally:
+        m.close()
+finally:
+    os.close(fd)
+PYEOF
+else
+    echo "FAIL: neither devmem nor python3 available to write PMU magic" >&2
+    exit 1
+fi
+
+if command -v busybox >/dev/null 2>&1; then
+    exec busybox reboot -f
+fi
+exec reboot -f

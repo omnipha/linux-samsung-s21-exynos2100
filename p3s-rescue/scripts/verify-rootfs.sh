@@ -212,14 +212,16 @@ if [ -x "${MNT}/usr/sbin/p3s-gadget-init" ] \
 else
     bad "USB gadget systemd integration invalid"
 fi
-if [ -x "${MNT}/usr/sbin/p3s-flash-boot" ] \
+if [ -x "${MNT}/usr/sbin/p3s-blockmap" ] \
+   && [ -x "${MNT}/usr/sbin/p3s-flash-boot" ] \
    && [ -x "${MNT}/usr/sbin/p3s-flash-rootfs" ] \
    && [ -x "${MNT}/usr/sbin/p3s-ufs-stress" ] \
    && [ -x "${MNT}/usr/sbin/p3s-reboot-recovery" ] \
-   && [ -x "${MNT}/usr/sbin/p3s-find-userdata" ]; then
-    ok "p3s rescue utilities (incl. 64-bit p3s-flash-rootfs/p3s-ufs-stress) installed in /usr/sbin/"
+   && [ -x "${MNT}/usr/sbin/p3s-find-userdata" ] \
+   && grep -q 'SYMLINK+="block/by-name/\$env{PARTNAME}"' "${MNT}/etc/udev/rules.d/60-p3s-by-name.rules"; then
+    ok "p3s rescue utilities (incl. 64-bit flash/stress, blockmap, udev by-name rule) installed in rootfs"
 else
-    bad "missing p3s rescue utilities in /usr/sbin/"
+    bad "missing p3s rescue utilities or udev by-name rule in rootfs"
 fi
 
 echo

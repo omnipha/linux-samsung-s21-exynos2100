@@ -399,6 +399,29 @@ if ! REBOOT_SIM_LOG="${REBOOT_SIM}/fail.log" REBOOT_SIM_FAIL_DEVMEM=1 PATH="${RE
 else
 	bad "p3s-reboot-recovery failed to abort on devmem failure"
 fi
+mkdir -p "${REBOOT_SIM}/deb_bin"
+cat <<'EOF' > "${REBOOT_SIM}/deb_bin/sync"
+#!/bin/sh
+echo "sync" >> "${REBOOT_SIM_LOG}"
+EOF
+cat <<'EOF' > "${REBOOT_SIM}/deb_bin/reboot"
+#!/bin/sh
+echo "reboot $*" >> "${REBOOT_SIM_LOG}"
+EOF
+chmod 0755 "${REBOOT_SIM}/deb_bin/sync" "${REBOOT_SIM}/deb_bin/reboot"
+ln -sf "$(command -v python3)" "${REBOOT_SIM}/deb_bin/python3"
+ln -sf "$(command -v sh)" "${REBOOT_SIM}/deb_bin/sh"
+truncate -s 361107456 "${REBOOT_SIM}/fakemem"
+: > "${REBOOT_SIM}/deb.log"
+if REBOOT_SIM_LOG="${REBOOT_SIM}/deb.log" P3S_DEVMEM_PATH="${REBOOT_SIM}/fakemem" \
+   PATH="${REBOOT_SIM}/deb_bin" \
+   /bin/sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-reboot-recovery" >/dev/null 2>&1 \
+   && [ "$(tr '\n' ';' < "${REBOOT_SIM}/deb.log")" = "sync;reboot -f;" ] \
+   && python3 -c "import struct,sys; f=open(sys.argv[1],'rb'); f.seek(0x1586080c); sys.exit(0 if struct.unpack('<I',f.read(4))[0]==0x12345604 else 1)" "${REBOOT_SIM}/fakemem"; then
+	ok "p3s-reboot-recovery writes PMU magic via python3 /dev/mem and calls reboot -f in Debian rootfs"
+else
+	bad "p3s-reboot-recovery Debian python3 fallback failed"
+fi
 rm -rf "${REBOOT_SIM}"
 
 FLASH_SIM=$(mktemp -d)
