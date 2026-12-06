@@ -620,10 +620,17 @@ sudo -n mkdir -p "${MNT}/usr/lib" "${MNT}/usr/sbin"
 sudo -n cp "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" "${MNT}/usr/lib/p3s-gadget.sh"
 sudo -n chmod 0644 "${MNT}/usr/lib/p3s-gadget.sh"
 
-for tool in p3s-blockmap p3s-flash-boot p3s-flash-rootfs p3s-reboot-recovery p3s-find-userdata p3s-ufs-stress p3s-gadget-init; do
+for tool in p3s-blockmap p3s-flash-boot p3s-flash-rootfs p3s-reboot-recovery p3s-find-userdata p3s-ufs-stress p3s-gadget-init p3s-pcie-init p3s-gpu-init p3s-touch-probe p3s-touch-selftest; do
     if [ -f "${RESCUE_DIR}/initramfs/usr/sbin/${tool}" ]; then
         sudo -n cp "${RESCUE_DIR}/initramfs/usr/sbin/${tool}" "${MNT}/usr/sbin/${tool}"
         sudo -n chmod 0755 "${MNT}/usr/sbin/${tool}"
+    fi
+done
+for helper in p3s-gpu-accept.sh p3s-wlan-accept.sh; do
+    if [ -f "${RESCUE_DIR}/scripts/${helper}" ]; then
+        dst_name="${helper%.sh}"
+        sudo -n cp "${RESCUE_DIR}/scripts/${helper}" "${MNT}/usr/sbin/${dst_name}"
+        sudo -n chmod 0755 "${MNT}/usr/sbin/${dst_name}"
     fi
 done
 
@@ -632,6 +639,10 @@ sudo -n tee "${MNT}/etc/udev/rules.d/60-p3s-by-name.rules" > /dev/null <<'EOF'
 SUBSYSTEM=="block", ENV{PARTNAME}=="?*", SYMLINK+="block/by-name/$env{PARTNAME}"
 EOF
 sudo -n chmod 0644 "${MNT}/etc/udev/rules.d/60-p3s-by-name.rules"
+sudo -n tee "${MNT}/etc/udev/rules.d/70-p3s-touch-power.rules" > /dev/null <<'EOF'
+ACTION=="add|change", SUBSYSTEM=="i2c", ATTR{name}=="s6sy761", TEST=="power/control", ATTR{power/control}="on"
+EOF
+sudo -n chmod 0644 "${MNT}/etc/udev/rules.d/70-p3s-touch-power.rules"
 
 sudo -n mkdir -p "${MNT}/etc/systemd/network"
 sudo -n cp "${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link" "${MNT}/etc/systemd/network/10-gadget.link"

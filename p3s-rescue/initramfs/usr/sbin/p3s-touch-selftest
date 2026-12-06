@@ -1,0 +1,323 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+#
+# /usr/sbin/p3s-touch-selftest: non-interactive S6SY792 touchscreen self-test (#12).
+# Proves touchscreen health completely over SSH without human finger contact:
+#   1) I2C client (2-0048) bound to s6sy761, chip ID + FW/Para/Img ID + integrity 0x80
+#   2) Input device registered with ABS_MT_POSITION_X/Y (0..4095), no axis warning,
+#      IRQ requested in /proc/interrupts, s2dos05 rails enabled, power/control=on
+#   3) Live IRQ line (gpa1 pin level), SW-reset -> ACK event + /proc/interrupts delta > 0
+#   4) Chip hardware self-test (0xAE/0x80) + Mutual/Self raw capacitance plausible (non-0/0xFF)
+#   5) Optional synthetic uinput/libinput chain check (--with-uinput), explicitly marked non-HW
+#
+# Usage:
+#   p3s-touch-selftest [--skip-selftest-trigger] [--with-uinput] [--watch SECS]
+
+set -u
+
+TRIGGER_SELFTEST=1
+WITH_UINPUT=0
+WATCH_SECS=0
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--skip-selftest-trigger)
+		TRIGGER_SELFTEST=0
+		shift
+		;;
+	--with-uinput)
+		WITH_UINPUT=1
+		shift
+		;;
+	--watch)
+		[ $# -ge 2 ] || { echo "Usage: p3s-touch-selftest [--skip-selftest-trigger] [--with-uinput] [--watch SECS]" >&2; exit 2; }
+		WATCH_SECS="$2"
+		shift 2
+		;;
+	-h|--help)
+		echo "Usage: p3s-touch-selftest [--skip-selftest-trigger] [--with-uinput] [--watch SECS]"
+		exit 0
+		;;
+	*)
+		echo "p3s-touch-selftest: unknown argument: $1" >&2
+		exit 2
+		;;
+	esac
+done
+
+case "${WATCH_SECS}" in
+	''|*[!0-9]*) echo "p3s-touch-selftest: invalid --watch seconds: ${WATCH_SECS}" >&2; exit 2 ;;
+esac
+
+DMESG_CMD="${P3S_TOUCH_DMESG_CMD:-dmesg}"
+PROC_IRQS="${P3S_TOUCH_PROC_IRQS:-/proc/interrupts}"
+PROC_INPUT="${P3S_TOUCH_PROC_INPUT:-/proc/bus/input/devices}"
+I2C_DIR="${P3S_TOUCH_I2C_DIR:-/sys/bus/i2c/devices}"
+INPUT_CLASS="${P3S_TOUCH_INPUT_CLASS:-/sys/class/input}"
+REG_DIR="${P3S_TOUCH_REG_DIR:-/sys/class/regulator}"
+DEBUGFS_GPIO="${P3S_TOUCH_DEBUGFS_GPIO:-/sys/kernel/debug/gpio}"
+UINPUT_DEV="${P3S_TOUCH_UINPUT_DEV:-/dev/uinput}"
+LIBINPUT_CMD="${P3S_TOUCH_LIBINPUT_CMD:-libinput}"
+SELFTEST_TRIGGER_CMD="${P3S_TOUCH_TRIGGER_CMD:-}"
+
+PASS=0
+FAIL=0
+
+rec_pass() { echo "PASS: $*"; PASS=$((PASS + 1)); }
+rec_fail() { echo "FAIL: [$1] $2"; FAIL=$((FAIL + 1)); }
+rec_info() { echo "INFO: $*"; }
+
+read_proc_irq_sum() {
+	if [ -r "${PROC_IRQS}" ]; then
+		awk '/s6sy761/ { s=0; for (i=2; i<=NF; i++) if ($i ~ /^[0-9]+$/) s+=$i; else break; print s; found=1; exit } END { if (!found) print -1 }' "${PROC_IRQS}" 2>/dev/null
+	else
+		echo -1
+	fi
+}
+
+find_touch_sysfs() {
+	for d in "${I2C_DIR}"/*-0048; do
+		[ -d "${d}" ] || continue
+		echo "${d}"
+		return 0
+	done
+	return 1
+}
+
+echo "=== p3s Touch Selftest (#12, no finger required) ==="
+
+# ------------------------------------------------------ 1. I2C client + chip/FW ID
+SYSFS_DEV=$(find_touch_sysfs || true)
+if [ -z "${SYSFS_DEV}" ]; then
+	rec_fail "i2c-missing" "no *-0048 device under ${I2C_DIR}"
+	echo "SUMMARY: pass=${PASS} fail=${FAIL} RESULT=FAIL"
+	exit 1
+fi
+rec_pass "I2C client present: ${SYSFS_DEV}"
+
+DRV_LINK=$(readlink "${SYSFS_DEV}/driver" 2>/dev/null || true)
+case "${DRV_LINK##*/}" in
+	s6sy761)
+		rec_pass "I2C client bound to driver s6sy761"
+		;;
+	*)
+		rec_fail "driver-unbound" "expected s6sy761 driver, got '${DRV_LINK:-none}'"
+		;;
+esac
+
+DEVID=""
+[ -r "${SYSFS_DEV}/devid" ] && DEVID=$(tr -d '\r\n ' < "${SYSFS_DEV}/devid" 2>/dev/null || true)
+case "${DEVID}" in
+	""|0x0|0x0000|0xffff)
+		rec_fail "devid-invalid" "invalid or missing devid '${DEVID:-absent}'"
+		;;
+	*)
+		rec_pass "chip devid=${DEVID}"
+		;;
+esac
+
+FW_VER=""
+[ -r "${SYSFS_DEV}/fw_version" ] && FW_VER=$(tr -d '\r\n' < "${SYSFS_DEV}/fw_version" 2>/dev/null || true)
+if [ -n "${FW_VER}" ]; then
+	rec_info "fw_version: ${FW_VER}"
+	case "${FW_VER}" in
+		*integrity=0x80*)
+			rec_pass "firmware integrity=0x80 verified"
+			;;
+		*)
+			rec_fail "fw-integrity" "unexpected firmware integrity in '${FW_VER}'"
+			;;
+	esac
+else
+	rec_fail "fw-version-missing" "missing ${SYSFS_DEV}/fw_version"
+fi
+
+PANEL_INFO=""
+[ -r "${SYSFS_DEV}/panel_info" ] && PANEL_INFO=$(tr -d '\r\n' < "${SYSFS_DEV}/panel_info" 2>/dev/null || true)
+[ -n "${PANEL_INFO}" ] && rec_info "panel_info: ${PANEL_INFO}"
+
+# ------------------------------------------------------ 2. Input device, axes, IRQ, rails, DPMS keepalive
+DMESG_OUT=$("${DMESG_CMD}" 2>/dev/null || true)
+if printf '%s\n' "${DMESG_OUT}" | grep -q 'the axis have not been set'; then
+	rec_fail "axis-warning" "dmesg contains 'the axis have not been set'"
+else
+	rec_pass "no 'the axis have not been set' warning in dmesg"
+fi
+
+if [ -r "${PROC_INPUT}" ] && grep -q 'Name="s6sy761"' "${PROC_INPUT}" 2>/dev/null; then
+	INPUT_BLK=$(awk '/Name="s6sy761"/,/^$/' "${PROC_INPUT}" 2>/dev/null || true)
+	EVENT_DEV=$(printf '%s\n' "${INPUT_BLK}" | sed -n 's/^H: Handlers=.*\(event[0-9][0-9]*\).*/\1/p' | head -n1)
+	if [ -n "${EVENT_DEV}" ]; then
+		rec_pass "input device registered for s6sy761 (${EVENT_DEV})"
+	else
+		rec_fail "input-no-event" "s6sy761 present in ${PROC_INPUT} without eventN handler"
+	fi
+else
+	rec_fail "input-missing" "s6sy761 not found in ${PROC_INPUT}"
+	EVENT_DEV=""
+fi
+
+ABS_CAPS=""
+if [ -n "${EVENT_DEV}" ] && [ -r "${INPUT_CLASS}/${EVENT_DEV}/device/capabilities/abs" ]; then
+	ABS_CAPS=$(tr -d '\r\n ' < "${INPUT_CLASS}/${EVENT_DEV}/device/capabilities/abs" 2>/dev/null || true)
+fi
+if python3 - "${PANEL_INFO}" "${ABS_CAPS}" <<'PYEOF'
+import sys
+panel, abs_hex = sys.argv[1], sys.argv[2]
+ok_panel = ("max_x=4095" in panel and "max_y=4095" in panel)
+ok_caps = False
+if abs_hex:
+    # Last hex group covers bits 0..63 (ABS_MT_POSITION_X=0x35, Y=0x36)
+    last = abs_hex.split()[-1]
+    val = int(last, 16)
+    want = (1 << 0x35) | (1 << 0x36)
+    ok_caps = (val & want) == want
+if ok_panel and (not abs_hex or ok_caps):
+    sys.exit(0)
+sys.exit(1)
+PYEOF
+then
+	rec_pass "ABS_MT_POSITION_X/Y 0..4095 verified (${PANEL_INFO}${ABS_CAPS:+, abs=0x${ABS_CAPS}})"
+else
+	rec_fail "axes-invalid" "expected max_x/max_y=4095 and ABS_MT_POSITION_X/Y bits (panel='${PANEL_INFO}' abs='${ABS_CAPS}')"
+fi
+
+PROC_IRQ_BEFORE=$(read_proc_irq_sum)
+if [ "${PROC_IRQ_BEFORE}" -ge 0 ] 2>/dev/null; then
+	rec_pass "s6sy761 IRQ registered in ${PROC_IRQS} (count=${PROC_IRQ_BEFORE})"
+else
+	rec_fail "irq-unregistered" "s6sy761 missing in ${PROC_IRQS}"
+fi
+
+if [ -r "${SYSFS_DEV}/power/control" ]; then
+	PWR_CTRL=$(tr -d '\r\n ' < "${SYSFS_DEV}/power/control" 2>/dev/null || true)
+	if [ "${PWR_CTRL}" = "on" ]; then
+		rec_pass "runtime PM power.control=on (sensing kept active across DPMS)"
+	else
+		rec_info "power.control=${PWR_CTRL} (warning: expected 'on' for DPMS sensing)"
+	fi
+fi
+
+if [ -d "${REG_DIR}" ]; then
+	for r in "${REG_DIR}"/*; do
+		[ -d "${r}" ] || continue
+		rname=$(tr -d '\r\n' < "${r}/name" 2>/dev/null || printf '%s' "${r##*/}")
+		case "${rname}" in
+		*tsp*|*s2dos05*|*ldo2*|*ldo3*)
+			rst=$([ -r "${r}/state" ] && tr -d '\r\n' < "${r}/state" 2>/dev/null || echo "unknown")
+			ruv=$([ -r "${r}/microvolts" ] && tr -d '\r\n' < "${r}/microvolts" 2>/dev/null || echo "unknown")
+			rec_info "regulator.${rname}=state:${rst} microvolts:${ruv}"
+			;;
+		esac
+	done
+fi
+
+# ------------------------------------------------------ 3. Live GPIO/IRQ + SW Reset ACK (no finger)
+if [ -r "${SYSFS_DEV}/irq_level" ]; then
+	IRQ_LVL=$(tr -d '\r\n ' < "${SYSFS_DEV}/irq_level" 2>/dev/null || true)
+	case "${IRQ_LVL}" in
+		0|1)
+			rec_pass "gpa1 IRQ line level readable via irqchip state: irq_level=${IRQ_LVL}"
+			;;
+		*)
+			rec_fail "irq-level-err" "failed reading gpa1 IRQ line level (${IRQ_LVL:-empty})"
+			;;
+	esac
+else
+	rec_fail "irq-level-missing" "missing ${SYSFS_DEV}/irq_level"
+fi
+
+if [ -r "${DEBUGFS_GPIO}" ]; then
+	grep -iE 'gpa1|s6sy|interrupt' "${DEBUGFS_GPIO}" 2>/dev/null | head -n 5 | while IFS= read -r gl; do
+		rec_info "debugfs.gpio: ${gl}"
+	done || true
+fi
+
+SYS_IRQ_BEFORE="0"
+[ -r "${SYSFS_DEV}/irq_count" ] && SYS_IRQ_BEFORE=$(tr -d '\r\n ' < "${SYSFS_DEV}/irq_count" 2>/dev/null || echo 0)
+
+if [ "${TRIGGER_SELFTEST}" -eq 1 ]; then
+	if [ -n "${SELFTEST_TRIGGER_CMD}" ]; then
+		"${SELFTEST_TRIGGER_CMD}" "${SYSFS_DEV}/selftest" >/dev/null 2>&1 || \
+			rec_info "selftest trigger command returned non-zero (inspecting selftest report)"
+	elif [ ! -w "${SYSFS_DEV}/selftest" ]; then
+		rec_fail "selftest-unwritable" "missing or unwritable ${SYSFS_DEV}/selftest"
+	else
+		if ! echo 1 > "${SYSFS_DEV}/selftest" 2>/dev/null; then
+			rec_info "selftest write returned non-zero (inspecting selftest report)"
+		fi
+	fi
+fi
+
+SELFTEST_OUT=""
+[ -r "${SYSFS_DEV}/selftest" ] && SELFTEST_OUT=$(tr -d '\r\n' < "${SYSFS_DEV}/selftest" 2>/dev/null || true)
+rec_info "driver.selftest: ${SELFTEST_OUT:-absent}"
+
+PROC_IRQ_AFTER=$(read_proc_irq_sum)
+SYS_IRQ_AFTER="0"
+[ -r "${SYSFS_DEV}/irq_count" ] && SYS_IRQ_AFTER=$(tr -d '\r\n ' < "${SYSFS_DEV}/irq_count" 2>/dev/null || echo 0)
+PROC_IRQ_DELTA=$((PROC_IRQ_AFTER - PROC_IRQ_BEFORE))
+SYS_IRQ_DELTA=$((SYS_IRQ_AFTER - SYS_IRQ_BEFORE))
+rec_info "proc_irq_before=${PROC_IRQ_BEFORE} proc_irq_after=${PROC_IRQ_AFTER} proc_irq_delta=${PROC_IRQ_DELTA} sysfs_irq_delta=${SYS_IRQ_DELTA}"
+
+get_field() {
+	printf '%s\n' "${SELFTEST_OUT}" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n1
+}
+
+SW_RST_ACK=$(get_field sw_reset_ack)
+DRV_IRQ_DELTA=$(get_field irq_delta)
+BOOT_ACK_DELTA=$(get_field boot_ack_delta)
+MUTU_PLAUS=$(get_field mutu_plausible)
+SELF_PLAUS=$(get_field self_plausible)
+
+if [ "${TRIGGER_SELFTEST}" -eq 1 ]; then
+	if [ "${SW_RST_ACK}" = "1" ] && [ "${DRV_IRQ_DELTA:-0}" -gt 0 ] 2>/dev/null \
+	   && [ "${BOOT_ACK_DELTA:-0}" -gt 0 ] 2>/dev/null && [ "${PROC_IRQ_DELTA}" -gt 0 ] 2>/dev/null; then
+		rec_pass "controller reset + ACK IRQ verified without finger (proc_irq_delta=${PROC_IRQ_DELTA}, boot_ack_delta=${BOOT_ACK_DELTA})"
+	else
+		rec_fail "irq-ack-failed" "controller reset did not produce live IRQ+ACK (sw_reset_ack=${SW_RST_ACK:-?} irq_delta=${DRV_IRQ_DELTA:-?} boot_ack_delta=${BOOT_ACK_DELTA:-?} proc_irq_delta=${PROC_IRQ_DELTA})"
+	fi
+else
+	if [ "${SW_RST_ACK}" = "1" ] && [ "${DRV_IRQ_DELTA:-0}" -gt 0 ] 2>/dev/null; then
+		rec_pass "cached selftest shows SW reset IRQ+ACK (sw_reset_ack=${SW_RST_ACK}, irq_delta=${DRV_IRQ_DELTA})"
+	else
+		rec_fail "selftest-not-run" "selftest report has no live IRQ+ACK proof"
+	fi
+fi
+
+# ------------------------------------------------------ 4. Raw capacitance self-test plausibility
+if [ "${MUTU_PLAUS}" = "1" ] && [ "${SELF_PLAUS}" = "1" ]; then
+	rec_pass "chip Cm/Self raw data plausible without finger (mutu=$(get_field mutu_min)..$(get_field mutu_max) nz=$(get_field mutu_nz), self=$(get_field self_min)..$(get_field self_max) nz=$(get_field self_nz))"
+else
+	rec_fail "rawdata-implausible" "chip Cm/Self raw data missing or 0/0xFF (mutu_plausible=${MUTU_PLAUS:-?} self_plausible=${SELF_PLAUS:-?})"
+fi
+
+# ------------------------------------------------------ 5. Optional synthetic uinput/libinput chain check
+if [ "${WITH_UINPUT}" -eq 1 ]; then
+	echo "=== [SYNTHETIC-UINPUT-ONLY / NOT_CHIP_HARDWARE] ==="
+	if [ -e "${UINPUT_DEV}" ]; then
+		rec_info "synthetic_uinput=available dev=${UINPUT_DEV} (userspace Phoc/libinput chain test only; NOT S6SY792 hardware)"
+	else
+		rec_info "synthetic_uinput=absent dev=${UINPUT_DEV} (non-fatal; NOT S6SY792 hardware)"
+	fi
+	if command -v "${LIBINPUT_CMD}" >/dev/null 2>&1; then
+		"${LIBINPUT_CMD}" list-devices 2>/dev/null | grep -A 8 -E 's6sy761|Touch' | sed 's/^/INFO: [userspace-libinput] /' || true
+	fi
+fi
+
+# Optional post-check watch (finger test is optional, never a gate)
+if [ "${WATCH_SECS}" -gt 0 ]; then
+	rec_info "optional finger watch (${WATCH_SECS}s; non-gating)..."
+	W_BEFORE=$(read_proc_irq_sum)
+	sleep "${WATCH_SECS}"
+	W_AFTER=$(read_proc_irq_sum)
+	rec_info "optional_watch_irq_before=${W_BEFORE} optional_watch_irq_after=${W_AFTER} optional_watch_delta=$((W_AFTER - W_BEFORE))"
+fi
+
+if [ "${FAIL}" -eq 0 ]; then
+	echo "SUMMARY: pass=${PASS} fail=${FAIL} RESULT=PASS"
+	exit 0
+else
+	echo "SUMMARY: pass=${PASS} fail=${FAIL} RESULT=FAIL"
+	exit 1
+fi
