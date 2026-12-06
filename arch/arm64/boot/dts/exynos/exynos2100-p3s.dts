@@ -73,6 +73,7 @@
 	};
 
 	/*
+	/*
 	 * No regulator-boot-on / regulator-always-on: WL_REG_ON (gpp12-2)
 	 * stays LOW at boot until the Exynos2100 PCIe0 driver's post-SSH
 	 * stage 1 explicitly enables vpcie-supply.
@@ -85,6 +86,19 @@
 		startup-delay-us = <200000>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&cfg_wlanen>;
+	};
+
+	/*
+	 * S2MPS23 BUCK1 (vdd_g3d) is regulator-always-on in stock p3s DT and left
+	 * enabled at bootloader/OTP voltage until buck control is modeled.
+	 */
+	vdd_g3d: regulator-vdd-g3d {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_g3d";
+		regulator-min-microvolt = <800000>;
+		regulator-max-microvolt = <800000>;
+		regulator-boot-on;
+		regulator-always-on;
 	};
 
 	/*
@@ -511,6 +525,15 @@
 	pinctrl-names = "active";
 	pinctrl-0 = <&pcie0_clkreq &pcie0_perst>;
 	vpcie-supply = <&wlan_power>;
+	status = "okay";
+};
+
+/*
+ * Mali-G78 MP14 (Panfrost): PD_EMBEDDED_G3D is left on by boot firmware;
+ * driver binds at stage 0 (inert) until post-SSH opt-in via sysfs/p3s-gpu-init.
+ */
+&gpu {
+	mali-supply = <&vdd_g3d>;
 	status = "okay";
 };
 

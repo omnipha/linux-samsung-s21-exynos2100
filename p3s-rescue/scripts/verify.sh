@@ -114,10 +114,11 @@ CPIO_DIR=$(mktemp -d)
 (cd "${CPIO_DIR}" && gzip -dc "${INITRAMFS}" | cpio -idm --no-absolute-filenames >/dev/null 2>&1)
 for f in init bin/busybox bin/insmod bin/lsmod bin/mktemp bin/mkfifo sbin/switch_root \
          sbin/e2fsck sbin/fsck.ext4 usr/sbin/dropbear usr/bin/dropbearkey usr/bin/sudo \
-         usr/lib/p3s-gadget.sh usr/lib/p3s-pcie.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
+         usr/lib/p3s-gadget.sh usr/lib/p3s-pcie.sh usr/lib/p3s-gpu.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
          usr/bin/rescue-telnet usr/sbin/p3s-blockmap usr/sbin/p3s-flash-boot \
          usr/sbin/p3s-ufs-stress usr/sbin/p3s-reboot-recovery usr/sbin/p3s-find-userdata \
-         usr/sbin/p3s-gadget-init usr/sbin/p3s-pcie-init usr/sbin/p3s-touch-probe usr/sbin/p3s-go-rootfs usr/sbin/p3s-flash-rootfs \
+         usr/sbin/p3s-gadget-init usr/sbin/p3s-pcie-init usr/sbin/p3s-touch-probe \
+         usr/sbin/p3s-gpu-init usr/sbin/p3s-gpu-accept usr/sbin/p3s-go-rootfs usr/sbin/p3s-flash-rootfs \
          usr/sbin/iw usr/lib/libnl-3.so.200.26.0 usr/lib/libnl-3.so.200 \
          usr/lib/libnl-genl-3.so.200.26.0 usr/lib/libnl-genl-3.so.200 \
          etc/rescue.conf etc/e2fsck.conf etc/sudoers etc/systemd/network/10-gadget.link \
@@ -1026,6 +1027,9 @@ if (
 	export P3S_FW_BRCM_SRC="${SW_SIM}/fw/brcm"
 	export P3S_FW_ALT_SRC="${SW_SIM}/fw/alt"
 	export P3S_TOUCH_PROBE_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-probe"
+	export P3S_GPU_INIT_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-gpu-init"
+	export P3S_GPU_LIB_SRC="${RESCUE_DIR}/initramfs/usr/lib/p3s-gpu.sh"
+	export P3S_GPU_ACCEPT_SRC="${RESCUE_DIR}/scripts/p3s-gpu-accept.sh"
 	export P3S_SWITCH_ROOT_TIMEOUT=2 P3S_SWITCH_SLEEP=0 P3S_LOG="${SW_SIM}/sw.log"
 	${SH_BIN} -c '. "'"${RESCUE_DIR}"'/initramfs/init"; try_switch_root'
 ) && grep -q "e2fsck -p ${SW_SIM}/dev/sda34" "${SW_SIM}/calls.log" \
@@ -1039,8 +1043,11 @@ if (
   && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-probe" "${SW_SIM}/newroot/usr/sbin/p3s-touch-probe" \
   && cmp -s "${SW_SIM}/fw/brcm/brcmfmac4389-pcie.bin" "${SW_SIM}/newroot/lib/firmware/brcm/brcmfmac4389-pcie.bin" \
   && cmp -s "${SW_SIM}/fw/alt/bcmdhd_sta.bin_c1" "${SW_SIM}/newroot/lib/firmware/brcm-p3s/bcmdhd_sta.bin_c1" \
+  && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gpu-init" "${SW_SIM}/newroot/usr/sbin/p3s-gpu-init" \
+  && cmp -s "${RESCUE_DIR}/initramfs/usr/lib/p3s-gpu.sh" "${SW_SIM}/newroot/usr/lib/p3s-gpu.sh" \
+  && cmp -s "${RESCUE_DIR}/scripts/p3s-gpu-accept.sh" "${SW_SIM}/newroot/usr/sbin/p3s-gpu-accept" \
   && [ "$(cat "${SW_SIM}/sys/class/graphics/fb0/blank")" = "0" ]; then
-	ok "try_switch_root checks p3s-root, syncs gadget+pcie+fw+touch helpers, unblanks fb0, moves mounts, and execs switch_root"
+	ok "try_switch_root checks p3s-root, syncs gadget+pcie+fw+touch+gpu helpers, unblanks fb0, moves mounts, and execs switch_root"
 else
 	bad "try_switch_root positive simulation failed"
 fi
@@ -1177,6 +1184,98 @@ then
 else
 	bad "CMU_PERIC0 USI01 gates missing CLK_IS_CRITICAL"
 fi
+
+section "Mali-G78 Panfrost GPU staged bring-up (#13)"
+for sym in CONFIG_DRM_PANFROST CONFIG_DRM_SCHED CONFIG_IOMMU_SUPPORT \
+	   CONFIG_IOMMU_IO_PGTABLE_LPAE CONFIG_PM_DEVFREQ \
+	   CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND; do
+	require_cfg "${sym#CONFIG_}" y
+done
+for pat in 'clock-g3d' 'regulator-vdd-g3d' 'vdd_g3d' 'gpu@18500000' 'samsung,exynos2100-mali'; do
+	if grep -q "${pat}" "${OUTDIR}/verify-dtb.dts"; then
+		ok "DTB has ${pat}"
+	else
+		bad "DTB missing ${pat}"
+	fi
+done
+if sed -n '/gpu@18500000/,/};/p' "${OUTDIR}/verify-dtb.dts" | grep -q 'dma-coherent' \
+   && sed -n '/gpu@18500000/,/};/p' "${OUTDIR}/verify-dtb.dts" | grep -q 'mali-supply' \
+   && sed -n '/gpu@18500000/,/};/p' "${OUTDIR}/verify-dtb.dts" | grep -q 'status = "okay"'; then
+	ok "DTB enables gpu@18500000 with mali-supply and dma-coherent"
+else
+	bad "DTB gpu@18500000 missing mali-supply, dma-coherent, or status okay"
+fi
+for sym in panfrost_probe exynos2100_gpu_attr_group panfrost_device_init_resources panfrost_device_init_gpu panfrost_device_init_subsystems panfrost_gpu_init panfrost_mmu_init; do
+	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
+		ok "vmlinux has ${sym}"
+	else
+		bad "vmlinux missing ${sym}"
+	fi
+done
+if grep -q '0x9002' "${REPO_DIR}/drivers/gpu/drm/panfrost/panfrost_gpu.c" \
+   && grep -q 'COHERENCY_ACE_LITE' "${REPO_DIR}/drivers/gpu/drm/panfrost/panfrost_gpu.c" \
+   && grep -q 'GPU_COHERENCY_ENABLE' "${REPO_DIR}/drivers/gpu/drm/panfrost/panfrost_gpu.c" \
+   && grep -q 'pm_runtime_forbid' "${REPO_DIR}/drivers/gpu/drm/panfrost/panfrost_drv.c"; then
+	ok "panfrost enables Mali-G78 (0x9002), ACE-Lite GPU_COHERENCY_ENABLE, and pm_runtime_forbid default"
+else
+	bad "panfrost missing Mali-G78 / ACE-Lite / GPU_COHERENCY_ENABLE / pm_runtime_forbid"
+fi
+if grep -q '^RESCUE_GPU_AUTO="0"$' "${RESCUE_DIR}/initramfs/etc/rescue.conf" \
+   && grep -q -- '--status)' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gpu-init"; then
+	ok "p3s-gpu-init keeps RESCUE_GPU_AUTO=\"0\" opt-in and supports --status"
+else
+	bad "p3s-gpu-init opt-in default or --status support missing"
+fi
+if "${SCRIPT_DIR}/test-gpu-init.sh" "${OUTDIR}" >/dev/null 2>&1; then
+	ok "test-gpu-init.sh passed against built output (${OUTDIR})"
+else
+	bad "test-gpu-init.sh failed against built output (${OUTDIR})"
+fi
+if "${SCRIPT_DIR}/test-gpu-accept.sh" >/dev/null 2>&1; then
+	ok "test-gpu-accept.sh passed (positive + negative host controls)"
+else
+	bad "test-gpu-accept.sh failed"
+fi
+
+MESA_DIR="${RESCUE_DIR}/mesa"
+MESA_PATCH="${MESA_DIR}/mesa-25.0.7-panfrost-add-Mali-G78.patch"
+MESA_BUILDER="${MESA_DIR}/build-mesa-g78-deb.sh"
+ROOTFS_BUILDER="${SCRIPT_DIR}/build-rootfs.sh"
+if grep -q 'MODEL(0x9202, 0, "G78"' "${MESA_PATCH}" 2>/dev/null; then
+	ok "mesa Mali-G78 patch defines 0x9202 G78 TBOx model entry"
+else
+	bad "mesa Mali-G78 patch missing 0x9202 entry (${MESA_PATCH})"
+fi
+_neg_mesa_patch=$(mktemp)
+grep -v '0x9202' "${MESA_PATCH}" > "${_neg_mesa_patch}"
+if ! grep -q 'MODEL(0x9202, 0, "G78"' "${_neg_mesa_patch}"; then
+	ok "mesa Mali-G78 patch negative control: omitted 0x9202 detected"
+else
+	bad "mesa Mali-G78 patch negative control failed"
+fi
+rm -f "${_neg_mesa_patch}"
+
+if [ -x "${MESA_BUILDER}" ] && bash -n "${MESA_BUILDER}"; then
+	ok "build-mesa-g78-deb.sh executable and valid bash syntax"
+else
+	bad "build-mesa-g78-deb.sh missing, not executable, or invalid syntax"
+fi
+if bash -n "${ROOTFS_BUILDER}" \
+   && grep -q 'p3s-mesa-g78' "${ROOTFS_BUILDER}" \
+   && grep -q '/etc/p3s-gpu-force-pixman' "${ROOTFS_BUILDER}" \
+   && grep -q '/opt/mesa-g78/lib/aarch64-linux-gnu' "${ROOTFS_BUILDER}"; then
+	ok "build-rootfs.sh installs p3s-mesa-g78 deb, wires /opt/mesa-g78, and preserves Pixman default"
+else
+	bad "build-rootfs.sh missing p3s-mesa-g78 or Pixman-default safety wiring"
+fi
+_neg_pix_rootfs=$(mktemp)
+grep -v 'p3s-gpu-force-pixman' "${ROOTFS_BUILDER}" > "${_neg_pix_rootfs}"
+if ! grep -q '/etc/p3s-gpu-force-pixman' "${_neg_pix_rootfs}"; then
+	ok "build-rootfs.sh Pixman-default negative control: removed force-pixman flag detected"
+else
+	bad "build-rootfs.sh Pixman-default negative control failed"
+fi
+rm -f "${_neg_pix_rootfs}"
 
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"

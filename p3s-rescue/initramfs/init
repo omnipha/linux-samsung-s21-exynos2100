@@ -106,6 +106,9 @@ try_switch_root() {
     _src_fw_brcm="${P3S_FW_BRCM_SRC:-/lib/firmware/brcm}"
     _src_fw_alt="${P3S_FW_ALT_SRC:-/lib/firmware/brcm-p3s}"
     _src_touch_probe="${P3S_TOUCH_PROBE_SRC:-/usr/sbin/p3s-touch-probe}"
+    _src_gpu_init="${P3S_GPU_INIT_SRC:-/usr/sbin/p3s-gpu-init}"
+    _src_gpu_lib="${P3S_GPU_LIB_SRC:-/usr/lib/p3s-gpu.sh}"
+    _src_gpu_accept="${P3S_GPU_ACCEPT_SRC:-/usr/sbin/p3s-gpu-accept}"
     _elapsed=0
     _found=0
     _target=""
@@ -207,6 +210,21 @@ try_switch_root() {
             log "switch_root: syncing /usr/sbin/p3s-touch-probe into rootfs"
             cp -f "${_src_touch_probe}" "${_newroot}/usr/sbin/p3s-touch-probe" 2>/dev/null || true
             chmod 0755 "${_newroot}/usr/sbin/p3s-touch-probe" 2>/dev/null || true
+        fi
+        if [ -f "${_src_gpu_init}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-gpu-init into rootfs"
+            cp -f "${_src_gpu_init}" "${_newroot}/usr/sbin/p3s-gpu-init" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-gpu-init" 2>/dev/null || true
+        fi
+        if [ -f "${_src_gpu_lib}" ] && [ -d "${_newroot}/usr/lib" ]; then
+            log "switch_root: syncing /usr/lib/p3s-gpu.sh into rootfs"
+            cp -f "${_src_gpu_lib}" "${_newroot}/usr/lib/p3s-gpu.sh" 2>/dev/null || true
+            chmod 0644 "${_newroot}/usr/lib/p3s-gpu.sh" 2>/dev/null || true
+        fi
+        if [ -f "${_src_gpu_accept}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-gpu-accept into rootfs"
+            cp -f "${_src_gpu_accept}" "${_newroot}/usr/sbin/p3s-gpu-accept" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-gpu-accept" 2>/dev/null || true
         fi
 
         log "switch_root: stopping rescue daemons before handing console/USB to rootfs..."
@@ -451,6 +469,21 @@ if [ "${RESCUE_PCIE_AUTO:-0}" = "1" ] && [ -x /usr/sbin/p3s-pcie-init ]; then
     fi
 else
     log "pcie: automatic post-USB-SSH activation skipped (RESCUE_PCIE_AUTO=${RESCUE_PCIE_AUTO:-0}; run p3s-pcie-init post-SSH)"
+fi
+
+# Post-USB-SSH bounded activation of Exynos2100 Mali-G78 Panfrost stages (#13).
+# Opt-in via RESCUE_GPU_AUTO="1" in /etc/rescue.conf; USB gadget and dropbear
+# SSH are already up, so any GPU failure stops visibly without losing SSH.
+if [ "${RESCUE_GPU_AUTO:-0}" = "1" ] && [ -x /usr/sbin/p3s-gpu-init ]; then
+    log "gpu: starting post-USB-SSH Panfrost activation (target=${RESCUE_GPU_TARGET:-4}, timeout=${RESCUE_GPU_TIMEOUT:-15}s)"
+    if timeout "${RESCUE_GPU_TIMEOUT:-15}" /usr/sbin/p3s-gpu-init --target "${RESCUE_GPU_TARGET:-4}"; then
+        log "gpu: post-USB-SSH Panfrost activation succeeded"
+    else
+        _gpu_rc=$?
+        log "gpu: post-USB-SSH Panfrost activation failed (rc=${_gpu_rc}); rescue USB/SSH unaffected"
+    fi
+else
+    log "gpu: automatic post-USB-SSH activation skipped (RESCUE_GPU_AUTO=${RESCUE_GPU_AUTO:-0}; run p3s-gpu-init post-SSH)"
 fi
 
 if [ "${BOOT_MODE}" = "rootfs" ] || [ -f /run/go-rootfs ]; then

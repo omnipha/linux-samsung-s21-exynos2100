@@ -1,0 +1,58 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+#
+# /usr/sbin/p3s-gpu-init: bounded, idempotent Exynos2100 Mali-G78 Panfrost
+# stage 1..4 activation helper for p3s (issue #13).
+#
+# Usage: p3s-gpu-init [--status | --target N]
+#   --status     print current Exynos2100 GPU stage/status and DRM nodes (read-only)
+#   --target N   advance sequentially from current stage up to N (1..4, default 4)
+#
+# Canonical sysfs path: /sys/bus/platform/devices/18500000.gpu/stage
+# (DT parent soc@0 puts the physical directory under
+# /sys/devices/platform/soc@0/18500000.gpu/stage).
+
+set -u
+
+ACTION="activate"
+
+usage() {
+	echo "Usage: p3s-gpu-init [--status | --target 1..4]" >&2
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--status)
+		ACTION="status"
+		shift
+		;;
+	--target)
+		[ $# -ge 2 ] || { usage; exit 2; }
+		export P3S_GPU_TARGET="$2"
+		shift 2
+		;;
+	-h|--help)
+		usage
+		exit 0
+		;;
+	*)
+		echo "p3s-gpu-init: unknown argument: $1" >&2
+		usage
+		exit 2
+		;;
+	esac
+done
+
+GPU_LIB="${P3S_GPU_LIB:-/usr/lib/p3s-gpu.sh}"
+if [ ! -r "${GPU_LIB}" ]; then
+	echo "p3s-rescue: gpu: missing library ${GPU_LIB}" >&2
+	exit 1
+fi
+
+# shellcheck source=/dev/null
+. "${GPU_LIB}"
+if [ "${ACTION}" = "status" ]; then
+	p3s_gpu_status
+else
+	p3s_gpu_activate
+fi

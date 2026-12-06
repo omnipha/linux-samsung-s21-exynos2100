@@ -213,7 +213,7 @@ err:
 	return err;
 }
 
-int panfrost_device_init(struct panfrost_device *pfdev)
+int panfrost_device_init_resources(struct panfrost_device *pfdev)
 {
 	int err;
 
@@ -262,34 +262,12 @@ int panfrost_device_init(struct panfrost_device *pfdev)
 	pfdev->iomem = devm_platform_ioremap_resource(to_platform_device(pfdev->base.dev), 0);
 	if (IS_ERR(pfdev->iomem)) {
 		err = PTR_ERR(pfdev->iomem);
+		pfdev->iomem = NULL;
 		goto out_regulator;
 	}
 
-	err = panfrost_gpu_init(pfdev);
-	if (err)
-		goto out_regulator;
-
-	err = panfrost_mmu_init(pfdev);
-	if (err)
-		goto out_gpu;
-
-	err = panfrost_jm_init(pfdev);
-	if (err)
-		goto out_mmu;
-
-	err = panfrost_perfcnt_init(pfdev);
-	if (err)
-		goto out_job;
-
-	panfrost_gem_init(pfdev);
-
 	return 0;
-out_job:
-	panfrost_jm_fini(pfdev);
-out_mmu:
-	panfrost_mmu_fini(pfdev);
-out_gpu:
-	panfrost_gpu_fini(pfdev);
+
 out_regulator:
 	panfrost_regulator_fini(pfdev);
 out_devfreq:
@@ -303,17 +281,89 @@ out_pm_domain:
 	return err;
 }
 
-void panfrost_device_fini(struct panfrost_device *pfdev)
+void panfrost_device_fini_resources(struct panfrost_device *pfdev)
 {
-	panfrost_perfcnt_fini(pfdev);
-	panfrost_jm_fini(pfdev);
-	panfrost_mmu_fini(pfdev);
-	panfrost_gpu_fini(pfdev);
 	panfrost_devfreq_fini(pfdev);
 	panfrost_regulator_fini(pfdev);
 	panfrost_clk_fini(pfdev);
 	panfrost_reset_fini(pfdev);
 	panfrost_pm_domain_fini(pfdev);
+}
+
+int panfrost_device_init_gpu(struct panfrost_device *pfdev)
+{
+	return panfrost_gpu_init(pfdev);
+}
+
+void panfrost_device_fini_gpu(struct panfrost_device *pfdev)
+{
+	panfrost_gpu_fini(pfdev);
+}
+
+int panfrost_device_init_subsystems(struct panfrost_device *pfdev)
+{
+	int err;
+
+	err = panfrost_mmu_init(pfdev);
+	if (err)
+		return err;
+
+	err = panfrost_jm_init(pfdev);
+	if (err)
+		goto out_mmu;
+
+	err = panfrost_perfcnt_init(pfdev);
+	if (err)
+		goto out_job;
+
+	panfrost_gem_init(pfdev);
+
+	return 0;
+
+out_job:
+	panfrost_jm_fini(pfdev);
+out_mmu:
+	panfrost_mmu_fini(pfdev);
+	return err;
+}
+
+void panfrost_device_fini_subsystems(struct panfrost_device *pfdev)
+{
+	panfrost_perfcnt_fini(pfdev);
+	panfrost_jm_fini(pfdev);
+	panfrost_mmu_fini(pfdev);
+}
+
+int panfrost_device_init(struct panfrost_device *pfdev)
+{
+	int err;
+
+	err = panfrost_device_init_resources(pfdev);
+	if (err)
+		return err;
+
+	err = panfrost_device_init_gpu(pfdev);
+	if (err)
+		goto out_resources;
+
+	err = panfrost_device_init_subsystems(pfdev);
+	if (err)
+		goto out_gpu;
+
+	return 0;
+
+out_gpu:
+	panfrost_device_fini_gpu(pfdev);
+out_resources:
+	panfrost_device_fini_resources(pfdev);
+	return err;
+}
+
+void panfrost_device_fini(struct panfrost_device *pfdev)
+{
+	panfrost_device_fini_subsystems(pfdev);
+	panfrost_device_fini_gpu(pfdev);
+	panfrost_device_fini_resources(pfdev);
 }
 
 #define PANFROST_EXCEPTION(id) \
@@ -433,6 +483,9 @@ static int panfrost_device_runtime_resume(struct device *dev)
 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
 	int ret;
 
+	if (pfdev->is_exynos2100 && !pfdev->drm_registered)
+		return 0;
+
 	if (pfdev->comp->pm_features & BIT(GPU_PM_RT)) {
 		ret = reset_control_deassert(pfdev->rstc);
 		if (ret)
@@ -472,6 +525,9 @@ static int panfrost_device_runtime_suspend(struct device *dev)
 {
 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
 
+	if (pfdev->is_exynos2100 && !pfdev->drm_registered)
+		return 0;
+
 	if (!panfrost_jm_is_idle(pfdev))
 		return -EBUSY;
 
@@ -495,6 +551,9 @@ static int panfrost_device_resume(struct device *dev)
 {
 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
 	int ret;
+
+	if (pfdev->is_exynos2100 && !pfdev->drm_registered)
+		return 0;
 
 	if (pfdev->comp->pm_features & BIT(GPU_PM_VREG_OFF)) {
 		unsigned long freq = pfdev->pfdevfreq.fast_rate;
@@ -541,6 +600,9 @@ static int panfrost_device_suspend(struct device *dev)
 {
 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
 	int ret;
+
+	if (pfdev->is_exynos2100 && !pfdev->drm_registered)
+		return 0;
 
 	ret = pm_runtime_force_suspend(dev);
 	if (ret)
