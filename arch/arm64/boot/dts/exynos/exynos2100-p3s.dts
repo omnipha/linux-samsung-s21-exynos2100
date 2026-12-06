@@ -390,7 +390,6 @@
 &ufs {
 	vcc-supply = <&ufs_vcc>;
 	limit-hs-gear = <3>;
-	samsung,ufs-read-only;
 	status = "okay";
 };
 
