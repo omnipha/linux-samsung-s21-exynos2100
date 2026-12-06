@@ -351,6 +351,82 @@ if [ -s "${BOOTIMG}" ]; then
 	rm -rf "${UNPACK_DIR}"
 fi
 
+section "measurement scripts host simulation (#20)"
+if bash -n "${RESCUE_DIR}/scripts/measure.sh" && bash -n "${RESCUE_DIR}/scripts/measure-twrp.sh"; then
+	ok "measure.sh and measure-twrp.sh pass bash -n"
+else
+	bad "measure.sh or measure-twrp.sh syntax check failed"
+fi
+MEAS_SIM=$(mktemp -d)
+mkdir -p "${MEAS_SIM}/bin" "${MEAS_SIM}/dev" \
+         "${MEAS_SIM}/sys/bus/usb/devices/1-1" \
+         "${MEAS_SIM}/sys/class/tty/ttyACM0/device" \
+         "${MEAS_SIM}/sys/class/net/enx025033500002/device" \
+         "${MEAS_SIM}/drv/cdc_acm" "${MEAS_SIM}/drv/cdc_ncm"
+: > "${MEAS_SIM}/dev/ttyACM0"
+printf '18d1\n' > "${MEAS_SIM}/sys/bus/usb/devices/1-1/idVendor"
+printf '4ee2\n' > "${MEAS_SIM}/sys/bus/usb/devices/1-1/idProduct"
+printf 'omnipha\n' > "${MEAS_SIM}/sys/bus/usb/devices/1-1/manufacturer"
+printf 'p3s rescue\n' > "${MEAS_SIM}/sys/bus/usb/devices/1-1/product"
+printf 'p3s-rescue\n' > "${MEAS_SIM}/sys/bus/usb/devices/1-1/serial"
+ln -sf "${MEAS_SIM}/drv/cdc_acm" "${MEAS_SIM}/sys/class/tty/ttyACM0/device/driver"
+ln -sf "${MEAS_SIM}/drv/cdc_ncm" "${MEAS_SIM}/sys/class/net/enx025033500002/device/driver"
+cat <<'EOF' > "${MEAS_SIM}/bin/lsusb"
+#!/bin/sh
+echo "Bus 001 Device 099: ID 18d1:4ee2 Google Inc. Nexus/Pixel"
+EOF
+cat <<'EOF' > "${MEAS_SIM}/bin/ip"
+#!/bin/sh
+echo "99: enx025033500002    inet 172.16.42.1/24 scope global enx025033500002"
+EOF
+cat <<'EOF' > "${MEAS_SIM}/bin/ping"
+#!/bin/sh
+echo "3 packets transmitted, 3 received, 0% packet loss"
+EOF
+cat <<'EOF' > "${MEAS_SIM}/bin/ssh"
+#!/bin/sh
+cmd=""
+for a in "$@"; do
+    cmd="$a"
+done
+case "$cmd" in
+    id) echo "uid=0(root) gid=0(root)" ;;
+    *)
+        printf '%s\n' "$cmd" | grep -q "/proc/uptime" || exit 3
+        printf '%s\n' "$cmd" | grep -q "/sys/fs/pstore" || exit 4
+        printf '%s\n' "$cmd" | grep -q "/proc/last_kmsg" || exit 5
+        printf '%s\n' "$cmd" | grep -q "sha256sum /dev/block/by-name/boot" || exit 6
+        echo "### target: uname -a"
+        echo "Linux p3s-rescue 7.3.0-p3s-rescue #1 SMP PREEMPT 1796527840 aarch64 GNU/Linux"
+        echo "### target: uptime"
+        echo "/proc/uptime: 12.34 45.67"
+        echo "### target: /sys/fs/pstore"
+        echo "pstore_mount: pstore"
+        echo "### target: /proc/last_kmsg"
+        echo "/proc/last_kmsg: <absent or unreadable>"
+        echo "### target: boot partition hash"
+        echo "f3ed43fe7f90ea3092f7ae892e00cdfa1b6dc66a6afac4cece2876022ac348ca  /dev/block/by-name/boot"
+        ;;
+esac
+EOF
+chmod +x "${MEAS_SIM}/bin/lsusb" "${MEAS_SIM}/bin/ip" "${MEAS_SIM}/bin/ping" "${MEAS_SIM}/bin/ssh"
+if PATH="${MEAS_SIM}/bin:${PATH}" P3S_TTY_DIR="${MEAS_SIM}/dev" P3S_SYS_DIR="${MEAS_SIM}/sys" \
+   bash "${RESCUE_DIR}/scripts/measure.sh" --out "${MEAS_SIM}/out.txt" >/dev/null 2>&1 \
+   && grep -q "ID 18d1:4ee2" "${MEAS_SIM}/out.txt" \
+   && grep -q "tty_driver: ttyACM0 -> cdc_acm" "${MEAS_SIM}/out.txt" \
+   && grep -q "net_if: enx025033500002 driver=cdc_ncm" "${MEAS_SIM}/out.txt" \
+   && grep -q "ping_rc: 0" "${MEAS_SIM}/out.txt" \
+   && grep -q "ssh_rc: 0" "${MEAS_SIM}/out.txt" \
+   && grep -q "/proc/uptime: 12.34 45.67" "${MEAS_SIM}/out.txt" \
+   && grep -q "### target: /sys/fs/pstore" "${MEAS_SIM}/out.txt" \
+   && grep -q "### target: /proc/last_kmsg" "${MEAS_SIM}/out.txt" \
+   && grep -q "f3ed43fe7f90ea3092f7ae892e00cdfa1b6dc66a6afac4cece2876022ac348ca" "${MEAS_SIM}/out.txt"; then
+	ok "measure.sh host simulation collects 18d1:4ee2, ttyACM0, NCM, ping, ssh, uptime, pstore, last_kmsg, and boot hash"
+else
+	bad "measure.sh host simulation failed"
+fi
+rm -rf "${MEAS_SIM}"
+
 echo
 echo "Summary: ${PASS} passed, ${FAIL} failed"
 [ "${FAIL}" -eq 0 ]
