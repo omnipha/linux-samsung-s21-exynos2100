@@ -90,8 +90,8 @@
 /* ARM Cortex M3 core, ID 0x82a */
 #define BCM4329_CORE_ARM_BASE		0x18002000
 
-/* Max possibly supported memory size (limited by IO mapped memory) */
-#define BRCMF_CHIP_MAX_MEMSIZE		(4 * 1024 * 1024)
+/* Max possibly supported memory size (BAR1 windowing supports > 4 MiB) */
+#define BRCMF_CHIP_MAX_MEMSIZE		(8 * 1024 * 1024)
 
 #define CORE_SB(base, field) \
 		(base + SBCONFIGOFF + offsetof(struct sbconfig, field))
@@ -678,24 +678,34 @@ static u32 brcmf_chip_sysmem_ramsize(struct brcmf_core_priv *sysmem)
 		nb = (coreinfo & SYSMEM_SRCI_NEW_SRNB_MASK) >>
 		     SYSMEM_SRCI_NEW_SRNB_SHIFT;
 	} else {
-		nb = (coreinfo & SRCI_SRNB_MASK) >> SRCI_SRNB_SHIFT;
+		/* SYSMEM rev < 12 shares SOCRAM rev >= 23's 5th SRNB bit (0x100). */
+		nb = (coreinfo & (SRCI_SRNB_MASK | SRCI_SRNB_MASK_EXT)) >>
+		     SRCI_SRNB_SHIFT;
 	}
 
 	for (idx = 0; idx < nb; idx++) {
-		if (sysmem->pub.rev >= 12) {
-			u32 bankinfo;
+		u32 bankinfo;
+		u32 bank_idx = idx;
 
+		if (sysmem->pub.rev >= 12) {
 			/* SYSMEM rev >= 12 enumerates ROM banks before RAM banks. */
+			bank_idx = idx + nrb;
 			brcmf_chip_core_write32(sysmem, SYSMEMREGOFFS(bankidx),
-						idx + nrb);
-			udelay(10);
-			bankinfo = brcmf_chip_core_read32(sysmem,
-							  SYSMEMREGOFFS(bankinfo));
-			banksize = SOCRAM_BANKINFO_SZBASE *
-				   ((bankinfo & SOCRAM_BANKINFO_SZMASK) + 1);
+						bank_idx);
 		} else {
-			brcmf_chip_socram_banksize(sysmem, idx, &banksize);
+			brcmf_chip_core_write32(sysmem, SOCRAMREGOFFS(bankidx),
+						(SOCRAM_MEMTYPE_RAM <<
+						 SOCRAM_BANKIDX_MEMTYPE_SHIFT) |
+						bank_idx);
 		}
+		udelay(10);
+		bankinfo = brcmf_chip_core_read32(sysmem,
+						  SYSMEMREGOFFS(bankinfo));
+		banksize = SOCRAM_BANKINFO_SZBASE *
+			   ((bankinfo & SOCRAM_BANKINFO_SZMASK) + 1);
+		if (idx < 4 || idx + 1 == nb || banksize != 0x40000)
+			brcmf_info("sysmem bank[%u] (regidx=%u): bankinfo=0x%08x size=0x%x\n",
+				   idx, bank_idx, bankinfo, banksize);
 		memsize += banksize;
 	}
 

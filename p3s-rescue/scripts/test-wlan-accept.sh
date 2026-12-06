@@ -164,6 +164,18 @@ else
 	bad "case 3 failed (rc=${rc}): ${out}"
 fi
 
+# Case 3b: Positive - non-fatal regulatory.db -2 does not trigger fw-load-enoent
+c3b="${TEST_TMP}/c3b"
+setup_env "${c3b}"
+echo "[    1.500000] regulatory: Direct firmware load for regulatory.db failed with error -2" >> "${c3b}/dmesg.log"
+out=$(run_wlan "${c3b}" 2>&1)
+rc=$?
+if [ "${rc}" -eq 0 ] && printf '%s\n' "${out}" | grep -q 'RESULT=PASS'; then
+	ok "case 3b (positive): non-fatal regulatory.db -2 ignored"
+else
+	bad "case 3b failed (rc=${rc}): ${out}"
+fi
+
 # Case 4: Negative control - MINDSTORMS absent from iw scan
 c4="${TEST_TMP}/c4"
 setup_env "${c4}"

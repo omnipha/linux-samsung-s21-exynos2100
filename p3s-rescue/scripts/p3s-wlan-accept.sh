@@ -142,10 +142,11 @@ else
 	rec_fail "pci-id-missing" "PCI device 14e4:4441 not present under ${PCI_DIR}"
 fi
 
-# 3. Check dmesg for firmware -2 (-ENOENT) load failure
+# 3. Check dmesg for Broadcom firmware -2 (-ENOENT) load failure
+# Ignore unrelated regulatory.db -2 from faux_driver regulatory at boot.
 DMESG_OUT=$("${DMESG_CMD}" 2>/dev/null || true)
-if printf '%s\n' "${DMESG_OUT}" | grep -qiE 'Direct firmware load.*brcm.*error -2|brcmf_fw_alloc_request.*failed|firmware.*failed with error -2'; then
-	rec_fail "fw-load-enoent" "dmesg reports firmware load error -2 (-ENOENT)"
+if printf '%s\n' "${DMESG_OUT}" | grep -qiE 'Direct firmware load.*brcm/.*error -2|brcmf.*firmware.*failed with error -2|brcmf_fw_alloc_request.*failed'; then
+	rec_fail "fw-load-enoent" "dmesg reports Broadcom firmware load error -2 (-ENOENT)"
 else
 	rec_pass "dmesg free of brcmfmac firmware error -2"
 fi

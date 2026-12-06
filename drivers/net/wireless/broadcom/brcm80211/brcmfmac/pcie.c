@@ -515,8 +515,23 @@ brcmf_pcie_tcm_win_locked(struct brcmf_pciedev_info *devinfo, u32 mem_offset,
 	in_win = mem_offset - bpwin;
 
 	if (bpwin != devinfo->bar1_win) {
+		u32 readback = bpwin;
+
 		pci_write_config_dword(devinfo->pdev, BRCMF_PCIE_BAR1_WINDOW,
 				       bpwin);
+		if (pci_read_config_dword(devinfo->pdev, BRCMF_PCIE_BAR1_WINDOW,
+					  &readback) == 0 &&
+		    readback != bpwin) {
+			pci_write_config_dword(devinfo->pdev,
+					       BRCMF_PCIE_BAR1_WINDOW, bpwin);
+			pci_read_config_dword(devinfo->pdev,
+					      BRCMF_PCIE_BAR1_WINDOW,
+					      &readback);
+			if (readback != bpwin)
+				dev_warn_ratelimited(&devinfo->pdev->dev,
+						     "BAR1_WINDOW mismatch: want=0x%08x got=0x%08x\n",
+						     bpwin, readback);
+		}
 		devinfo->bar1_win = bpwin;
 	}
 	if (win_avail)
@@ -853,13 +868,20 @@ static void brcmf_pcie_reset_device(struct brcmf_pciedev_info *devinfo)
 
 static void brcmf_pcie_attach(struct brcmf_pciedev_info *devinfo)
 {
+	struct brcmf_core *core;
 	u32 config;
 
-	/* BAR1 window may not be sized properly */
-	brcmf_pcie_select_core(devinfo, BCMA_CORE_PCIE2);
-	brcmf_pcie_write_reg32(devinfo, BRCMF_PCIE_PCIE2REG_CONFIGADDR, 0x4e0);
-	config = brcmf_pcie_read_reg32(devinfo, BRCMF_PCIE_PCIE2REG_CONFIGDATA);
-	brcmf_pcie_write_reg32(devinfo, BRCMF_PCIE_PCIE2REG_CONFIGDATA, config);
+	/* BAR1 window may not be sized properly on legacy PCIE2 rev <= 13 */
+	core = brcmf_chip_get_core(devinfo->ci, BCMA_CORE_PCIE2);
+	if (core && core->rev <= 13) {
+		brcmf_pcie_select_core(devinfo, BCMA_CORE_PCIE2);
+		brcmf_pcie_write_reg32(devinfo,
+				       BRCMF_PCIE_PCIE2REG_CONFIGADDR, 0x4e0);
+		config = brcmf_pcie_read_reg32(devinfo,
+					       BRCMF_PCIE_PCIE2REG_CONFIGDATA);
+		brcmf_pcie_write_reg32(devinfo,
+				       BRCMF_PCIE_PCIE2REG_CONFIGDATA, config);
+	}
 
 	device_wakeup_enable(&devinfo->pdev->dev);
 }
@@ -1118,10 +1140,12 @@ static int brcmf_pcie_request_irq(struct brcmf_pciedev_info *devinfo)
 
 	brcmf_dbg(PCIE, "Enter\n");
 
-	if (brcmf_pcie_uses_legacy_intx(pdev))
+	if (brcmf_pcie_uses_legacy_intx(pdev)) {
+		pci_intx(pdev, 1);
 		dev_info(&pdev->dev, "BCM4389 using platform legacy INTx\n");
-	else
+	} else {
 		pci_enable_msi(pdev);
+	}
 	if (request_threaded_irq(pdev->irq, brcmf_pcie_quick_check_isr,
 				 brcmf_pcie_isr_thread, IRQF_SHARED,
 				 "brcmf_pcie_intr", devinfo)) {
@@ -1941,18 +1965,27 @@ static int brcmf_pcie_download_fw_nvram(struct brcmf_pciedev_info *devinfo,
 		loop_counter--;
 	}
 	if (sharedram_addr == sharedram_addr_written) {
+		u32 win_rb = 0;
+
+		pci_read_config_dword(devinfo->pdev, BRCMF_PCIE_BAR1_WINDOW,
+				      &win_rb);
 		brcmf_err(bus,
-			  "FW failed to initialize (written=0x%08x bar1_win=0x%x)\n",
-			  sharedram_addr_written, devinfo->bar1_win);
+			  "FW failed to initialize (written=0x%08x bar1_win=0x%x cfg_win=0x%x)\n",
+			  sharedram_addr_written, devinfo->bar1_win, win_rb);
 		return -ENODEV;
 	}
 	if (sharedram_addr < devinfo->ci->rambase ||
 	    sharedram_addr >= devinfo->ci->rambase + devinfo->ci->ramsize) {
+		u32 win_rb = 0;
+
+		pci_read_config_dword(devinfo->pdev, BRCMF_PCIE_BAR1_WINDOW,
+				      &win_rb);
 		brcmf_err(bus,
-			  "Invalid shared RAM address 0x%08x (written=0x%08x range=0x%x..0x%x)\n",
+			  "Invalid shared RAM address 0x%08x (written=0x%08x range=0x%x..0x%x cfg_win=0x%x)\n",
 			  sharedram_addr, sharedram_addr_written,
 			  devinfo->ci->rambase,
-			  devinfo->ci->rambase + devinfo->ci->ramsize);
+			  devinfo->ci->rambase + devinfo->ci->ramsize,
+			  win_rb);
 		return -ENODEV;
 	}
 	dev_info(&devinfo->pdev->dev,

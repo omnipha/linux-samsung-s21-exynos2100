@@ -1085,6 +1085,7 @@ if grep -q 'BRCM_PCIE_4389_DEVICE_ID.*0x4441' "${REPO_DIR}/drivers/net/wireless/
    && grep -q 'BRCMF_FW_CLM_DEF(4389, "brcmfmac4389-pcie")' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q 'BRCM_CC_4389_CHIP_ID' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c" \
    && grep -q 'SYSMEM_SRCI_NEW_SRNB_MASK' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c" \
+   && grep -q 'SRCI_SRNB_MASK | SRCI_SRNB_MASK_EXT' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c" \
    && grep -q 'BRCM_PCIE_4389_DEVICE_ID' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q 'BRCMF_PCIE_BAR1_WINDOW.*0x84' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q 'brcmf_pcie_tcm_win_locked' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
