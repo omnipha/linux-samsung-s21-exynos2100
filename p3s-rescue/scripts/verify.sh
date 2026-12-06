@@ -928,6 +928,40 @@ else
 fi
 rm -rf "${SW_SIM}"
 
+section "S6SY792 touchscreen on hsi2c@105d0000 (#12)"
+for sym in CONFIG_INPUT_TOUCHSCREEN CONFIG_TOUCHSCREEN_S6SY761 CONFIG_MFD_SEC_I2C CONFIG_REGULATOR_S2DOS05; do
+	require_cfg "${sym#CONFIG_}" y
+done
+for node in 'clock-controller@10400000' 'i2c@10560000' 'i2c@105d0000' \
+	    'samsung,s2dos05' 'touchscreen@48' 'slsi,slsi_ts' 'samsung,s6sy792' \
+	    'tsp_io' 'tsp_avdd'; do
+	if grep -q "${node}" "${OUTDIR}/verify-dtb.dts"; then
+		ok "DTB has ${node}"
+	else
+		bad "DTB missing ${node}"
+	fi
+done
+for sym in s6sy761_probe s2dos05_pmic_probe sec_pmic_i2c_probe; do
+	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
+		ok "vmlinux has ${sym}"
+	else
+		bad "vmlinux missing ${sym}"
+	fi
+done
+if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1]).read()
+for sym in ("CLK_GOUT_PERIC0_USI01_PCLK", "CLK_GOUT_PERIC0_USI01_IPCLK"):
+    m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
+    if not m or "CLK_IS_CRITICAL" not in m.group(0):
+        sys.exit(1)
+PYEOF
+then
+	ok "CMU_PERIC0 USI01 (hsi2c_2 Type-C) gates marked CLK_IS_CRITICAL"
+else
+	bad "CMU_PERIC0 USI01 gates missing CLK_IS_CRITICAL"
+fi
+
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"
