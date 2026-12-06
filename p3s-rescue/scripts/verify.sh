@@ -117,7 +117,7 @@ for f in init bin/busybox bin/insmod bin/lsmod bin/mktemp bin/mkfifo sbin/switch
          usr/lib/p3s-gadget.sh usr/lib/p3s-pcie.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
          usr/bin/rescue-telnet usr/sbin/p3s-blockmap usr/sbin/p3s-flash-boot \
          usr/sbin/p3s-ufs-stress usr/sbin/p3s-reboot-recovery usr/sbin/p3s-find-userdata \
-         usr/sbin/p3s-gadget-init usr/sbin/p3s-pcie-init usr/sbin/p3s-go-rootfs usr/sbin/p3s-flash-rootfs \
+         usr/sbin/p3s-gadget-init usr/sbin/p3s-pcie-init usr/sbin/p3s-touch-probe usr/sbin/p3s-go-rootfs usr/sbin/p3s-flash-rootfs \
          usr/sbin/iw usr/lib/libnl-3.so.200.26.0 usr/lib/libnl-3.so.200 \
          usr/lib/libnl-genl-3.so.200.26.0 usr/lib/libnl-genl-3.so.200 \
          etc/rescue.conf etc/e2fsck.conf etc/sudoers etc/systemd/network/10-gadget.link \
@@ -1025,6 +1025,7 @@ if (
 	export P3S_PCIE_LIB_SRC="${RESCUE_DIR}/initramfs/usr/lib/p3s-pcie.sh"
 	export P3S_FW_BRCM_SRC="${SW_SIM}/fw/brcm"
 	export P3S_FW_ALT_SRC="${SW_SIM}/fw/alt"
+	export P3S_TOUCH_PROBE_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-probe"
 	export P3S_SWITCH_ROOT_TIMEOUT=2 P3S_SWITCH_SLEEP=0 P3S_LOG="${SW_SIM}/sw.log"
 	${SH_BIN} -c '. "'"${RESCUE_DIR}"'/initramfs/init"; try_switch_root'
 ) && grep -q "e2fsck -p ${SW_SIM}/dev/sda34" "${SW_SIM}/calls.log" \
@@ -1035,10 +1036,11 @@ if (
   && cmp -s "${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link" "${SW_SIM}/newroot/etc/systemd/network/10-gadget.link" \
   && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init" "${SW_SIM}/newroot/usr/sbin/p3s-pcie-init" \
   && cmp -s "${RESCUE_DIR}/initramfs/usr/lib/p3s-pcie.sh" "${SW_SIM}/newroot/usr/lib/p3s-pcie.sh" \
+  && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-probe" "${SW_SIM}/newroot/usr/sbin/p3s-touch-probe" \
   && cmp -s "${SW_SIM}/fw/brcm/brcmfmac4389-pcie.bin" "${SW_SIM}/newroot/lib/firmware/brcm/brcmfmac4389-pcie.bin" \
   && cmp -s "${SW_SIM}/fw/alt/bcmdhd_sta.bin_c1" "${SW_SIM}/newroot/lib/firmware/brcm-p3s/bcmdhd_sta.bin_c1" \
   && [ "$(cat "${SW_SIM}/sys/class/graphics/fb0/blank")" = "0" ]; then
-	ok "try_switch_root checks p3s-root, syncs gadget+pcie+fw helpers, unblanks fb0, moves mounts, and execs switch_root"
+	ok "try_switch_root checks p3s-root, syncs gadget+pcie+fw+touch helpers, unblanks fb0, moves mounts, and execs switch_root"
 else
 	bad "try_switch_root positive simulation failed"
 fi
@@ -1112,13 +1114,53 @@ for node in 'clock-controller@10400000' 'i2c@10560000' 'i2c@105d0000' \
 		bad "DTB missing ${node}"
 	fi
 done
-for sym in s6sy761_probe s2dos05_pmic_probe sec_pmic_i2c_probe; do
+for sym in s6sy761_probe s6sy761_sysfs_irq_count s6sy761_sysfs_event_count s2dos05_pmic_probe sec_pmic_i2c_probe; do
 	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
 		ok "vmlinux has ${sym}"
 	else
 		bad "vmlinux missing ${sym}"
 	fi
 done
+if grep -q 'input_set_abs_params(sdata->input, ABS_X,' "${REPO_DIR}/drivers/input/touchscreen/s6sy761.c" \
+   && grep -q 'input_set_abs_params(sdata->input, ABS_Y,' "${REPO_DIR}/drivers/input/touchscreen/s6sy761.c" \
+   && grep -q 'touchscreen_parse_properties(sdata->input, false,' "${REPO_DIR}/drivers/input/touchscreen/s6sy761.c" \
+   && grep -q 'atomic_inc(&sdata->irq_count)' "${REPO_DIR}/drivers/input/touchscreen/s6sy761.c" \
+   && grep -q 'S6SY761_SENSE_ON' "${REPO_DIR}/drivers/input/touchscreen/s6sy761.c"; then
+	ok "s6sy761 sets ABS_X/ABS_Y, parses non-MT properties, counts IRQs, and enables sensing at power-on"
+else
+	bad "s6sy761 missing ABS_X/ABS_Y axis setup, irq_count, or power-on sensing"
+fi
+TSIM=$(mktemp -d)
+mkdir -p "${TSIM}/i2c/2-0048" "${TSIM}/reg/reg0" "${TSIM}/bin"
+echo "0x3792" > "${TSIM}/i2c/2-0048/devid"
+echo "10" > "${TSIM}/i2c/2-0048/irq_count"
+echo "12" > "${TSIM}/i2c/2-0048/event_count"
+echo "tsp_io" > "${TSIM}/reg/reg0/name"
+echo "enabled" > "${TSIM}/reg/reg0/state"
+echo "1800000" > "${TSIM}/reg/reg0/microvolts"
+echo " 53:  10   0  0  0  0  0  0  0  gpa1 0 Level s6sy761_irq" > "${TSIM}/interrupts"
+echo 'N: Name="s6sy761"' > "${TSIM}/input_devs"
+cat <<'EOF' > "${TSIM}/bin/dmesg_ok"
+#!/bin/sh
+echo "[    1.5] s6sy761 2-0048: axes configured: X 0..4096, Y 0..4096 (MT X 0..4096, MT Y 0..4096)"
+echo "[    1.5] s6sy761 2-0048: probed devid=0x3792 max=4096x4096 event_size=16 irq=53"
+EOF
+cat <<'EOF' > "${TSIM}/bin/dmesg_warn"
+#!/bin/sh
+echo "[    1.5] s6sy761 2-0048: the axis have not been set"
+EOF
+chmod 0755 "${TSIM}/bin/dmesg_ok" "${TSIM}/bin/dmesg_warn"
+if P3S_TOUCH_DMESG_CMD="${TSIM}/bin/dmesg_ok" P3S_TOUCH_PROC_IRQS="${TSIM}/interrupts" \
+   P3S_TOUCH_PROC_INPUT="${TSIM}/input_devs" P3S_TOUCH_I2C_DIR="${TSIM}/i2c" P3S_TOUCH_REG_DIR="${TSIM}/reg" \
+   sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-probe" | grep -q 'sysfs.irq_count=10' \
+   && ! P3S_TOUCH_DMESG_CMD="${TSIM}/bin/dmesg_warn" P3S_TOUCH_PROC_IRQS="${TSIM}/interrupts" \
+        P3S_TOUCH_PROC_INPUT="${TSIM}/input_devs" P3S_TOUCH_I2C_DIR="${TSIM}/i2c" P3S_TOUCH_REG_DIR="${TSIM}/reg" \
+        sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-probe" >/dev/null 2>&1; then
+	ok "p3s-touch-probe verifies IRQ counters and rejects axis warning"
+else
+	bad "p3s-touch-probe host simulation failed"
+fi
+rm -rf "${TSIM}"
 if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys
 src = open(sys.argv[1]).read()

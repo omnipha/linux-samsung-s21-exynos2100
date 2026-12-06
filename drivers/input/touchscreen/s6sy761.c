@@ -4,6 +4,7 @@
 // Copyright (c) 2017 Samsung Electronics Co., Ltd.
 // Copyright (c) 2017 Andi Shyti <andi@etezian.org>
 
+#include <linux/atomic.h>
 #include <linux/unaligned.h>
 #include <linux/delay.h>
 #include <linux/i2c.h>
@@ -111,6 +112,8 @@ struct s6sy761_data {
 
 	u16 devid;
 	u8 tx_channel;
+	atomic_t irq_count;
+	atomic_t event_count;
 };
 
 /*
@@ -229,6 +232,8 @@ static irqreturn_t s6sy761_irq_handler(int irq, void *dev)
 	int ret;
 	u8 n_events;
 
+	atomic_inc(&sdata->irq_count);
+
 	ret = i2c_smbus_read_i2c_block_data(sdata->client,
 					    S6SY761_READ_ONE_EVENT,
 					    sdata->event_size,
@@ -253,6 +258,7 @@ static irqreturn_t s6sy761_irq_handler(int irq, void *dev)
 		}
 	}
 
+	atomic_add(n_events + 1, &sdata->event_count);
 	s6sy761_handle_events(sdata, n_events +  1);
 
 	return IRQ_HANDLED;
@@ -280,13 +286,33 @@ static ssize_t s6sy761_sysfs_devid(struct device *dev,
 {
 	struct s6sy761_data *sdata = dev_get_drvdata(dev);
 
-	return sprintf(buf, "%#x\n", sdata->devid);
+	return sysfs_emit(buf, "%#x\n", sdata->devid);
+}
+
+static ssize_t s6sy761_sysfs_irq_count(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct s6sy761_data *sdata = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", atomic_read(&sdata->irq_count));
+}
+
+static ssize_t s6sy761_sysfs_event_count(struct device *dev,
+				      struct device_attribute *attr, char *buf)
+{
+	struct s6sy761_data *sdata = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", atomic_read(&sdata->event_count));
 }
 
 static DEVICE_ATTR(devid, 0444, s6sy761_sysfs_devid, NULL);
+static DEVICE_ATTR(irq_count, 0444, s6sy761_sysfs_irq_count, NULL);
+static DEVICE_ATTR(event_count, 0444, s6sy761_sysfs_event_count, NULL);
 
 static struct attribute *s6sy761_sysfs_attrs[] = {
 	&dev_attr_devid.attr,
+	&dev_attr_irq_count.attr,
+	&dev_attr_event_count.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(s6sy761_sysfs);
@@ -334,6 +360,11 @@ static int s6sy761_power_on(struct s6sy761_data *sdata)
 					S6SY761_MASK_TOUCH);
 	if (ret)
 		return ret;
+
+	/* enable sensing at power-on so touch IRQs are live immediately */
+	ret = i2c_smbus_write_byte(sdata->client, S6SY761_SENSE_ON);
+	if (ret)
+		dev_warn(&sdata->client->dev, "failed to enable sensing at boot: %d\n", ret);
 
 	return 0;
 }
@@ -442,19 +473,27 @@ static int s6sy761_probe(struct i2c_client *client)
 	sdata->input->open = s6sy761_input_open;
 	sdata->input->close = s6sy761_input_close;
 
+	input_set_abs_params(sdata->input, ABS_X, 0, max_x, 0, 0);
+	input_set_abs_params(sdata->input, ABS_Y, 0, max_y, 0, 0);
 	input_set_abs_params(sdata->input, ABS_MT_POSITION_X, 0, max_x, 0, 0);
 	input_set_abs_params(sdata->input, ABS_MT_POSITION_Y, 0, max_y, 0, 0);
-	input_set_abs_params(sdata->input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
-	input_set_abs_params(sdata->input, ABS_MT_TOUCH_MINOR, 0, 255, 0, 0);
 	input_set_abs_params(sdata->input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
 	input_set_abs_params(sdata->input, ABS_MT_TOUCH_MINOR, 0, 255, 0, 0);
 	input_set_abs_params(sdata->input, ABS_MT_PRESSURE, 0, 255, 0, 0);
 
 	touchscreen_parse_properties(sdata->input, true, &sdata->prop);
+	touchscreen_parse_properties(sdata->input, false, &sdata->prop);
 
 	if (!input_abs_get_max(sdata->input, ABS_X) ||
 	    !input_abs_get_max(sdata->input, ABS_Y)) {
 		dev_warn(&client->dev, "the axis have not been set\n");
+	} else {
+		dev_info(&client->dev,
+			 "axes configured: X 0..%d, Y 0..%d (MT X 0..%d, MT Y 0..%d)\n",
+			 input_abs_get_max(sdata->input, ABS_X),
+			 input_abs_get_max(sdata->input, ABS_Y),
+			 input_abs_get_max(sdata->input, ABS_MT_POSITION_X),
+			 input_abs_get_max(sdata->input, ABS_MT_POSITION_Y));
 	}
 
 	err = input_mt_init_slots(sdata->input, sdata->tx_channel,
