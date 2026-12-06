@@ -12,6 +12,9 @@ set -uo pipefail
 ADB_BIN="${P3S_ADB:-adb}"
 ADB_SERIAL="${P3S_ADB_SERIAL:-R3CR30N3HGA}"
 OUT_FILE=""
+EXPECTED_IMAGE="${P3S_EXPECTED_IMAGE:-v14-gadget-retry}"
+EXPECTED_BOOT_SHA256="${P3S_EXPECTED_BOOT_SHA256:-91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c}"
+EXPECTED_UTS_VERSION="${P3S_EXPECTED_UTS_VERSION:-#1 SMP PREEMPT 1796538463}"
 
 usage() {
 	sed -n '2,9p' "$0"
@@ -41,6 +44,9 @@ run_measure() {
 	local overall_rc=0
 
 	printf 'timestamp_utc: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	printf 'expected_image: %s\n' "${EXPECTED_IMAGE}"
+	printf 'expected_boot_sha256: %s\n' "${EXPECTED_BOOT_SHA256}"
+	printf 'expected_uts_version: %s\n' "${EXPECTED_UTS_VERSION}"
 	printf 'adb_bin: %s\n' "${ADB_BIN}"
 	printf 'adb_serial: %s\n' "${ADB_SERIAL:-<any>}"
 

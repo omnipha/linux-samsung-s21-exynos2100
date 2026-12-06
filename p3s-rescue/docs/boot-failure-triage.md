@@ -298,7 +298,31 @@ If a `v14-gadget-retry` boot shows no USB (`18d1:4ee2` absent on host):
   - On `mb011`, `recovery` (`70ba6ba84224e2fba903f3e97db40384bb1a0ed7c9c1c37c28ba65c251701cc5`, TWRP 3.7.0) and `vbmeta` (`61c0116ccf43b61dcab3815ede70ebece6517a5886727976fc7fb9a46a91c0bb`, verification disabled) remain untouched (`phone-second-life/devices/mb011/README.md:14`, `v5-boot-usb/RESULT.txt:1`).
 - **Rollback image verified on host**:
   - `phone-second-life-data/mb011/images/v5-boot-usb/boot.img` is `67108864` B, SHA-256 `c9b86def8dbdb7ade2c716774d9b8423bb16080175ee9b747637bfca5330da36` (`v5-boot-usb/SHA256SUMS`: `boot.img: OK`), self-contained (header v3 with embedded DTB + initramfs), and previously measured working on `mb011` (`18d1:4ee2`, `ttyACM0`, NCM `172.16.42.2`, SSH OK, `v5-boot-usb/RESULT.txt:7`).
-  - Writing `v5-boot-usb/boot.img` back to the `boot` partition (`/dev/block/platform/13100000.ufs/by-name/boot` per `x_twrp370/recovery.img` `init.recovery.exynos2100.rc` / `measure-twrp.sh:137-154`) and verifying its `sha256sum` equals `c9b86def8dbdb7ade2c716774d9b8423bb16080175ee9b747637bfca5330da36` restores the prior working `boot` state without reflashing `recovery`, `vbmeta`, `dtbo`, or `vendor_boot`.
+  - Writing `v5-boot-usb/boot.img` back to the `boot` partition (`/dev/block/by-name/boot` -> `/dev/block/sda13`, equivalent to `/dev/block/platform/13100000.ufs/by-name/boot` per `measure-twrp.sh:137-154`) and verifying its `sha256sum` equals `c9b86def8dbdb7ade2c716774d9b8423bb16080175ee9b747637bfca5330da36` restores the prior working `boot` state without reflashing `recovery`, `vbmeta`, `dtbo`, or `vendor_boot`.
+
+### 4. Boot-Only Flash, Current-`boot` Backup & Rollback Commands (TWRP `adb`, `R3CR30N3HGA`)
+
+On `mb011` in TWRP (`recovery`), both `/dev/block/by-name/boot` and `/dev/block/platform/13100000.ufs/by-name/boot` resolve to `/dev/block/sda13`; no other partition is touched:
+
+1. **Back up current `boot` partition to host before flashing `v14`**:
+   ```bash
+   adb -s R3CR30N3HGA shell 'dd if=/dev/block/by-name/boot of=/tmp/boot-backup.img bs=1048576 && sync'
+   adb -s R3CR30N3HGA pull /tmp/boot-backup.img /tmp/mb011-boot-backup.img
+   sha256sum /tmp/mb011-boot-backup.img
+   ```
+2. **Flash `v14-gadget-retry/boot.img` to `/dev/block/by-name/boot` ONLY & verify readback**:
+   ```bash
+   (cd /home/gregor/phone-second-life-data/mb011/images/v14-gadget-retry && sha256sum -c SHA256SUMS)
+   adb -s R3CR30N3HGA push /home/gregor/phone-second-life-data/mb011/images/v14-gadget-retry/boot.img /tmp/v14-boot.img
+   adb -s R3CR30N3HGA shell 'dd if=/tmp/v14-boot.img of=/dev/block/by-name/boot bs=1048576 && sync && sha256sum /dev/block/by-name/boot'
+   ```
+   Confirm readback equals `91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c` before rebooting (`adb -s R3CR30N3HGA reboot`).
+3. **Rollback restore command (back to prior backup or `v5-boot-usb`, `/dev/block/by-name/boot` ONLY)**:
+   ```bash
+   adb -s R3CR30N3HGA push /tmp/mb011-boot-backup.img /tmp/rollback-boot.img
+   adb -s R3CR30N3HGA shell 'dd if=/tmp/rollback-boot.img of=/dev/block/by-name/boot bs=1048576 && sync && sha256sum /dev/block/by-name/boot'
+   ```
+   (To restore `v5-boot-usb` instead of `/tmp/mb011-boot-backup.img`, push `/home/gregor/phone-second-life-data/mb011/images/v5-boot-usb/boot.img` and verify readback equals `c9b86def8dbdb7ade2c716774d9b8423bb16080175ee9b747637bfca5330da36`; inside a running `p3s-rescue` shell, `p3s-rescue/initramfs/usr/sbin/p3s-flash-boot:58-86,115-138` similarly writes strictly to `/dev/block/by-name/boot` after backing up to `/run/boot-backup.img`.)
 
 ---
 

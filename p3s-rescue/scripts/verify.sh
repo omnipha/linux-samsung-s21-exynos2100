@@ -481,10 +481,11 @@ if [ -s "${BOOTIMG}" ]; then
 fi
 
 section "measurement scripts host simulation (#20)"
-if bash -n "${RESCUE_DIR}/scripts/measure.sh" && bash -n "${RESCUE_DIR}/scripts/measure-twrp.sh"; then
-	ok "measure.sh and measure-twrp.sh pass bash -n"
+if [ -x "${RESCUE_DIR}/scripts/measure.sh" ] && [ -x "${RESCUE_DIR}/scripts/measure-twrp.sh" ] \
+   && bash -n "${RESCUE_DIR}/scripts/measure.sh" && bash -n "${RESCUE_DIR}/scripts/measure-twrp.sh"; then
+	ok "measure.sh and measure-twrp.sh exist, are executable, and pass bash -n"
 else
-	bad "measure.sh or measure-twrp.sh syntax check failed"
+	bad "measure.sh or measure-twrp.sh missing, not executable, or failed bash -n"
 fi
 MEAS_SIM=$(mktemp -d)
 mkdir -p "${MEAS_SIM}/bin" "${MEAS_SIM}/dev" \
@@ -538,9 +539,35 @@ case "$cmd" in
         ;;
 esac
 EOF
-chmod +x "${MEAS_SIM}/bin/lsusb" "${MEAS_SIM}/bin/ip" "${MEAS_SIM}/bin/ping" "${MEAS_SIM}/bin/ssh"
+cat <<'EOF' > "${MEAS_SIM}/bin/adb"
+#!/bin/sh
+[ "$1" = "-s" ] && shift 2
+case "$1" in
+    devices) echo "R3CR30N3HGA            recovery usb:3-3 product:twrp_p3s model:SM_G998B device:p3s" ;;
+    get-state) echo "recovery" ;;
+    shell)
+        shift
+        cmd="$1"
+        printf '%s\n' "$cmd" | grep -q "/sys/fs/pstore" || exit 4
+        printf '%s\n' "$cmd" | grep -q "/proc/last_kmsg" || exit 5
+        printf '%s\n' "$cmd" | grep -q "sha256sum" || exit 6
+        echo "### target: identity"
+        echo "Linux twrp 4.19.113 #1 SMP PREEMPT aarch64 GNU/Linux"
+        echo "### target: /sys/fs/pstore"
+        echo "pstore_mount: pstore"
+        echo "### target: /proc/last_kmsg"
+        echo "/proc/last_kmsg: <empty>"
+        echo "### target: boot partition sha256sum"
+        echo "91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c  /dev/block/by-name/boot"
+        ;;
+esac
+EOF
+chmod +x "${MEAS_SIM}/bin/lsusb" "${MEAS_SIM}/bin/ip" "${MEAS_SIM}/bin/ping" "${MEAS_SIM}/bin/ssh" "${MEAS_SIM}/bin/adb"
 if PATH="${MEAS_SIM}/bin:${PATH}" P3S_TTY_DIR="${MEAS_SIM}/dev" P3S_SYS_DIR="${MEAS_SIM}/sys" \
    bash "${RESCUE_DIR}/scripts/measure.sh" --out "${MEAS_SIM}/out.txt" >/dev/null 2>&1 \
+   && grep -q "expected_image: v14-gadget-retry" "${MEAS_SIM}/out.txt" \
+   && grep -q "expected_boot_sha256: 91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c" "${MEAS_SIM}/out.txt" \
+   && grep -q "expected_uts_version: #1 SMP PREEMPT 1796538463" "${MEAS_SIM}/out.txt" \
    && grep -q "ID 18d1:4ee2" "${MEAS_SIM}/out.txt" \
    && grep -q "tty_driver: ttyACM0 -> cdc_acm" "${MEAS_SIM}/out.txt" \
    && grep -q "net_if: enx025033500002 driver=cdc_ncm" "${MEAS_SIM}/out.txt" \
@@ -550,9 +577,22 @@ if PATH="${MEAS_SIM}/bin:${PATH}" P3S_TTY_DIR="${MEAS_SIM}/dev" P3S_SYS_DIR="${M
    && grep -q "### target: /sys/fs/pstore" "${MEAS_SIM}/out.txt" \
    && grep -q "### target: /proc/last_kmsg" "${MEAS_SIM}/out.txt" \
    && grep -q "91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c" "${MEAS_SIM}/out.txt"; then
-	ok "measure.sh host simulation collects 18d1:4ee2, ttyACM0, NCM, ping, ssh, uptime, pstore, last_kmsg, and boot hash"
+	ok "measure.sh host simulation collects v14 metadata, 18d1:4ee2, ttyACM0, NCM, ping, ssh, uptime, pstore, last_kmsg, and boot hash"
 else
 	bad "measure.sh host simulation failed"
+fi
+if PATH="${MEAS_SIM}/bin:${PATH}" \
+   bash "${RESCUE_DIR}/scripts/measure-twrp.sh" --serial R3CR30N3HGA --out "${MEAS_SIM}/twrp.txt" >/dev/null 2>&1 \
+   && grep -q "expected_image: v14-gadget-retry" "${MEAS_SIM}/twrp.txt" \
+   && grep -q "expected_boot_sha256: 91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c" "${MEAS_SIM}/twrp.txt" \
+   && grep -q "expected_uts_version: #1 SMP PREEMPT 1796538463" "${MEAS_SIM}/twrp.txt" \
+   && grep -q "adb_state: recovery" "${MEAS_SIM}/twrp.txt" \
+   && grep -q "### target: /sys/fs/pstore" "${MEAS_SIM}/twrp.txt" \
+   && grep -q "### target: /proc/last_kmsg" "${MEAS_SIM}/twrp.txt" \
+   && grep -q "91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c" "${MEAS_SIM}/twrp.txt"; then
+	ok "measure-twrp.sh host simulation collects v14 metadata, recovery state, pstore, last_kmsg, and boot hash"
+else
+	bad "measure-twrp.sh host simulation failed"
 fi
 rm -rf "${MEAS_SIM}"
 
