@@ -945,7 +945,7 @@ if grep -q 'BRCM_PCIE_4389_DEVICE_ID.*0x4441' "${REPO_DIR}/drivers/net/wireless/
 else
 	bad "brcmfmac missing 14e4:4441 / BCM4389 mappings"
 fi
-if grep -q ' --status)' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init"; then
+if grep -q -- '--status)' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init"; then
 	ok "p3s-pcie-init supports --status"
 else
 	bad "p3s-pcie-init missing --status"
