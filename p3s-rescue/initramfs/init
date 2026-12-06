@@ -7,11 +7,17 @@
 
 export PATH=/usr/bin:/bin:/sbin:/usr/sbin
 
-. /etc/rescue.conf
+if [ "${P3S_INIT_SOURCE_ONLY:-0}" != "1" ]; then
+    . /etc/rescue.conf
+fi
 
 KMSG="${KMSG:-/dev/kmsg}"
 
 log() {
+    if [ -n "${P3S_LOG:-}" ]; then
+        echo "p3s-rescue: $*" >> "${P3S_LOG}"
+        return 0
+    fi
     if [ -w "${KMSG}" ]; then
         echo "p3s-rescue: $*" > "${KMSG}" 2> /dev/null
     fi
@@ -20,6 +26,139 @@ log() {
     fi
     echo "p3s-rescue: $*"
 }
+
+DROPBEAR_PID=""
+TELNETD_PID=""
+CONSOLE_PID=""
+ACM_SHELL_PID=""
+GADGET_STATUS=1
+
+start_dropbear() {
+    log "dropbear start"
+    mkdir -p /etc/dropbear
+    if [ ! -f /etc/dropbear/dropbear_ed25519_host_key ] && [ -x /usr/bin/dropbearkey ]; then
+        dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1 || true
+    fi
+    if [ -f /etc/dropbear/dropbear_ed25519_host_key ] && [ -x /usr/bin/dropbearkey ]; then
+        _hk_pub=$(dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key 2>/dev/null | grep '^ssh-ed25519 ' || true)
+        [ -n "${_hk_pub}" ] && log "dropbear hostkey: ${_hk_pub}"
+    fi
+    dropbear -R -F -E -b /etc/issue -P /run/dropbear.pid \
+             -p "$RESCUE_NCM_ADDR:$RESCUE_SSH_PORT" \
+             -p "$RESCUE_RNDIS_ADDR:$RESCUE_SSH_PORT" \
+             >> /run/dropbear.log 2>&1 &
+    DROPBEAR_PID=$!
+}
+
+telnet_armed() {
+    [ "$RESCUE_ENABLE_TELNET" = "1" ] && [ -f /etc/enable-telnet ]
+}
+
+start_telnetd() {
+    telnetd -F -f /etc/issue -l /bin/sh \
+            -b "$RESCUE_NCM_ADDR:$RESCUE_TELNET_PORT" \
+            >> /run/telnetd.log 2>&1 &
+    TELNETD_PID=$!
+}
+
+spawn_console_shell() {
+    setsid cttyhack sh < /dev/console > /dev/console 2>&1 &
+    CONSOLE_PID=$!
+}
+
+spawn_acm_shell() {
+    [ -c "${P3S_ACM_DEV:-/dev/ttyGS0}" ] || return 0
+    setsid cttyhack sh < "${P3S_ACM_DEV:-/dev/ttyGS0}" > "${P3S_ACM_DEV:-/dev/ttyGS0}" 2>&1 &
+    ACM_SHELL_PID=$!
+}
+
+configure_gadget_net() {
+    for _pair in "${P3S_NCM_IF}:${RESCUE_NCM_ADDR}" \
+                 "${P3S_RNDIS_IF}:${RESCUE_RNDIS_ADDR}"; do
+        _if="${_pair%%:*}"
+        _addr="${_pair#*:}"
+        [ -n "${_if}" ] && [ -d "${P3S_NET_DIR:-/sys/class/net}/${_if}" ] || continue
+        if ! ip addr show dev "${_if}" 2>/dev/null | grep -q " ${_addr}/"; then
+            ip addr add "${_addr}/${RESCUE_PREFIX}" dev "${_if}" 2>/dev/null || \
+                log "ip addr add ${_addr} on ${_if} failed"
+            ip link set "${_if}" up 2>/dev/null || \
+                log "ip link up ${_if} failed"
+        fi
+    done
+}
+
+setup_gadget_services() {
+    configure_gadget_net
+    if [ -n "${P3S_NCM_IF}" ] || [ -n "${P3S_RNDIS_IF}" ]; then
+        log "addresses: ncm=${P3S_NCM_IF:-none}=${RESCUE_NCM_ADDR} rndis=${P3S_RNDIS_IF:-none}=${RESCUE_RNDIS_ADDR}"
+    else
+        log "gadget bound without networking (ACM console only)"
+    fi
+
+    if [ -n "${P3S_NCM_IF}" ] || [ -n "${P3S_RNDIS_IF}" ]; then
+        RESCUE_KEYS=""
+        for _kf in "${P3S_ROOT:-}/home/rescue/.ssh/authorized_keys" \
+                   "${P3S_ROOT:-}/root/.ssh/authorized_keys"; do
+            [ -s "${_kf}" ] || continue
+            chmod 0700 "${_kf%/*}"
+            chmod 0600 "${_kf}"
+            RESCUE_KEYS="${RESCUE_KEYS} ${_kf}"
+        done
+        if [ -n "${RESCUE_KEYS}" ]; then
+            mkdir -p "${P3S_ROOT:-}/etc/dropbear"
+            [ -n "$DROPBEAR_PID" ] || start_dropbear
+            log "dropbear up on $RESCUE_NCM_ADDR:$RESCUE_SSH_PORT and $RESCUE_RNDIS_ADDR:$RESCUE_SSH_PORT (pubkey only)"
+        else
+            log "no authorized_keys for rescue or root: dropbear NOT started"
+        fi
+    fi
+}
+
+try_gadget_setup() {
+    if p3s_gadget_setup; then
+        GADGET_STATUS=0
+    else
+        GADGET_STATUS=$?
+    fi
+    return "${GADGET_STATUS}"
+}
+
+supervise_gadget_step() {
+    if [ "${GADGET_STATUS}" = "0" ] && [ "${P3S_GADGET_STAGE:-}" != "kernel-bound" ]; then
+        _bound_udc=$(p3s_udc_attr "${P3S_CONFIGFS:-/sys/kernel/config}/usb_gadget/p3s/UDC")
+        if [ -z "${_bound_udc}" ]; then
+            log "gadget UDC unbound; retrying bind"
+            GADGET_STATUS=1
+        fi
+    fi
+
+    if [ "${GADGET_STATUS}" != "0" ]; then
+        if try_gadget_setup; then
+            setup_gadget_services
+            spawn_acm_shell
+        fi
+    fi
+
+    if [ "${GADGET_STATUS}" = "0" ]; then
+        configure_gadget_net
+        if [ -n "$DROPBEAR_PID" ] && ! kill -0 "$DROPBEAR_PID" 2>/dev/null; then
+            log "dropbear exited; restarting"
+            start_dropbear
+        fi
+        if [ -n "$ACM_SHELL_PID" ]; then
+            if ! kill -0 "$ACM_SHELL_PID" 2>/dev/null; then
+                log "ACM ttyGS0 shell exited; respawning"
+                spawn_acm_shell
+            fi
+        else
+            spawn_acm_shell
+        fi
+    fi
+}
+
+if [ "${P3S_INIT_SOURCE_ONLY:-0}" = "1" ]; then
+    return 0
+fi
 
 mount -t proc     proc     /proc
 mount -t sysfs    sysfs    /sys
@@ -58,92 +197,20 @@ fi
 
 . /usr/lib/p3s-gadget.sh
 
-DROPBEAR_PID=""
-TELNETD_PID=""
-CONSOLE_PID=""
-
-start_dropbear() {
-    log "dropbear start"
-    mkdir -p /etc/dropbear
-    if [ ! -f /etc/dropbear/dropbear_ed25519_host_key ] && [ -x /usr/bin/dropbearkey ]; then
-        dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1 || true
-    fi
-    if [ -f /etc/dropbear/dropbear_ed25519_host_key ] && [ -x /usr/bin/dropbearkey ]; then
-        _hk_pub=$(dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key 2>/dev/null | grep '^ssh-ed25519 ' || true)
-        [ -n "${_hk_pub}" ] && log "dropbear hostkey: ${_hk_pub}"
-    fi
-    dropbear -R -F -E -b /etc/issue -P /run/dropbear.pid \
-             -p "$RESCUE_NCM_ADDR:$RESCUE_SSH_PORT" \
-             -p "$RESCUE_RNDIS_ADDR:$RESCUE_SSH_PORT" \
-             >> /run/dropbear.log 2>&1 &
-    DROPBEAR_PID=$!
-}
-
-telnet_armed() {
-    [ "$RESCUE_ENABLE_TELNET" = "1" ] && [ -f /etc/enable-telnet ]
-}
-
-start_telnetd() {
-    telnetd -F -f /etc/issue -l /bin/sh \
-            -b "$RESCUE_NCM_ADDR:$RESCUE_TELNET_PORT" \
-            >> /run/telnetd.log 2>&1 &
-    TELNETD_PID=$!
-}
-
-GADGET_STATUS=1
-if p3s_gadget_setup; then
-    GADGET_STATUS=0
-else
-    GADGET_STATUS=$?
-fi
+try_gadget_setup || true
 
 case "${GADGET_STATUS}" in
 0)
-    for _pair in "${P3S_NCM_IF}:${RESCUE_NCM_ADDR}" \
-                 "${P3S_RNDIS_IF}:${RESCUE_RNDIS_ADDR}"; do
-        _if="${_pair%%:*}"
-        _addr="${_pair#*:}"
-        [ -n "${_if}" ] || continue
-        ip addr add "$_addr/$RESCUE_PREFIX" dev "$_if" 2> /dev/null || \
-            log "ip addr add $_addr on $_if failed"
-        ip link set "$_if" up 2> /dev/null || \
-            log "ip link up $_if failed"
-    done
-    if [ -n "${P3S_NCM_IF}" ] || [ -n "${P3S_RNDIS_IF}" ]; then
-        log "addresses: ncm=${P3S_NCM_IF:-none}=$RESCUE_NCM_ADDR rndis=${P3S_RNDIS_IF:-none}=$RESCUE_RNDIS_ADDR"
-    else
-        log "gadget bound without networking (ACM console only)"
-    fi
-
-    if [ -n "${P3S_NCM_IF}" ] || [ -n "${P3S_RNDIS_IF}" ]; then
-        RESCUE_KEYS=""
-        if [ -s /home/rescue/.ssh/authorized_keys ]; then
-            chmod 0700 /home/rescue/.ssh
-            chmod 0600 /home/rescue/.ssh/authorized_keys
-            RESCUE_KEYS="${RESCUE_KEYS} /home/rescue/.ssh/authorized_keys"
-        fi
-        if [ -s /root/.ssh/authorized_keys ]; then
-            chmod 0700 /root/.ssh
-            chmod 0600 /root/.ssh/authorized_keys
-            RESCUE_KEYS="${RESCUE_KEYS} /root/.ssh/authorized_keys"
-        fi
-        if [ -n "${RESCUE_KEYS}" ]; then
-            mkdir -p /etc/dropbear
-            start_dropbear
-            log "dropbear up on $RESCUE_NCM_ADDR:$RESCUE_SSH_PORT and $RESCUE_RNDIS_ADDR:$RESCUE_SSH_PORT (pubkey only)"
-        else
-            log "no authorized_keys for rescue or root: dropbear NOT started"
-        fi
-    fi
+    setup_gadget_services
     ;;
 2)
-    log "USB stage 2: no UDC present - NOTHING enumerated"
+    log "USB stage 2: no UDC present - will keep retrying in PID 1 loop"
     ;;
 3)
-    log "USB stage 3: UDC present but every bind attempt failed"
+    log "USB stage 3: UDC present but initial bind attempts failed - will keep retrying in PID 1 loop"
     ;;
 *)
-    log "USB stage ${GADGET_STATUS}: gadget setup failed before bind"
+    log "USB stage ${GADGET_STATUS}: gadget setup failed before bind - will keep retrying in PID 1 loop"
     ;;
 esac
 
@@ -167,21 +234,14 @@ else
     log "telnetd disabled (opt in via vol-down/serial 'telnet' or rescue-telnet arm)"
 fi
 
-spawn_console_shell() {
-    setsid cttyhack sh < /dev/console > /dev/console 2>&1 &
-    CONSOLE_PID=$!
-}
 spawn_console_shell
-
-ACM_SHELL_PID=""
-spawn_acm_shell() {
-    [ -c /dev/ttyGS0 ] || return 0
-    setsid cttyhack sh < /dev/ttyGS0 > /dev/ttyGS0 2>&1 &
-    ACM_SHELL_PID=$!
-}
-spawn_acm_shell
+[ "${GADGET_STATUS}" = "0" ] && spawn_acm_shell
 
 log "init done, entering PID 1 supervision loop"
+
+P3S_UDC_TRIES=1
+P3S_BIND_TRIES=1
+P3S_QUIET_RETRY=1
 
 while :; do
     if [ -n "$CONSOLE_PID" ] && ! kill -0 "$CONSOLE_PID" 2>/dev/null; then
@@ -189,32 +249,7 @@ while :; do
         spawn_console_shell
     fi
 
-    if [ -n "$ACM_SHELL_PID" ]; then
-        if ! kill -0 "$ACM_SHELL_PID" 2>/dev/null; then
-            log "ACM ttyGS0 shell exited; respawning"
-            spawn_acm_shell
-        fi
-    else
-        spawn_acm_shell
-    fi
-
-    if [ -n "$DROPBEAR_PID" ] && ! kill -0 "$DROPBEAR_PID" 2>/dev/null; then
-        log "dropbear exited; restarting"
-        start_dropbear
-    fi
-
-    if [ "${GADGET_STATUS}" = "0" ]; then
-        for _pair in "${P3S_NCM_IF}:${RESCUE_NCM_ADDR}" \
-                     "${P3S_RNDIS_IF}:${RESCUE_RNDIS_ADDR}"; do
-            _if="${_pair%%:*}"
-            _addr="${_pair#*:}"
-            [ -n "${_if}" ] && [ -d "/sys/class/net/${_if}" ] || continue
-            if ! ip addr show dev "${_if}" 2>/dev/null | grep -q " ${_addr}/"; then
-                ip addr add "${_addr}/${RESCUE_PREFIX}" dev "${_if}" 2>/dev/null || true
-                ip link set "${_if}" up 2>/dev/null || true
-            fi
-        done
-    fi
+    supervise_gadget_step
 
     if [ -n "$TELNETD_PID" ] && ! kill -0 "$TELNETD_PID" 2>/dev/null; then
         if telnet_armed; then

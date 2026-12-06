@@ -206,6 +206,135 @@ if sh "${SIM_DIR}/run-sim.sh" "${SIM_DIR}/empty" "${RESCUE_DIR}/initramfs/usr/li
 else
 	bad "p3s-gadget.sh empty-function UDC simulation failed"
 fi
+
+SH_BIN=$(command -v busybox >/dev/null 2>&1 && echo "busybox sh" || echo "sh")
+mkdir -p "${SIM_DIR}/late/cfg/usb_gadget" "${SIM_DIR}/late/udc" "${SIM_DIR}/late/net"
+if ${SH_BIN} -c '
+set -e
+export P3S_CONFIGFS="'"${SIM_DIR}"'/late/cfg" P3S_UDC_DIR="'"${SIM_DIR}"'/late/udc" P3S_NET_DIR="'"${SIM_DIR}"'/late/net" P3S_LOG="'"${SIM_DIR}"'/late/gadget.log"
+export P3S_UDC_TRIES=1 P3S_BIND_TRIES=1 P3S_UDC_DELAY=0.05 P3S_BIND_DELAY=0.05
+. "'"${RESCUE_DIR}"'/initramfs/usr/lib/p3s-gadget.sh"
+if p3s_gadget_setup; then exit 1; fi
+[ "$P3S_GADGET_STATUS" = "2" ] && [ "$P3S_GADGET_STAGE" = "udc-absent" ]
+mkdir -p "'"${SIM_DIR}"'/late/udc/10e00000.usb"
+echo "not attached" > "'"${SIM_DIR}"'/late/udc/10e00000.usb/state"
+P3S_QUIET_RETRY=1
+p3s_gadget_setup
+echo "status=$P3S_GADGET_STATUS stage=$P3S_GADGET_STAGE udc=$P3S_GADGET_UDC linked=[$P3S_GADGET_LINKED]"
+' | grep -q "status=0 stage=bound udc=10e00000.usb linked=\[acm.usb2 ncm.usb0 rndis.usb1\]" \
+   && [ "$(cat "${SIM_DIR}/late/cfg/usb_gadget/p3s/UDC" 2>/dev/null)" = "10e00000.usb" ]; then
+	ok "p3s-gadget.sh retries idempotently after late UDC appearance under ${SH_BIN}"
+else
+	bad "p3s-gadget.sh late UDC retry simulation failed"
+fi
+
+mkdir -p "${SIM_DIR}/rebind/cfg/usb_gadget/p3s/UDC" "${SIM_DIR}/rebind/udc/10e00000.usb" "${SIM_DIR}/rebind/net"
+echo "not attached" > "${SIM_DIR}/rebind/udc/10e00000.usb/state"
+if ${SH_BIN} -c '
+set -e
+export P3S_CONFIGFS="'"${SIM_DIR}"'/rebind/cfg" P3S_UDC_DIR="'"${SIM_DIR}"'/rebind/udc" P3S_NET_DIR="'"${SIM_DIR}"'/rebind/net" P3S_LOG="'"${SIM_DIR}"'/rebind/gadget.log"
+export P3S_UDC_TRIES=1 P3S_BIND_TRIES=1 P3S_UDC_DELAY=0.05 P3S_BIND_DELAY=0.05
+. "'"${RESCUE_DIR}"'/initramfs/usr/lib/p3s-gadget.sh"
+if p3s_gadget_setup; then exit 1; fi
+[ "$P3S_GADGET_STATUS" = "3" ] && [ "$P3S_GADGET_STAGE" = "bind-failed-all" ]
+rmdir "'"${SIM_DIR}"'/rebind/cfg/usb_gadget/p3s/UDC"
+P3S_QUIET_RETRY=1
+p3s_gadget_setup
+echo "status=$P3S_GADGET_STATUS stage=$P3S_GADGET_STAGE udc=$P3S_GADGET_UDC linked=[$P3S_GADGET_LINKED]"
+' | grep -q "status=0 stage=bound udc=10e00000.usb linked=\[acm.usb2 ncm.usb0 rndis.usb1\]" \
+   && [ "$(cat "${SIM_DIR}/rebind/cfg/usb_gadget/p3s/UDC" 2>/dev/null)" = "10e00000.usb" ]; then
+	ok "p3s-gadget.sh re-links NCM+RNDIS and binds after bind-failed-all retry"
+else
+	bad "p3s-gadget.sh bind-failed-all retry simulation failed"
+fi
+
+mkdir -p "${SIM_DIR}/acm/cfg/usb_gadget" "${SIM_DIR}/acm/udc/10e00000.usb" "${SIM_DIR}/acm/net"
+echo "configured" > "${SIM_DIR}/acm/udc/10e00000.usb/state"
+if ${SH_BIN} -c '
+set -e
+export P3S_CONFIGFS="'"${SIM_DIR}"'/acm/cfg" P3S_UDC_DIR="'"${SIM_DIR}"'/acm/udc" P3S_NET_DIR="'"${SIM_DIR}"'/acm/net" P3S_LOG="'"${SIM_DIR}"'/acm/gadget.log"
+export P3S_UDC_TRIES=1 P3S_BIND_TRIES=1
+. "'"${RESCUE_DIR}"'/initramfs/usr/lib/p3s-gadget.sh"
+p3s_bind_udc() {
+    if [ -L "$1/configs/c.1/ncm.usb0" ]; then
+        return 1
+    fi
+    echo "$2" > "$1/UDC"
+}
+p3s_gadget_setup
+echo "status=$P3S_GADGET_STATUS stage=$P3S_GADGET_STAGE udc=$P3S_GADGET_UDC linked=[$P3S_GADGET_LINKED]"
+' | grep -q "status=0 stage=bound-acm-fallback udc=10e00000.usb linked=\[acm.usb2\]"; then
+	ok "p3s-gadget.sh falls back to ACM-only bind when full composite fails"
+else
+	bad "p3s-gadget.sh ACM-only fallback simulation failed"
+fi
+
+mkdir -p "${SIM_DIR}/initloop/cfg/usb_gadget/p3s/UDC" \
+         "${SIM_DIR}/initloop/udc/10e00000.usb" \
+         "${SIM_DIR}/initloop/net" \
+         "${SIM_DIR}/initloop/root/home/rescue/.ssh" \
+         "${SIM_DIR}/initloop/root/etc"
+echo "not attached" > "${SIM_DIR}/initloop/udc/10e00000.usb/state"
+printf 'ssh-ed25519 AAAATEST test\n' > "${SIM_DIR}/initloop/root/home/rescue/.ssh/authorized_keys"
+if ${SH_BIN} -c '
+set -e
+export P3S_INIT_SOURCE_ONLY=1
+export P3S_CONFIGFS="'"${SIM_DIR}"'/initloop/cfg"
+export P3S_UDC_DIR="'"${SIM_DIR}"'/initloop/udc"
+export P3S_NET_DIR="'"${SIM_DIR}"'/initloop/net"
+export P3S_ROOT="'"${SIM_DIR}"'/initloop/root"
+export P3S_LOG="'"${SIM_DIR}"'/initloop/init.log"
+export P3S_UDC_TRIES=1 P3S_BIND_TRIES=1 P3S_UDC_DELAY=0.05 P3S_BIND_DELAY=0.05
+export RESCUE_PREFIX=24 RESCUE_NCM_ADDR=172.16.42.2 RESCUE_RNDIS_ADDR=192.168.62.1 RESCUE_SSH_PORT=22
+. "'"${RESCUE_DIR}"'/initramfs/init"
+. "'"${RESCUE_DIR}"'/initramfs/usr/lib/p3s-gadget.sh"
+p3s_bind_udc() {
+    { echo "$2" > "$1/UDC"; } 2>/dev/null || return 1
+    [ -L "$1/configs/c.1/ncm.usb0" ] && echo "ncm0" > "$1/functions/ncm.usb0/ifname"
+    [ -L "$1/configs/c.1/rndis.usb1" ] && echo "rndis0" > "$1/functions/rndis.usb1/ifname"
+    return 0
+}
+ip() {
+    case "$1 $2" in
+        "addr show") grep -q "^${4}:${RESCUE_NCM_ADDR}$" "'"${SIM_DIR}"'/initloop/ips" 2>/dev/null ;;
+        "addr add")  echo "${5}:${3%/*}" >> "'"${SIM_DIR}"'/initloop/ips" ;;
+        "link set")  echo "${3}:up" >> "'"${SIM_DIR}"'/initloop/links" ;;
+    esac
+}
+start_dropbear() { echo "started" > "'"${SIM_DIR}"'/initloop/dropbear.started"; DROPBEAR_PID=999999; }
+kill() { [ "$2" = "999999" ]; }
+spawn_acm_shell() { echo "acm_spawned" >> "'"${SIM_DIR}"'/initloop/acm.started"; ACM_SHELL_PID=999999; }
+
+try_gadget_setup || true
+[ "$GADGET_STATUS" = "3" ]
+P3S_QUIET_RETRY=1
+supervise_gadget_step
+[ "$GADGET_STATUS" = "3" ]
+[ ! -f "'"${SIM_DIR}"'/initloop/dropbear.started" ]
+lines_before=$(wc -l < "${P3S_LOG}")
+supervise_gadget_step
+lines_after=$(wc -l < "${P3S_LOG}")
+[ "$lines_before" -eq "$lines_after" ]
+
+rmdir "'"${SIM_DIR}"'/initloop/cfg/usb_gadget/p3s/UDC"
+echo "configured" > "'"${SIM_DIR}"'/initloop/udc/10e00000.usb/state"
+mkdir -p "'"${SIM_DIR}"'/initloop/net/ncm0" "'"${SIM_DIR}"'/initloop/net/rndis0"
+supervise_gadget_step
+[ "$GADGET_STATUS" = "0" ]
+[ "$(cat "${P3S_CONFIGFS}/usb_gadget/p3s/UDC")" = "10e00000.usb" ]
+[ -f "'"${SIM_DIR}"'/initloop/dropbear.started" ]
+[ -f "'"${SIM_DIR}"'/initloop/acm.started" ]
+grep -q "ncm0:172.16.42.2" "'"${SIM_DIR}"'/initloop/ips"
+
+: > "${P3S_CONFIGFS}/usb_gadget/p3s/UDC"
+supervise_gadget_step
+[ "$GADGET_STATUS" = "0" ]
+[ "$(cat "${P3S_CONFIGFS}/usb_gadget/p3s/UDC")" = "10e00000.usb" ]
+'; then
+	ok "init supervise_gadget_step retries quietly until bound, starts services, and rebinds if UDC clears"
+else
+	bad "init supervise_gadget_step retry/rebind simulation failed"
+fi
 rm -rf "${SIM_DIR}"
 
 section "UFS storage, clocks, Note 20 / S10 guards (#14, v12)"
