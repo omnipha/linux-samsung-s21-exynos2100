@@ -162,7 +162,7 @@ if [ "${P3S_TEST_NO_DIRECT:-0}" != "1" ]; then
     if dd if=/dev/zero of="${REAL_DEV}" bs="${BS_MIB}M" count=1 seek=0 oflag=direct conv=notrunc status=none 2>/dev/null \
        && dd if="${REAL_DEV}" of=/dev/null bs="${BS_MIB}M" count=1 skip=0 iflag=direct status=none 2>/dev/null; then
         DIRECT_W="conv=notrunc oflag=direct"
-        DIRECT_R="iflag=direct"
+        DIRECT_R="iflag=direct,fullblock"
     fi
 fi
 echo "p3s-ufs-stress: target=${REAL_DEV} (${PART_MIB} MiB), streams=${STREAMS} x ${CHUNK_MIB} MiB, bs=${BS_MIB}M, direct_w='${DIRECT_W}', direct_r='${DIRECT_R:-buffered}'"

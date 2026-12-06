@@ -524,6 +524,39 @@ if ! PATH="${STRESS_SIM}/badbin:${PATH}" P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="$
 else
 	bad "p3s-ufs-stress failed to catch pipeline stage exit failure"
 fi
+REAL_DD="$(command -v dd)"
+rm -f "${STRESS_SIM}/dev/sda34"
+truncate -s 20971520 "${STRESS_SIM}/dev/sda34"
+mkdir -p "${STRESS_SIM}/baddd_w" "${STRESS_SIM}/baddd_r"
+cat <<EOF > "${STRESS_SIM}/baddd_w/dd"
+#!/bin/sh
+for a in "\$@"; do
+    case "\$a" in
+        of=*) exit 5 ;;
+    esac
+done
+exec "${REAL_DD}" "\$@"
+EOF
+cat <<EOF > "${STRESS_SIM}/baddd_r/dd"
+#!/bin/sh
+for a in "\$@"; do
+    case "\$a" in
+        skip=*) cat >/dev/null || true; "${REAL_DD}" if=/dev/zero bs=4M count=1 status=none; exit 6 ;;
+    esac
+done
+exec "${REAL_DD}" "\$@"
+EOF
+chmod 0755 "${STRESS_SIM}/baddd_w/dd" "${STRESS_SIM}/baddd_r/dd"
+if ! PATH="${STRESS_SIM}/baddd_w:${PATH}" P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${STRESS_SIM}/dev" P3S_SYSFS_DIR="${STRESS_SIM}/sys" \
+     P3S_TEST_SKIP_BLOCKDEV=1 P3S_TEST_SKIP_DMESG=1 P3S_TEST_NO_DIRECT=1 P3S_STRESS_SRC=/dev/zero \
+     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-ufs-stress" --confirm-userdata-wipe --streams 1 --chunk-mib 4 --bs-mib 4 >/dev/null 2>&1 \
+   && ! PATH="${STRESS_SIM}/baddd_r:${PATH}" P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${STRESS_SIM}/dev" P3S_SYSFS_DIR="${STRESS_SIM}/sys" \
+        P3S_TEST_SKIP_BLOCKDEV=1 P3S_TEST_SKIP_DMESG=1 P3S_TEST_NO_DIRECT=1 P3S_STRESS_SRC=/dev/zero \
+        sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-ufs-stress" --confirm-userdata-wipe --streams 1 --chunk-mib 4 --bs-mib 4 >/dev/null 2>&1; then
+	ok "p3s-ufs-stress catches dd write/readback failures even on matching zeroed blocks"
+else
+	bad "p3s-ufs-stress failed to catch dd write or readback failure on zeroed blocks"
+fi
 rm -rf "${STRESS_SIM}"
 
 RFS_SIM=$(mktemp -d)
