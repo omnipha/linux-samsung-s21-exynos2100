@@ -77,10 +77,10 @@ Reboot from TWRP -> System
 - **Proving artifacts**:
   - `screen`: `M1`..`M4`, `M2`, `C1`, `C2` bands (`arch/arm64/kernel/head.S:169-318`, `init/main.c:993,1013`). If execution stops before Stage 3, screen bands are the sole evidence.
   - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` contains the four log lines above **only** if boot subsequently reaches `ramoops_init()` (`postcore_initcall`) at Stage 3.
-  - `/proc/last_kmsg`: `<empty>` on TWRP 5.4 (`p3s-rescue/scripts/measure-twrp.sh:120-133`).
+  - `/proc/last_kmsg`: `<empty>` on TWRP 5.4 (`p3s-rescue/scripts/measure-twrp.sh:126-139`).
   - `USB`: none at this stage.
 - **Next single-variable fix if missing**:
-  - If `M1` is missing: confirm `boot` partition SHA-256 equals `91f4135a...` (`91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c`) via `p3s-rescue/scripts/measure-twrp.sh:135-154`, and check `boot.img` header v3 / `ARM64_TEXT_OFFSET=0x80000` / `Image` size `< 29360128` B / `avbtool verify_image` (`p3s-rescue/scripts/verify.sh:34-40,69,95-99,325-350`).
+  - If `M1` is missing: confirm `boot` partition SHA-256 equals `91f4135a...` (`91f4135a2845607ed07b909fe23f0bdb3e95510bdb4c196c9c4c92d71d74561c`) via `p3s-rescue/scripts/measure-twrp.sh:141-160`, and check `boot.img` header v3 / `ARM64_TEXT_OFFSET=0x80000` / `Image` size `< 29360128` B / `avbtool verify_image` (`p3s-rescue/scripts/verify.sh:34-40,69,95-99,325-350`).
   - If `M1..M4/M2/C1` appear without `C2`: `setup_arch()` / `setup_machine_fdt()` failed — verify `CONFIG_BUILTIN_DTB*` (`arch/arm64/configs/p3s_rescue_defconfig:30-33`) and `memory@*` / `reserved-memory` ranges (`arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:80-315`).
 
 ### Stage 2: Kernel Decompress & Built-in Initramfs Unpack
@@ -119,7 +119,7 @@ Reboot from TWRP -> System
   - `Console: switching to colour frame buffer device ...` (`drivers/tty/vt/vt.c:4069-4076`)
   - `printk: legacy console [tty0] enabled` (`kernel/printk/printk.c:4212`)
 - **Proving artifacts**:
-  - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` (collected in TWRP via `p3s-rescue/scripts/measure-twrp.sh:101-118`) proves `ramoops` + `PSTORE_CONSOLE_TO_PMSG` captured kernel logs from `Booting Linux...` onward; `/sys/fs/pstore/dmesg-ramoops-0` proves oops/panic dump capture.
+  - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` (collected in TWRP via `p3s-rescue/scripts/measure-twrp.sh:107-124`) proves `ramoops` + `PSTORE_CONSOLE_TO_PMSG` captured kernel logs from `Booting Linux...` onward; `/sys/fs/pstore/dmesg-ramoops-0` proves oops/panic dump capture.
   - `screen`: `C3` (orange) + `C4` (chartreuse) + `TER16x32` kernel console text on `tty0` proves `simpledrm` + `DECON0` + `fbcon`.
   - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
   - `USB`: none yet (`ttyGS0` registers at Stage 6).
@@ -185,7 +185,7 @@ Reboot from TWRP -> System
     - `configfs-gadget.p3s gadget.0: configfs-gadget.p3s ready` (`drivers/usb/gadget/composite.c:2572`)
     - `printk: legacy console [ttyGS0] enabled` (`kernel/printk/printk.c:4212`, `drivers/usb/gadget/function/u_serial.c:1106,1155`)
 - **Proving artifacts**:
-  - `USB` (host): `lsusb -d 18d1:4ee2` (`p3s-rescue/scripts/measure.sh:59-89`) shows `18d1:4ee2`, `manufacturer=omnipha`, `product=p3s rescue`, `serial=p3s-rescue`.
+  - `USB` (host): `lsusb -d 18d1:4ee2` (`p3s-rescue/scripts/measure.sh:65-95`) shows `18d1:4ee2`, `manufacturer=omnipha`, `product=p3s rescue`, `serial=p3s-rescue`.
   - `screen`: `C6` violet (or dark red on bind failure) + `gadget branch=configfs stage=0:bound` on `tty0`.
   - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` contains the `gadget stage=...` lines and any `failed to start configfs-gadget.p3s: <err>` (`drivers/usb/gadget/udc/core.c:1700`).
   - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
@@ -205,7 +205,7 @@ Reboot from TWRP -> System
   - Target:
     - `p3s-rescue: gadget stage=bound:netdevs ncm=ncm0 rndis=rndis0` (`p3s-gadget.sh:225`)
     - `p3s-rescue: addresses: ncm=ncm0=172.16.42.2 rndis=rndis0=192.168.62.1` (`p3s-rescue/initramfs/init:93`)
-  - Host (`p3s-rescue/scripts/measure.sh:91-135`):
+  - Host (`p3s-rescue/scripts/measure.sh:97-141`):
     - `tty_driver: ttyACM0 -> cdc_acm`
     - `net_if: <iface> driver=cdc_ncm` with `inet 172.16.42.1/24`
     - `ping_rc: 0` (`ping -c 3 -W 2 172.16.42.2`, `0% packet loss`)
@@ -231,7 +231,7 @@ Reboot from TWRP -> System
     - `p3s-rescue: dropbear hostkey: ssh-ed25519 ...` (`p3s-rescue/initramfs/init:44`)
     - `p3s-rescue: dropbear up on 172.16.42.2:22 and 192.168.62.1:22 (pubkey only)` (`p3s-rescue/initramfs/init:110`)
     - (If keys absent: `p3s-rescue: no authorized_keys for rescue or root: dropbear NOT started`, `init:112`)
-  - Host (`p3s-rescue/scripts/measure.sh:137-196`):
+  - Host (`p3s-rescue/scripts/measure.sh:143-262`):
     - `ssh_rc: 0`, `uid=0(root) ...` (or `uid=1000(rescue) ...` + `sudo -n id`), followed by `uname -a`, `/proc/cmdline`, `/proc/partitions`, `sha256sum /dev/block/by-name/boot`, and `dmesg`.
 - **Proving artifacts**:
   - `USB` (host): `measure.sh` returns `ssh_rc: 0` and collects target state over NCM `172.16.42.2:22`.
@@ -298,7 +298,7 @@ If a `v14-gadget-retry` boot shows no USB (`18d1:4ee2` absent on host):
   - On `mb011`, `recovery` (`70ba6ba84224e2fba903f3e97db40384bb1a0ed7c9c1c37c28ba65c251701cc5`, TWRP 3.7.0) and `vbmeta` (`61c0116ccf43b61dcab3815ede70ebece6517a5886727976fc7fb9a46a91c0bb`, verification disabled) remain untouched (`phone-second-life/devices/mb011/README.md:14`, `v5-boot-usb/RESULT.txt:1`).
 - **Rollback image verified on host**:
   - `phone-second-life-data/mb011/images/v5-boot-usb/boot.img` is `67108864` B, SHA-256 `c9b86def8dbdb7ade2c716774d9b8423bb16080175ee9b747637bfca5330da36` (`v5-boot-usb/SHA256SUMS`: `boot.img: OK`), self-contained (header v3 with embedded DTB + initramfs), and previously measured working on `mb011` (`18d1:4ee2`, `ttyACM0`, NCM `172.16.42.2`, SSH OK, `v5-boot-usb/RESULT.txt:7`).
-  - Writing `v5-boot-usb/boot.img` back to the `boot` partition (`/dev/block/by-name/boot` -> `/dev/block/sda13`, equivalent to `/dev/block/platform/13100000.ufs/by-name/boot` per `measure-twrp.sh:137-154`) and verifying its `sha256sum` equals `c9b86def8dbdb7ade2c716774d9b8423bb16080175ee9b747637bfca5330da36` restores the prior working `boot` state without reflashing `recovery`, `vbmeta`, `dtbo`, or `vendor_boot`.
+  - Writing `v5-boot-usb/boot.img` back to the `boot` partition (`/dev/block/by-name/boot` -> `/dev/block/sda13`, equivalent to `/dev/block/platform/13100000.ufs/by-name/boot` per `measure-twrp.sh:143-160`) and verifying its `sha256sum` equals `c9b86def8dbdb7ade2c716774d9b8423bb16080175ee9b747637bfca5330da36` restores the prior working `boot` state without reflashing `recovery`, `vbmeta`, `dtbo`, or `vendor_boot`.
 
 ### 4. Boot-Only Flash, Current-`boot` Backup & Rollback Commands (TWRP `adb`, `R3CR30N3HGA`)
 
@@ -332,11 +332,11 @@ Reference binary: `v14-gadget-retry` (`afb5cc87e` / `main` `73a9cea4c`, `6710886
 
 ### Ordered Post-Boot Checks (Run in Order)
 
-1. **`lsusb` `18d1:4ee2` (Host USB Enumeration)** (`p3s-rescue/scripts/measure.sh:59-89`):
+1. **`lsusb` `18d1:4ee2` (Host USB Enumeration)** (`p3s-rescue/scripts/measure.sh:65-95`):
    - Check `lsusb -d 18d1:4ee2` and `/sys/bus/usb/devices/*` (`manufacturer=omnipha`, `product=p3s rescue`, `serial=p3s-rescue`).
-2. **`ttyACM` (Host Serial Console)** (`p3s-rescue/scripts/measure.sh:91-104`):
+2. **`ttyACM` (Host Serial Console)** (`p3s-rescue/scripts/measure.sh:97-114`):
    - Check `/dev/ttyACM*` bound to `cdc_acm` (maps to target `/dev/ttyGS0`; available even when NCM falls back to `stage=0:bound-acm-fallback`).
-3. **`172.16.42.2` `ping` / `ssh` (Host NCM Network + Target Collection)** (`p3s-rescue/scripts/measure.sh:106-196`):
+3. **`172.16.42.2` `ping` / `ssh` (Host NCM Network + Target Collection)** (`p3s-rescue/scripts/measure.sh:116-262`):
    - Run `p3s-rescue/scripts/measure.sh --out /tmp/v14-measure.txt` to check `cdc_ncm` (`172.16.42.1/24`), `ping -c 3 -W 2 172.16.42.2`, key-only `ssh root@172.16.42.2`, target `uname -a`, `/proc/uptime`, `/proc/cmdline`, `/proc/partitions`, `/sys/class/udc/*`, `/sys/kernel/debug/clk`, `/sys/fs/pstore/*`, `/proc/last_kmsg`, `sha256sum /dev/block/by-name/boot`, and `dmesg`.
 4. **`dmesg` Gadget Stage** (Target `dmesg` via `measure.sh`, `/dev/ttyACM0`, or TWRP `pstore/pmsg-ramoops-0`):
    - Inspect `max77705-typec` probe (`cc=...`), `gadget branch=configfs udc=10e00000.usb ...`, initial stage (`stage=0:bound`, `stage=0:bound-acm-fallback`, `USB stage 2: no UDC present - will keep retrying in PID 1 loop`, or `USB stage 3: UDC present but initial bind attempts failed - will keep retrying in PID 1 loop`), any late rebind (`gadget UDC unbound; retrying bind`), `stage=bound:netdevs`, `addresses: ncm=...`, and `dropbear up`.
