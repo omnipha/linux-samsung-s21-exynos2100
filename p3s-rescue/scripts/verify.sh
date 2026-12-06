@@ -1150,12 +1150,15 @@ cat <<'EOF' > "${TSIM}/bin/dmesg_warn"
 echo "[    1.5] s6sy761 2-0048: the axis have not been set"
 EOF
 chmod 0755 "${TSIM}/bin/dmesg_ok" "${TSIM}/bin/dmesg_warn"
-if P3S_TOUCH_DMESG_CMD="${TSIM}/bin/dmesg_ok" P3S_TOUCH_PROC_IRQS="${TSIM}/interrupts" \
+TOUCH_OK_OUT=$(P3S_TOUCH_DMESG_CMD="${TSIM}/bin/dmesg_ok" P3S_TOUCH_PROC_IRQS="${TSIM}/interrupts" \
    P3S_TOUCH_PROC_INPUT="${TSIM}/input_devs" P3S_TOUCH_I2C_DIR="${TSIM}/i2c" P3S_TOUCH_REG_DIR="${TSIM}/reg" \
-   sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-probe" | grep -q 'sysfs.irq_count=10' \
+   ${SH_BIN} "${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-probe" 2>&1)
+TOUCH_OK_RC=$?
+if [ "${TOUCH_OK_RC}" -eq 0 ] \
+   && printf '%s\n' "${TOUCH_OK_OUT}" | grep -q 'sysfs.irq_count=10' \
    && ! P3S_TOUCH_DMESG_CMD="${TSIM}/bin/dmesg_warn" P3S_TOUCH_PROC_IRQS="${TSIM}/interrupts" \
         P3S_TOUCH_PROC_INPUT="${TSIM}/input_devs" P3S_TOUCH_I2C_DIR="${TSIM}/i2c" P3S_TOUCH_REG_DIR="${TSIM}/reg" \
-        sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-probe" >/dev/null 2>&1; then
+        ${SH_BIN} "${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-probe" >/dev/null 2>&1; then
 	ok "p3s-touch-probe verifies IRQ counters and rejects axis warning"
 else
 	bad "p3s-touch-probe host simulation failed"
