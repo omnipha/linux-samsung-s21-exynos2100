@@ -1,0 +1,258 @@
+# p3s-rescue v12 Boot-Failure Triage Tree (`v12-boot-writer`)
+
+Target unit: `mb011` (Samsung Galaxy S21 Ultra 5G, `SM-G998B`, Exynos 2100 / `p3s`).
+Reference image: `v12-boot-writer` (`b4c3553d5`, `boot.img` `67108864` bytes, SHA-256 `ed5879c17e3342624af4f5502fbba920275303f8a7fdb8a4dc30602879460f45`).
+
+> Scope: facts and file/line references from this repository only. Measurement entrypoints:
+> - Host USB / SSH probe: [`p3s-rescue/scripts/measure.sh`](../scripts/measure.sh)
+> - TWRP recovery probe (`/sys/fs/pstore`, `/proc/last_kmsg`, `boot` partition SHA-256): [`p3s-rescue/scripts/measure-twrp.sh`](../scripts/measure-twrp.sh)
+
+---
+
+## Quick Triage Decision Tree
+
+```text
+Reboot from TWRP -> System
+  |
+  +-- No M1..M4 screen bands, returns to TWRP or stays black
+  |     -> Failed at Stage 1 (boot.img header / offset / DTB / sboot handoff)
+  |
+  +-- Screen shows partial bands M1..M4 / C1..C3, no C4/C8 and no pmsg-ramoops-0 logs
+  |     -> Failed at Stage 1/2/3 before postcore_initcall(ramoops_init) or panic in initramfs unpack
+  |
+  +-- Screen shows C3/C4 and/or /sys/fs/pstore/pmsg-ramoops-0 has mainline boot logs, no C8 pink
+  |     -> Failed at Stage 2/3 (initramfs unpack or simpledrm/pre-/init kernel boot)
+  |
+  +-- Screen shows C8 pink, pmsg-ramoops-0 has "Run /init as init process", no "p3s-rescue: init start"
+  |     -> Failed at Stage 4 (/init execution)
+  |
+  +-- pmsg-ramoops-0 has "init start", C5 teal missing or "stage=2:udc-absent"
+  |     -> Failed at Stage 5 (UDC 10e00000.usb)
+  |
+  +-- C5 teal present, C6 dark red ("bind-failed-*") OR no 18d1:4ee2 on host
+  |     -> Failed at Stage 6 (ConfigFS gadget bind / Type-C / DWC3 role)
+  |
+  +-- 18d1:4ee2 on host, C6 violet, missing C7 spring green or no cdc_ncm/ttyACM0/ping
+  |     -> Failed at Stage 7 (NCM / ACM link or host udev)
+  |
+  +-- ping 172.16.42.2 OK, ssh root@172.16.42.2 fails
+        -> Failed at Stage 8 (dropbear / authorized_keys)
+```
+
+### Screen Milestone Ladder (`CONFIG_P3S_DIAG=y`)
+
+`arch/arm64/configs/p3s_rescue_defconfig:27` enables `CONFIG_P3S_DIAG=y`, which paints 128-row horizontal colour bands into `0xfa000000` (stride `5760` B, `a8r8g8b8`) and kicks `DECON0` (`0x19f00000`):
+
+| Band | Rows | Colour | Kernel site | File / line |
+|---|---|---|---|---|
+| `M1` | `0..127` | White (`0xffffffff`) | `primary_entry` (MMU off) + `p3s_decon_refresh m1` | `arch/arm64/kernel/head.S:169-173` |
+| `M1b` | `256..383` | Green (`0xff00ff00`) | After `__pi_create_init_idmap` | `arch/arm64/kernel/head.S:208-211` |
+| `M3` | `384..511` | Blue (`0xff0000ff`) | After `__enable_mmu` (ID map active) | `arch/arm64/kernel/head.S:611-614` |
+| `M4` | `512..639` | Magenta (`0xffff00ff`) | After `__pi_early_map_kernel` | `arch/arm64/kernel/head.S:623-626` |
+| `M2` | `128..255` | Red (`0xffff0000`) | `__primary_switched` (TTBR1 active) + `p3s_decon_refresh m2` | `arch/arm64/kernel/head.S:314-318` |
+| `C1` | `640..767` | Yellow (`0xffffff00`) | `start_kernel()` entry | `init/main.c:993`, `arch/arm64/kernel/p3s_diag_bands.c:130` |
+| `C2` | `768..895` | Cyan (`0xff00ffff`) | `setup_arch()` returned | `init/main.c:1013` |
+| `C3` | `896..1023` | Orange (`0xffffa500`) | `console_init()` returned | `init/main.c:1136` |
+| `C4` | `1024..1151` | Chartreuse (`0xff80ff00`) | `do_basic_setup()` returned | `init/main.c:1687` |
+| `C5` | `2304..2431` | Teal (`0xff008080`) | `usb_add_gadget()` registered UDC | `drivers/usb/gadget/udc/core.c:1471` |
+| `C6` | `2432..2559` | Violet (`0xff9400d3`) / Dark Red (`0xff8b0000`) | `gadget_bind_driver()` bound (or fail) | `drivers/usb/gadget/udc/core.c:1683,1698` |
+| `C7` | `2560..2687` | Spring Green (`0xff00ff7f`) | `gether_connect()` USB carrier on | `drivers/usb/gadget/function/u_ether.c:1200` |
+| `C8` | `2688..2815` | Pink (`0xffffc0cb`) / Dark Red (`0xff8b0000`) | `run_init_process("/init")` attempted (or exec fail) | `init/main.c:1491-1494` |
+
+---
+
+## Stage-by-Stage Failure Analysis
+
+### Stage 1: `boot.img` Header / Offset / DTB (Bootloader Handoff)
+
+- **Mechanism in repo**:
+  - `p3s-rescue/scripts/package-bootimg.sh:61-131` packages an Android header-v3 `boot.img` (`67108864` B, `os_version=11.0.0`, `os_patch_level=2026-01`, `avbtool add_hash_footer --partition_name boot --algorithm NONE`).
+  - `sboot` loads `Image` at `0x80008000` (`text_offset=0x80000`, `arch/arm64/configs/p3s_rescue_defconfig:26`, `arch/arm64/kernel/head.S:63`) below the `0x81f00000` DTB load address (`p3s-rescue/scripts/verify.sh:35-37`).
+  - `CONFIG_BUILTIN_DTB=y`, `CONFIG_BUILTIN_DTB_NAME="exynos/exynos2100-p3s"`, `CONFIG_BUILTIN_DTB_COMPAT="samsung,p3s"`, `CONFIG_BUILTIN_DTB_FORCE=y` (`arch/arm64/configs/p3s_rescue_defconfig:30-33`) make `early_map_kernel()` (`arch/arm64/kernel/pi/map_kernel.c:252`) and `setup_machine_fdt()` (`arch/arm64/kernel/setup.c:190-199`) ignore sboot's `x0` FDT pointer and use embedded `__dtb_start` (`__dtb_exynos2100_p3s_begin`, `scripts/Makefile.vmlinux:40-51`).
+- **Expected log lines** (buffered in printk until Stage 3 `ramoops` / `fbcon` registers):
+  - `Booting Linux on physical CPU 0x...` (`arch/arm64/kernel/setup.c:98`)
+  - `Linux version ... (p3s-rescue@p3s-rescue) ...` (`init/main.c:1011`)
+  - `Machine model: Samsung Galaxy S21 Ultra 5G (SM-G998B)` (`arch/arm64/kernel/setup.c:232`, `arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:16`)
+  - `Kernel command line: console=ttyGS0 loglevel=8 ignore_loglevel panic=10 panic_on_oops=1 fbcon=font:TER16x32 console=tty0 printk.devkmsg=on ramoops.mem_address=0x8f000000 ...` (`init/main.c:1027`, `arch/arm64/configs/p3s_rescue_defconfig:28-29`)
+- **Proving artifacts**:
+  - `screen`: `M1`..`M4`, `M2`, `C1`, `C2` bands (`arch/arm64/kernel/head.S:169-318`, `init/main.c:993,1013`). If execution stops before Stage 3, screen bands are the sole evidence.
+  - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` contains the four log lines above **only** if boot subsequently reaches `ramoops_init()` (`postcore_initcall`) at Stage 3.
+  - `/proc/last_kmsg`: `<empty>` on TWRP 5.4 (`p3s-rescue/scripts/measure-twrp.sh:120-133`).
+  - `USB`: none at this stage.
+- **Next single-variable fix if missing**:
+  - If `M1` is missing: confirm `boot` partition SHA-256 equals `ed5879c1...` via `p3s-rescue/scripts/measure-twrp.sh:135-154`, and check `boot.img` header v3 / `ARM64_TEXT_OFFSET=0x80000` / `Image` size `< 29360128` B / `avbtool verify_image` (`p3s-rescue/scripts/verify.sh:34-40,69,95-99,311-338`).
+  - If `M1..M4/M2/C1` appear without `C2`: `setup_arch()` / `setup_machine_fdt()` failed — verify `CONFIG_BUILTIN_DTB*` (`arch/arm64/configs/p3s_rescue_defconfig:30-33`) and `memory@*` / `reserved-memory` ranges (`arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:80-315`).
+
+### Stage 2: Kernel Decompress & Built-in Initramfs Unpack
+
+- **Mechanism in repo**:
+  - The ARM64 kernel `Image` is **uncompressed** (`p3s-rescue/scripts/package-bootimg.sh:44,98-99`, `p3s-rescue/scripts/verify.sh:95`); there is no kernel self-decompressor stub.
+  - Decompression at boot is **built-in initramfs decompression**: `p3s-rescue/scripts/build.sh:316,325-328` embeds `initramfs.cpio.gz` (`gzip -9 -n`) via `CONFIG_INITRAMFS_SOURCE="initramfs.cpio.gz"` and `CONFIG_INITRAMFS_FORCE=y` (`arch/arm64/configs/p3s_rescue_defconfig:22-23`, `CONFIG_RD_GZIP=y`).
+  - Because `CONFIG_INITRAMFS_FORCE=y`, `unpack_initramfs()` (`init/initramfs.c:720-728`) unpacks `__initramfs_start..__initramfs_size` and returns at line `728`, skipping `boot.img`'s external `--ramdisk` (`initrd_start`). On failure it calls `panic_show_mem("%s", err)` (`init/initramfs.c:724-725`).
+  - `wait_for_initramfs()` synchronizes rootfs population after `do_basic_setup()` (`init/main.c:1686-1691`).
+- **Expected log lines**:
+  - Absence of panic from `init/initramfs.c:725` and absence of `"Initramfs unpacking failed:"` (`init/initramfs.c:740`). Note that `"Unpacking initramfs..."` (`init/initramfs.c:733`) is **not** printed when `CONFIG_INITRAMFS_FORCE=y`.
+  - Followed by `Run /init as init process` (`init/main.c:1484`).
+- **Proving artifacts**:
+  - `screen`: `C4` (chartreuse, `init/main.c:1687`) followed by `C8` (pink, `init/main.c:1491`). If `/init` failed to exec, `C8` turns dark red (`init/main.c:1494`).
+  - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` reaches `Run /init as init process`; `/sys/fs/pstore/dmesg-ramoops-0` captures any `unpack_to_rootfs` panic (`panic=10`, `arch/arm64/configs/p3s_rescue_defconfig:34`).
+  - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
+  - `USB`: none at this stage.
+- **Next single-variable fix if missing**:
+  - If `dmesg-ramoops-0` shows `unpack_to_rootfs` panic or `C4` hangs before `C8`: verify `initramfs_inc_data` matches `initramfs.cpio.gz` (`p3s-rescue/scripts/verify.sh:80-85`) and `CONFIG_BLK_DEV_INITRD=y` / `CONFIG_INITRAMFS_FORCE=y` / `CONFIG_RD_GZIP=y` (`arch/arm64/configs/p3s_rescue_defconfig:22-23`, `verify.sh:62`).
+  - If `C8` is dark red (`init/main.c:1494`): verify `/init` (`0755`) and `/bin/busybox` + `/bin/sh` entries in `cpio.list` (`p3s-rescue/scripts/build.sh:193-195,260-261,288-290`).
+
+### Stage 3: `earlycon` / `ramoops` / `simpledrm` Console
+
+- **Mechanism in repo**:
+  - No UART `earlycon` is configured in `CONFIG_CMDLINE` (`arch/arm64/configs/p3s_rescue_defconfig:28`) or `arch/arm64/boot/dts/exynos/exynos2100-p3s.dts`. Pre-console visibility relies on `CONFIG_P3S_DIAG=y` (`M1..M4`, `C1..C3`).
+  - `console_init()` completes (`C3` orange, `init/main.c:1132-1136`).
+  - `postcore_initcall(ramoops_init)` (`fs/pstore/ram.c:995`) registers platform device from `CONFIG_CMDLINE` parameters (`ramoops.mem_address=0x8f000000 ramoops.mem_size=0x40000 ramoops.record_size=0x20000 ramoops.pmsg_size=0x20000`, `arch/arm64/configs/p3s_rescue_defconfig:28`). With `CONFIG_PSTORE_CONSOLE_TO_PMSG=y` (`p3s_rescue_defconfig:108`) and `console_size=0`, `ramoops_probe()` sets `PSTORE_FLAGS_CONSOLE` (`fs/pstore/ram.c:833-835`) and routes `PSTORE_TYPE_CONSOLE` into `cxt->mprz` (`pmsg-ramoops-0`, `fs/pstore/ram.c:318-326`). `pstore_register_console()` (`fs/pstore/platform.c:414-425`) sets `CON_PRINTBUFFER | CON_ENABLED | CON_ANYTIME`, flushing earlier ring-buffer messages into `pmsg-ramoops-0`.
+  - `simpledrm_probe()` (`drivers/gpu/drm/sysfb/simpledrm.c:972-1004`) sets a 64-bit DMA mask (`simpledrm.c:983`), calls `simpledrm_unmask_exynos_decon()` (`simpledrm.c:931-970`) against `0x19f00000` (`exynos2100-p3s.dts:30`), and registers `fb0` (`drivers/gpu/drm/drm_fb_helper.c:1750`) + `fbcon` (`console=tty0 fbcon=font:TER16x32`, `p3s_rescue_defconfig:28,37,54-59`).
+- **Expected log lines**:
+  - `ramoops: using module parameters` (`fs/pstore/ram.c:947`)
+  - `ramoops: using 0x40000@0x8f000000, ecc: 0` (`fs/pstore/ram.c:876`)
+  - `pstore: Registered ramoops as persistent store backend` (`fs/pstore/platform.c:534`)
+  - `printk: legacy console [ramoops-1] enabled` (`kernel/printk/printk.c:4212`, `kernel/printk/internal.h:18-21`)
+  - `simple-framebuffer ...: DECON0 TE trigger unmasked ...` or `DECON0 TE trigger active ...` (`drivers/gpu/drm/sysfb/simpledrm.c:959-965`)
+  - `[drm] fb0: simpledrmdrmfb frame buffer device` (`drivers/gpu/drm/drm_fb_helper.c:1750`)
+  - `Console: switching to colour frame buffer device ...` (`drivers/tty/vt/vt.c:4069-4076`)
+  - `printk: legacy console [tty0] enabled` (`kernel/printk/printk.c:4212`)
+- **Proving artifacts**:
+  - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` (collected in TWRP via `p3s-rescue/scripts/measure-twrp.sh:101-118`) proves `ramoops` + `PSTORE_CONSOLE_TO_PMSG` captured kernel logs from `Booting Linux...` onward; `/sys/fs/pstore/dmesg-ramoops-0` proves oops/panic dump capture.
+  - `screen`: `C3` (orange) + `C4` (chartreuse) + `TER16x32` kernel console text on `tty0` proves `simpledrm` + `DECON0` + `fbcon`.
+  - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
+  - `USB`: none yet (`ttyGS0` registers at Stage 6).
+- **Next single-variable fix if missing**:
+  - If `pmsg-ramoops-0` lacks mainline logs after TWRP reboot while `C3` appeared on screen: check `CONFIG_PSTORE_CONSOLE_TO_PMSG=y` (`p3s_rescue_defconfig:108`), `ramoops.*` cmdline (`p3s_rescue_defconfig:28`), and `ramoops@8f000000` `no-map` (`exynos2100-p3s.dts:211-217`).
+  - If `pmsg-ramoops-0` shows `simpledrm` / `C4` but screen has no text: check `simple-framebuffer` `samsung,decon-trig = <0x00 0x19f00000 0x0030>` (`exynos2100-p3s.dts:27-35`), `clk_ignore_unused pd_ignore_unused` (`p3s_rescue_defconfig:28`), and `# CONFIG_FB_SIMPLE is not set` (`p3s_rescue_defconfig:58`).
+
+### Stage 4: `/init` (PID 1 Userspace Entry)
+
+- **Mechanism in repo**:
+  - `run_init_process("/init")` (`init/main.c:1478-1496`) paints `C8` pink (`init/main.c:1491`) and executes `p3s-rescue/initramfs/init`.
+  - `/init` sources `/etc/rescue.conf` (`init:10`), mounts `proc`, `sysfs`, `devtmpfs`, `devpts`, `tmpfs` (`/run`, `/tmp`), `configfs` (`/sys/kernel/config`), `pstore` (`/sys/fs/pstore`) (`init:24-32`), sets hostname `p3s-rescue` (`init:34`).
+  - Because `/sys/module/pstore/parameters/backend` is `ramoops` (`CONFIG_PSTORE_CONSOLE_TO_PMSG=y`), `/init` skips spawning `cat /proc/kmsg > /dev/pmsg0` (`init:36-45`); `log()` writes directly to `/dev/kmsg` (mirrored to `tty0`, `ttyGS0`, and `pmsg-ramoops-0` via `printk.devkmsg=on`), `/dev/console`, and stdout (`init:14-22`).
+  - After gadget setup, `/init` runs `p3s-blockmap` (`init:150-154`), `rescue-menu` (`init:156`, 5s timeout), spawns `/dev/console` and `/dev/ttyGS0` shells (`init:170-182`), and enters the PID 1 supervision loop (`init:184-235`).
+- **Expected log lines**:
+  - `Run /init as init process` (`init/main.c:1484`)
+  - `p3s-rescue: init start: <uname -r> cpus=<N>` (`p3s-rescue/initramfs/init:47`)
+  - Banner on `/dev/console`: `p3s-rescue (Galaxy S21 Ultra SM-G998B)` (`p3s-rescue/initramfs/init:49-56`)
+  - `p3s-blockmap: mapped <N> partition(s) into /dev/block/by-name` (`p3s-rescue/initramfs/usr/sbin/p3s-blockmap:30`)
+  - `p3s rescue boot menu (timeout 5s)` (`p3s-rescue/initramfs/usr/bin/rescue-menu:69`)
+  - `p3s-rescue: init done, entering PID 1 supervision loop` (`p3s-rescue/initramfs/init:184`)
+- **Proving artifacts**:
+  - `screen`: `C8` (pink) + `p3s-rescue: init start` + ASCII banner + `p3s rescue boot menu`.
+  - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` contains all `p3s-rescue: ...` lines written to `/dev/kmsg`.
+  - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
+  - `USB`: not yet active until `p3s_gadget_setup` (Stages 5–6).
+- **Next single-variable fix if missing**:
+  - If `Run /init as init process` is in `pmsg-ramoops-0` without `p3s-rescue: init start`: verify `CONFIG_DEVTMPFS_MOUNT=y`, `CONFIG_TMPFS=y`, `CONFIG_USB_CONFIGFS=y` (`p3s_rescue_defconfig:42-44,69`), and `/init` + `/bin/sh` permissions/symlinks (`p3s-rescue/scripts/build.sh:193-195,260-261`).
+
+### Stage 5: UDC `10e00000.usb`
+
+- **Mechanism in repo**:
+  - Hardware dependency chain: `acpm_ipc` (`arch/arm64/boot/dts/exynos/exynos2100.dtsi:178-196`) -> `main_pmic`/`sub_pmic` (`s2mps2x-acpm-regulator`: `usb_ldo10`, `usb_ldo12`, `usb_ldo6s`, `arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:397-415`) -> `pd_hsi0` (`exynos2100.dtsi:697-701`) + `clk_hsi0_26m`/`clk_hsi0_bus` (`exynos2100.dtsi:163-175`) -> `usbdrd_phy` (`10c00000`, PMU isol `0x72c`/`0x730`, `drivers/phy/samsung/phy-exynos5-usbdrd.c:2942-2957`, `exynos2100-p3s.dts:371-377`) -> `usb_dwc3` (`10e00000`, `dr_mode = "otg"`, `usb-role-switch`, `role-switch-default-mode = "peripheral"`, `exynos2100.dtsi:718-730`, `exynos2100-p3s.dts:379-384`) + `max77705-typec` (`0x66` on `hsi2c_2`, `drivers/usb/typec/max77705_typec.c:251-301,420-494`).
+  - `dwc3_core_probe()` (`drivers/usb/dwc3/core.c:2412`) -> `dwc3_core_init_mode()` (`core.c:1652-1656`) -> `dwc3_drd_init()` -> `dwc3_setup_role_switch()` (`drivers/usb/dwc3/drd.c:504-540`) defaults to `DWC3_GCTL_PRTCAP_DEVICE` -> `dwc3_gadget_init()` (`drd.c:411`) -> `usb_add_gadget()` (`drivers/usb/gadget/udc/core.c:1411-1472`), creating `/sys/class/udc/10e00000.usb` and painting `C5` teal (`core.c:1471`).
+  - `p3s_gadget_setup()` (`p3s-rescue/initramfs/usr/lib/p3s-gadget.sh:68-85,149-162`) checks that `<udc>/function` is non-empty before taking `kernel-bound` (`#31` guard) and polls `/sys/class/udc` up to `P3S_UDC_TRIES=10` x `P3S_UDC_DELAY=0.5`s.
+- **Expected log lines**:
+  - Kernel: `max77705-typec ...: probe: cc=sink ...` and `MAX77705 USB-C hw ... fw ...` (`drivers/usb/typec/max77705_typec.c:333-339,491-493`).
+  - Userspace: `p3s-rescue: gadget branch=configfs udc=10e00000.usb function=empty state=<...>` (`p3s-rescue/initramfs/usr/lib/p3s-gadget.sh:82`).
+  - Failure if absent: `p3s-rescue: gadget stage=2:udc-absent no UDC in /sys/class/udc` (`p3s-gadget.sh:160`) and `p3s-rescue: USB stage 2: no UDC present - NOTHING enumerated` (`p3s-rescue/initramfs/init:140`).
+- **Proving artifacts**:
+  - `screen`: `C5` (teal, rows `2304..2431`) + `gadget branch=configfs udc=10e00000.usb` on `tty0`.
+  - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` contains `max77705-typec` probe and `gadget branch=configfs udc=10e00000.usb` (or any deferred/failed `dwc3`/`phy`/`acpm`/`s2mps2x` probe error).
+  - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
+  - `USB`: host still sees nothing until Stage 6 binds the gadget.
+- **Next single-variable fix if missing**:
+  - If `C5` is missing and `stage=2:udc-absent` is logged: inspect `pmsg-ramoops-0` for the first failing/deferred dependency (`exynos-acpm`, `s2mps2x-acpm-regulator`, `pd_hsi0`, `usbdrd_phy`, or `dwc3`) and fix that DT node or driver; if `10e00000.usb` probes late (>5s), increase `P3S_UDC_TRIES` in `p3s-rescue/initramfs/usr/lib/p3s-gadget.sh:16`.
+  - If `gadget branch=kernel-bound` is taken unexpectedly: verify `# CONFIG_USB_CDC_COMPOSITE is not set` (`arch/arm64/configs/p3s_rescue_defconfig:68`, `p3s-rescue/scripts/verify.sh:73-77`).
+
+### Stage 6: ConfigFS Gadget Bind
+
+- **Mechanism in repo**:
+  - `p3s_gadget_setup()` (`p3s-rescue/initramfs/usr/lib/p3s-gadget.sh:87-191`) configures `/sys/kernel/config/usb_gadget/p3s` (`idVendor=0x18d1`, `idProduct=0x4ee2`, `manufacturer="omnipha"`, `product="p3s rescue"`, `serialnumber="p3s-rescue"`), links `acm.usb2` (`console=1`), `ncm.usb0` (`dev_addr=02:50:33:50:00:01`, `host_addr=02:50:33:50:00:02`), and `rndis.usb1` (`02:50:33:50:00:03`/`04`), then writes `10e00000.usb` to `UDC` (`p3s_bind_udc`, `P3S_BIND_TRIES=5` x `1`s).
+  - `gadget_dev_desc_UDC_store()` (`drivers/usb/gadget/configfs.c:271-312`) -> `gadget_bind_driver()` (`drivers/usb/gadget/udc/core.c:1643-1709`) binds the composite driver, connects pullup, and paints `C6` violet (`core.c:1683`) or `C6 fail` dark red (`core.c:1698`). On full-bind failure, `p3s-gadget.sh:171-190` unlinks `ncm.usb0` + `rndis.usb1` and retries ACM-only bind.
+- **Expected log lines**:
+  - Userspace:
+    - `p3s-rescue: gadget stage=0:acm-linked ttyGS0 console registered` (`p3s-gadget.sh:121`)
+    - `p3s-rescue: gadget stage=0:ncm-linked` (`p3s-gadget.sh:129`)
+    - `p3s-rescue: gadget stage=0:rndis-linked` (`p3s-gadget.sh:142`)
+    - `p3s-rescue: gadget branch=configfs stage=0:bound udc=10e00000.usb state=<...> linked=[acm.usb2 ncm.usb0 rndis.usb1]` (`p3s-gadget.sh:169`)
+    - (Fallback/failure: `stage=1:bind-failed-full ...; retrying ACM only` -> `stage=0:bound-acm-fallback`, or `stage=3:bind-failed-all` + `USB stage 3: UDC present but every bind attempt failed`, `p3s-gadget.sh:172-188`, `init:143`)
+  - Kernel:
+    - `configfs-gadget.p3s gadget.0: HOST MAC 02:50:33:50:00:02` / `MAC 02:50:33:50:00:01` (`drivers/usb/gadget/function/u_ether.c:813-814,889-890`)
+    - `configfs-gadget.p3s gadget.0: configfs-gadget.p3s ready` (`drivers/usb/gadget/composite.c:2572`)
+    - `printk: legacy console [ttyGS0] enabled` (`kernel/printk/printk.c:4212`, `drivers/usb/gadget/function/u_serial.c:1106,1155`)
+- **Proving artifacts**:
+  - `USB` (host): `lsusb -d 18d1:4ee2` (`p3s-rescue/scripts/measure.sh:59-89`) shows `18d1:4ee2`, `manufacturer=omnipha`, `product=p3s rescue`, `serial=p3s-rescue`.
+  - `screen`: `C6` violet (or dark red on bind failure) + `gadget branch=configfs stage=0:bound` on `tty0`.
+  - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` contains the `gadget stage=...` lines and any `failed to start configfs-gadget.p3s: <err>` (`drivers/usb/gadget/udc/core.c:1700`).
+  - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
+- **Next single-variable fix if missing**:
+  - If `C6` is dark red (`bind-failed-all`): inspect `failed to start ...: <err>` in `pmsg-ramoops-0` (if endpoint exhaustion on full composite, drop `rndis.usb1` in `p3s-gadget.sh:136-147` and re-test `acm.usb2 + ncm.usb0`).
+  - If `C6` is violet (`stage=0:bound`) yet host `lsusb -d 18d1:4ee2` is empty: check `state=` in `pmsg-ramoops-0`, `max77705-typec` role (`drivers/usb/typec/max77705_typec.c:261-295`), `snps,dis_u2_susphy_quirk` (`arch/arm64/boot/dts/exynos/exynos2100.dtsi:727`), and `usbdrd_phy` regulators (`arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:371-377`).
+
+### Stage 7: NCM / ACM Interfaces Up
+
+- **Mechanism in repo**:
+  - `p3s-gadget.sh:193-199` reads `ncm.usb0/ifname` (`ncm0`) and `rndis.usb1/ifname` (`rndis0`).
+  - `p3s-rescue/initramfs/init:100-117` assigns `172.16.42.2/24` to `ncm0` and `192.168.62.1/24` to `rndis0` (`p3s-rescue/initramfs/etc/rescue.conf:7-9`) and brings interfaces up (re-checked every 1s in PID 1 loop, `init:206-217`).
+  - When USB host sets configuration, `gether_connect()` (`drivers/usb/gadget/function/u_ether.c:1199-1200`) calls `netif_carrier_on()` and paints `C7` spring green (`0xff00ff7f`).
+  - `spawn_acm_shell()` (`init:176-182,192-199`) runs `setsid cttyhack sh` on `/dev/ttyGS0`.
+  - On host, `cdc_acm` binds `/dev/ttyACM0`, and `cdc_ncm` + udev rule `/etc/udev/rules.d/90-omnipha-usb-net.rules` (`p3s-gadget.sh:6`, `rescue.conf:5`) assign `172.16.42.1/24`.
+- **Expected log lines**:
+  - Target:
+    - `p3s-rescue: gadget stage=bound:netdevs ncm=ncm0 rndis=rndis0` (`p3s-gadget.sh:199`)
+    - `p3s-rescue: addresses: ncm=ncm0=172.16.42.2 rndis=rndis0=192.168.62.1` (`p3s-rescue/initramfs/init:113`)
+  - Host (`p3s-rescue/scripts/measure.sh:91-135`):
+    - `tty_driver: ttyACM0 -> cdc_acm`
+    - `net_if: <iface> driver=cdc_ncm` with `inet 172.16.42.1/24`
+    - `ping_rc: 0` (`ping -c 3 -W 2 172.16.42.2`, `0% packet loss`)
+- **Proving artifacts**:
+  - `USB` (host): `measure.sh` reports `/dev/ttyACM0`, `cdc_ncm` interface on `172.16.42.1/24`, and `ping 172.16.42.2` succeeding; `/dev/ttyACM0` provides interactive root shell + kernel console.
+  - `screen`: `C7` (spring green, rows `2560..2687`) + `addresses: ncm=ncm0=172.16.42.2` on `tty0`.
+  - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` contains `stage=bound:netdevs` and `addresses: ncm=ncm0=172.16.42.2`.
+  - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
+- **Next single-variable fix if missing**:
+  - If `18d1:4ee2` enumerates and `C6` is violet, but `C7` is missing or host lacks `cdc_ncm`: check `pmsg-ramoops-0` for `ncm-skipped` or `bound-acm-fallback` (`p3s-gadget.sh:133,179`), and verify `CONFIG_USB_CONFIGFS_NCM=y` (`p3s_rescue_defconfig:71`) + `eth_note_gadget()` (`drivers/usb/gadget/function/u_ether.c:113,803,909`).
+  - If `cdc_ncm` appears on host without `172.16.42.1/24`: check host udev rule `/etc/udev/rules.d/90-omnipha-usb-net.rules` (`rescue.conf:5`), and verify target `ncm0` address via `/dev/ttyACM0`.
+
+### Stage 8: `dropbear` (SSH Up)
+
+- **Mechanism in repo**:
+  - When `P3S_NCM_IF` or `P3S_RNDIS_IF` is non-empty, `p3s-rescue/initramfs/init:118-137` checks `/home/rescue/.ssh/authorized_keys` and `/root/.ssh/authorized_keys`, enforces `0700`/`0600` modes, and calls `start_dropbear()` (`init:65-80`):
+    `dropbear -R -F -E -b /etc/issue -P /run/dropbear.pid -p 172.16.42.2:22 -p 192.168.62.1:22 >> /run/dropbear.log 2>&1 &`
+  - Compiled with `p3s-rescue/dropbear/localoptions.h:9-14` (`DROPBEAR_SVR_PUBKEY_AUTH 1`, `DROPBEAR_SVR_PASSWORD_AUTH 0`, `DROPBEAR_SVR_PAM_AUTH 0`, `DROPBEAR_SVR_MULTIUSER 1`).
+  - Supervised by PID 1 loop (`init:201-204`).
+- **Expected log lines**:
+  - Target:
+    - `p3s-rescue: dropbear start` (`p3s-rescue/initramfs/init:66`)
+    - `p3s-rescue: dropbear hostkey: ssh-ed25519 ...` (`p3s-rescue/initramfs/init:73`)
+    - `p3s-rescue: dropbear up on 172.16.42.2:22 and 192.168.62.1:22 (pubkey only)` (`p3s-rescue/initramfs/init:133`)
+    - (If keys absent: `p3s-rescue: no authorized_keys for rescue or root: dropbear NOT started`, `init:135`)
+  - Host (`p3s-rescue/scripts/measure.sh:137-196`):
+    - `ssh_rc: 0`, `uid=0(root) ...` (or `uid=1000(rescue) ...` + `sudo -n id`), followed by `uname -a`, `/proc/cmdline`, `/proc/partitions`, `sha256sum /dev/block/by-name/boot`, and `dmesg`.
+- **Proving artifacts**:
+  - `USB` (host): `measure.sh` returns `ssh_rc: 0` and collects target state over NCM `172.16.42.2:22`.
+  - `screen`: `p3s-rescue: dropbear up on 172.16.42.2:22 and 192.168.62.1:22 (pubkey only)` on `tty0`.
+  - `/sys/fs/pstore`: `/sys/fs/pstore/pmsg-ramoops-0` contains `dropbear start`, `dropbear hostkey:`, and `dropbear up on ...`.
+  - `/proc/last_kmsg`: `<empty>` on TWRP 5.4.
+- **Next single-variable fix if missing**:
+  - If `pmsg-ramoops-0` shows `no authorized_keys for rescue or root: dropbear NOT started`: rebuild with `P3S_AUTHORIZED_KEYS=/home/gregor/.ssh/authorized_keys` (`p3s-rescue/scripts/build.sh:226-233,294-299`).
+  - If `dropbear up` was logged and `ping 172.16.42.2` works yet `ssh` fails: connect over `/dev/ttyACM0` and inspect `/run/dropbear.log`, `/dev/pts` mount (`init:28`), and `.ssh/authorized_keys` ownership/permissions (`build.sh:250-254,294-299`).
+
+---
+
+## Host Dry-Run of `p3s-flash-boot` (64 MiB Backing File)
+
+`p3s-rescue/initramfs/usr/sbin/p3s-flash-boot` supports `P3S_DEV_DIR`, `P3S_SYSFS_DIR`, and `P3S_RUN_DIR` (`p3s-flash-boot:55-57`), allowing a full 64 MiB (`67108864` B) host dry-run against a fake `/dev/block/by-name/boot` symlink and sysfs `uevent` without touching any real block device.
+
+Observed host dry-run against `v12-boot-writer/boot.img` (`67108864` B, SHA-256 `ed5879c17e3342624af4f5502fbba920275303f8a7fdb8a4dc30602879460f45`):
+
+1. **Positive path (`PARTNAME=boot`, 64 MiB)**:
+   - Setup: zeroed 64 MiB file `${DRY_DIR}/dev/sda1`, `size=131072` (`131072 * 512 = 67108864` B), `uevent` (`DEVNAME=sda1`, `PARTNAME=boot`), symlink `${DRY_DIR}/dev/block/by-name/boot -> ${DRY_DIR}/dev/sda1`.
+   - Result: backed up original 64 MiB target (`3b6a07d0...`), wrote `boot.img` (`67108864` B), readback SHA-256 matched `ed5879c17e3342624af4f5502fbba920275303f8a7fdb8a4dc30602879460f45`, exited `0`.
+2. **Negative path (`PARTNAME=recovery`)**:
+   - Changed `uevent` to `PARTNAME=recovery` and re-ran `p3s-flash-boot`.
+   - Result: rejected immediately with `FAIL: refusing target PARTNAME='recovery' (must be strictly 'boot')`, exited `1`.
