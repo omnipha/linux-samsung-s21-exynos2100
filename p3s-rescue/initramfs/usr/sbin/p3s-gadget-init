@@ -1,0 +1,123 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+#
+# p3s USB Gadget Network Initializer (Debian rootfs / systemd early boot)
+#
+# Configures IP addresses on the USB gadget network interfaces (NCM and RNDIS)
+# and brings links UP so SSH and emergency rescue access stay reachable even if
+# systemd-udev renames interfaces (enx*) or keeps kernel names (ncm0/rndis0).
+#
+# Path parameters for host testability:
+#   P3S_CONFIGFS          configfs mountpoint (default /sys/kernel/config)
+#   P3S_SYS_CLASS_NET     net class directory (default /sys/class/net)
+#   P3S_IP_CMD            ip command binary   (default ip)
+#   P3S_RESCUE_NCM_ADDR   NCM IP              (default 172.16.42.2)
+#   P3S_RESCUE_RNDIS_ADDR RNDIS IP            (default 192.168.62.1)
+#   P3S_RESCUE_PREFIX     Subnet prefix       (default 24)
+
+set -u
+
+P3S_CONFIGFS="${P3S_CONFIGFS:-/sys/kernel/config}"
+P3S_SYS_CLASS_NET="${P3S_SYS_CLASS_NET:-/sys/class/net}"
+P3S_IP_CMD="${P3S_IP_CMD:-ip}"
+P3S_RESCUE_NCM_ADDR="${P3S_RESCUE_NCM_ADDR:-172.16.42.2}"
+P3S_RESCUE_RNDIS_ADDR="${P3S_RESCUE_RNDIS_ADDR:-192.168.62.1}"
+P3S_RESCUE_PREFIX="${P3S_RESCUE_PREFIX:-24}"
+
+if [ -d /sys/kernel ] && [ -d "${P3S_CONFIGFS}" ]; then
+    mountpoint -q "${P3S_CONFIGFS}" 2>/dev/null || \
+        mount -t configfs configfs "${P3S_CONFIGFS}" 2>/dev/null || true
+fi
+
+if [ ! -d "${P3S_CONFIGFS}/usb_gadget/p3s" ] && [ ! -d "${P3S_CONFIGFS}/usb_gadget/g1" ]; then
+    if [ -r /usr/lib/p3s-gadget.sh ]; then
+        # shellcheck source=/dev/null
+        . /usr/lib/p3s-gadget.sh
+        p3s_gadget_setup || true
+    fi
+fi
+
+assign_ip_and_up() {
+    _dev="$1"
+    _target_ip="$2"
+    _cidr="$3"
+
+    [ -z "$_dev" ] && return 0
+    [ -d "${P3S_SYS_CLASS_NET}/${_dev}" ] || return 0
+
+    if ! "${P3S_IP_CMD}" -4 -o addr show dev "${_dev}" 2>/dev/null | grep -qw "${_target_ip}"; then
+        "${P3S_IP_CMD}" addr add "${_target_ip}/${_cidr}" dev "${_dev}" 2>/dev/null || true
+    fi
+    "${P3S_IP_CMD}" link set "${_dev}" up 2>/dev/null || true
+}
+
+ncm_if=""
+rndis_if=""
+
+for f in "${P3S_CONFIGFS}"/usb_gadget/*/functions/ncm.*/ifname; do
+    if [ -r "$f" ]; then
+        _cand=$(cat "$f" 2>/dev/null | tr -d '\r\n')
+        if [ -n "$_cand" ] && [ -d "${P3S_SYS_CLASS_NET}/${_cand}" ]; then
+            ncm_if="$_cand"
+            break
+        fi
+    fi
+done
+
+for f in "${P3S_CONFIGFS}"/usb_gadget/*/functions/rndis.*/ifname; do
+    if [ -r "$f" ]; then
+        _cand=$(cat "$f" 2>/dev/null | tr -d '\r\n')
+        if [ -n "$_cand" ] && [ -d "${P3S_SYS_CLASS_NET}/${_cand}" ]; then
+            rndis_if="$_cand"
+            break
+        fi
+    fi
+done
+
+[ -n "${ncm_if}" ] && assign_ip_and_up "${ncm_if}" "${P3S_RESCUE_NCM_ADDR}" "${P3S_RESCUE_PREFIX}"
+[ -n "${rndis_if}" ] && assign_ip_and_up "${rndis_if}" "${P3S_RESCUE_RNDIS_ADDR}" "${P3S_RESCUE_PREFIX}"
+
+for dev_path in "${P3S_SYS_CLASS_NET}"/*; do
+    [ -e "${dev_path}" ] || continue
+    iface="${dev_path##*/}"
+    [ "${iface}" = "lo" ] && continue
+    [ "${iface}" = "${ncm_if}" ] && continue
+    [ "${iface}" = "${rndis_if}" ] && continue
+
+    case "${iface}" in
+        ncm*|usb0)
+            if [ -z "${ncm_if}" ]; then
+                ncm_if="${iface}"
+                assign_ip_and_up "${iface}" "${P3S_RESCUE_NCM_ADDR}" "${P3S_RESCUE_PREFIX}"
+            fi
+            ;;
+        rndis*|usb1)
+            if [ -z "${rndis_if}" ]; then
+                rndis_if="${iface}"
+                assign_ip_and_up "${iface}" "${P3S_RESCUE_RNDIS_ADDR}" "${P3S_RESCUE_PREFIX}"
+            fi
+            ;;
+        enx*)
+            if [ -z "${ncm_if}" ]; then
+                ncm_if="${iface}"
+                assign_ip_and_up "${iface}" "${P3S_RESCUE_NCM_ADDR}" "${P3S_RESCUE_PREFIX}"
+            elif [ -z "${rndis_if}" ]; then
+                rndis_if="${iface}"
+                assign_ip_and_up "${iface}" "${P3S_RESCUE_RNDIS_ADDR}" "${P3S_RESCUE_PREFIX}"
+            fi
+            ;;
+        *)
+            if [ -f "${dev_path}/uevent" ] && grep -q '^DEVTYPE=gadget$' "${dev_path}/uevent" 2>/dev/null; then
+                if [ -z "${ncm_if}" ]; then
+                    ncm_if="${iface}"
+                    assign_ip_and_up "${iface}" "${P3S_RESCUE_NCM_ADDR}" "${P3S_RESCUE_PREFIX}"
+                elif [ -z "${rndis_if}" ]; then
+                    rndis_if="${iface}"
+                    assign_ip_and_up "${iface}" "${P3S_RESCUE_RNDIS_ADDR}" "${P3S_RESCUE_PREFIX}"
+                fi
+            fi
+            ;;
+    esac
+done
+
+exit 0

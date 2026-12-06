@@ -1,0 +1,48 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+#
+# /usr/sbin/p3s-find-userdata
+#
+# Identify the userdata partition strictly via GPT PARTLABEL (PARTNAME=userdata)
+# and non-empty GPT PARTUUID (never by hardcoded device minor alone).
+# Prints DEV=/dev/... PARTNAME=userdata PARTUUID=... on stdout.
+
+set -e
+
+SYSFS="${P3S_SYSFS_DIR:-/sys}"
+DEVFS="${P3S_DEV_DIR:-/dev}"
+EXPECTED_PARTUUID="${P3S_EXPECTED_USERDATA_PARTUUID:-}"
+
+found_dev=""
+found_uuid=""
+matches=0
+
+for uevent in "${SYSFS}"/class/block/*/uevent; do
+    [ -f "${uevent}" ] || continue
+    partname=""
+    partuuid=""
+    devname=""
+    while IFS='=' read -r key val || [ -n "${key}" ]; do
+        case "${key}" in
+            PARTNAME) partname="${val}" ;;
+            PARTUUID) partuuid="${val}" ;;
+            DEVNAME)  devname="${val}" ;;
+        esac
+    done < "${uevent}"
+
+    if [ "${partname}" = "userdata" ] && [ -n "${devname}" ] && [ -n "${partuuid}" ]; then
+        if [ -n "${EXPECTED_PARTUUID}" ] && [ "${partuuid}" != "${EXPECTED_PARTUUID}" ]; then
+            continue
+        fi
+        found_dev="${DEVFS}/${devname}"
+        found_uuid="${partuuid}"
+        matches=$((matches + 1))
+    fi
+done
+
+if [ "${matches}" -ne 1 ] || [ ! -e "${found_dev}" ]; then
+    echo "FAIL: expected exactly 1 userdata partition with PARTNAME=userdata and PARTUUID (found=${matches})" >&2
+    exit 1
+fi
+
+echo "DEV=${found_dev} PARTNAME=userdata PARTUUID=${found_uuid}"
