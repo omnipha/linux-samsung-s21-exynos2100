@@ -1141,7 +1141,7 @@ for node in 'clock-controller@10400000' 'i2c@10560000' 'i2c@105d0000' \
 		bad "DTB missing ${node}"
 	fi
 done
-for sym in s6sy761_probe s6sy761_sysfs_irq_count s6sy761_sysfs_event_count s6sy761_run_hw_selftest s6sy761_sysfs_irq_level exynos_irq_get_irqchip_state s2dos05_pmic_probe sec_pmic_i2c_probe; do
+for sym in s6sy761_probe s6sy761_sysfs_irq_count s6sy761_sysfs_event_count s6sy761_sysfs_selftest_store s6sy761_read_raw_stats s6sy761_sysfs_fw_version s6sy761_sysfs_irq_level exynos_irq_get_irqchip_state s2dos05_pmic_probe sec_pmic_i2c_probe; do
 	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
 		ok "vmlinux has ${sym}"
 	else
