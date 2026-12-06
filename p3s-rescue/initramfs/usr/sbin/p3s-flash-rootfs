@@ -113,6 +113,35 @@ if [ "${PART_BYTES}" -lt "${EXPECTED_BYTES}" ]; then
     exit 1
 fi
 
+# P3S_64BIT_BYTECOUNT: BusyBox wc -c overflows at 2^32 (4 GiB) when
+# CONFIG_FEATURE_WC_LARGE is disabled; count exact 4096-byte records via dd.
+p3s_count_stream_bytes() {
+    _out_file="$1"
+    _err_file="$2"
+    _dd_rc=0
+    LC_ALL=C dd of=/dev/null bs=4096 iflag=fullblock status=noxfer 2>"${_err_file}" || _dd_rc=$?
+    if [ "${_dd_rc}" -ne 0 ]; then
+        return "${_dd_rc}"
+    fi
+    _rec="$(awk -F'[+ ]' '/^[0-9]+\+[0-9]+ /{print $1, $2; exit}' "${_err_file}" 2>/dev/null || true)"
+    case "${_rec}" in
+        *' '*) ;;
+        *) return 1 ;;
+    esac
+    _full="${_rec%% *}"
+    _part="${_rec#* }"
+    case "${_full}:${_part}" in
+        ''|*[!0-9:]*|:*|*:)
+            return 1
+            ;;
+    esac
+    if [ "${_part}" -ne 0 ]; then
+        printf 'unaligned(%s*4096+%s_partial)\n' "${_full}" "${_part}" > "${_out_file}"
+        return 0
+    fi
+    printf '%s\n' "$((_full * 4096))" > "${_out_file}"
+}
+
 WORK="$(mktemp -d /tmp/p3s-flash-rootfs.XXXXXX)"
 cleanup() {
     rm -rf "${WORK}"
@@ -126,15 +155,19 @@ if [ "${SRC}" = "-" ]; then
     FIFO_WC="${WORK}/wc.fifo"
     mkfifo "${FIFO}" "${FIFO_WC}"
     (
-        ( wc -c < "${FIFO_WC}" > "${WORK}/in.bytes"; echo $? > "${WORK}/wc.rc" ) &
+        (
+            _rc=0
+            p3s_count_stream_bytes "${WORK}/in.bytes" "${WORK}/in.cnt.err" < "${FIFO_WC}" || _rc=$?
+            echo "${_rc}" > "${WORK}/wc.rc"
+        ) &
         WCPID=$!
-        ( tee "${FIFO_WC}" < "${FIFO}"; echo $? > "${WORK}/tee2.rc" ) \
-            | ( sha256sum > "${WORK}/in.sha.raw"; echo $? > "${WORK}/sha.rc" )
+        ( _rc=0; tee "${FIFO_WC}" < "${FIFO}" || _rc=$?; echo "${_rc}" > "${WORK}/tee2.rc" ) \
+            | ( _rc=0; sha256sum > "${WORK}/in.sha.raw" || _rc=$?; echo "${_rc}" > "${WORK}/sha.rc" )
         wait "${WCPID}"
     ) &
     SHAPID=$!
-    ( tee "${FIFO}"; echo $? > "${WORK}/tee1.rc" ) \
-        | ( dd of="${REAL_DEV}" bs=4M conv=fsync status=none; echo $? > "${WORK}/dd.rc" )
+    ( _rc=0; tee "${FIFO}" || _rc=$?; echo "${_rc}" > "${WORK}/tee1.rc" ) \
+        | ( _rc=0; dd of="${REAL_DEV}" bs=4M iflag=fullblock conv=fsync status=none || _rc=$?; echo "${_rc}" > "${WORK}/dd.rc" )
     wait "${SHAPID}"
     for stage in tee1 tee2 wc sha dd; do
         RC="$(cat "${WORK}/${stage}.rc" 2>/dev/null || echo missing)"
@@ -143,7 +176,7 @@ if [ "${SRC}" = "-" ]; then
             exit 1
         fi
     done
-    GOT_BYTES="$(tr -dc '0-9' < "${WORK}/in.bytes" 2>/dev/null || true)"
+    GOT_BYTES="$(cat "${WORK}/in.bytes" 2>/dev/null || true)"
     GOT_SHA="$(awk '{print $1}' "${WORK}/in.sha.raw" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
 else
     if [ ! -f "${SRC}" ] || [ ! -r "${SRC}" ]; then
@@ -163,7 +196,7 @@ if [ "${GOT_BYTES}" != "${EXPECTED_BYTES}" ]; then
     echo "FAIL: stream byte count ${GOT_BYTES} != expected ${EXPECTED_BYTES}" >&2
     exit 1
 fi
-if [ "${GOT_SHA}" != "${EXPECTED_SHA256}" ]; then
+if ! printf '%s\n' "${GOT_SHA}" | grep -Eq '^[0-9a-f]{64}$' || [ "${GOT_SHA}" != "${EXPECTED_SHA256}" ]; then
     echo "FAIL: stream sha256 ${GOT_SHA} != expected ${EXPECTED_SHA256}" >&2
     exit 1
 fi
@@ -176,7 +209,11 @@ fi
 READBACK_DEV="${P3S_TEST_READBACK_DEV:-${REAL_DEV}}"
 RFIFO="${WORK}/rb.fifo"
 mkfifo "${RFIFO}"
-( wc -c < "${RFIFO}" > "${WORK}/rb.bytes"; echo $? > "${WORK}/rb_wc.rc" ) &
+(
+    _rc=0
+    p3s_count_stream_bytes "${WORK}/rb.bytes" "${WORK}/rb.cnt.err" < "${RFIFO}" || _rc=$?
+    echo "${_rc}" > "${WORK}/rb_wc.rc"
+) &
 RBPID=$!
 if [ $((EXPECTED_BYTES % 4194304)) -eq 0 ]; then
     RB_BS="4M"
@@ -186,10 +223,11 @@ else
     RB_CNT=$((EXPECTED_BYTES / 4096))
 fi
 (
-    dd if="${READBACK_DEV}" bs="${RB_BS}" count="${RB_CNT}" iflag=fullblock status=none
-    echo $? > "${WORK}/rb_head.rc"
-) | ( tee "${RFIFO}"; echo $? > "${WORK}/rb_tee.rc" ) \
-  | ( sha256sum > "${WORK}/rb.sha.raw"; echo $? > "${WORK}/rb_sha.rc" )
+    _rc=0
+    dd if="${READBACK_DEV}" bs="${RB_BS}" count="${RB_CNT}" iflag=fullblock status=none || _rc=$?
+    echo "${_rc}" > "${WORK}/rb_head.rc"
+) | ( _rc=0; tee "${RFIFO}" || _rc=$?; echo "${_rc}" > "${WORK}/rb_tee.rc" ) \
+  | ( _rc=0; sha256sum > "${WORK}/rb.sha.raw" || _rc=$?; echo "${_rc}" > "${WORK}/rb_sha.rc" )
 wait "${RBPID}"
 
 for stage in rb_head rb_tee rb_wc rb_sha; do
@@ -200,9 +238,9 @@ for stage in rb_head rb_tee rb_wc rb_sha; do
     fi
 done
 
-RB_BYTES="$(tr -dc '0-9' < "${WORK}/rb.bytes" 2>/dev/null || true)"
+RB_BYTES="$(cat "${WORK}/rb.bytes" 2>/dev/null || true)"
 RB_SHA="$(awk '{print $1}' "${WORK}/rb.sha.raw" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
-if [ "${RB_BYTES}" != "${EXPECTED_BYTES}" ] || [ "${RB_SHA}" != "${EXPECTED_SHA256}" ]; then
+if [ "${RB_BYTES}" != "${EXPECTED_BYTES}" ] || ! printf '%s\n' "${RB_SHA}" | grep -Eq '^[0-9a-f]{64}$' || [ "${RB_SHA}" != "${EXPECTED_SHA256}" ]; then
     echo "FAIL: readback verification failed (bytes=${RB_BYTES}/${EXPECTED_BYTES}, sha=${RB_SHA})" >&2
     exit 1
 fi

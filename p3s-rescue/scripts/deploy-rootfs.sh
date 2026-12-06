@@ -79,7 +79,8 @@ cleanup_remote() {
 }
 trap cleanup_remote EXIT
 
-if ! ssh "${SSH_OPTS[@]}" "${USER}@${HOST}" "[ -x '${REMOTE_FLASH}' ] && [ -x '${REMOTE_FIND}' ]"; then
+if ! ssh "${SSH_OPTS[@]}" "${USER}@${HOST}" \
+    "[ -x '${REMOTE_FLASH}' ] && [ -x '${REMOTE_FIND}' ] && grep -q 'P3S_64BIT_BYTECOUNT' '${REMOTE_FLASH}' 2>/dev/null"; then
     REMOTE_TMP="$(ssh "${SSH_OPTS[@]}" "${USER}@${HOST}" "mktemp -d /tmp/p3s-deploy.XXXXXX")"
     ssh "${SSH_OPTS[@]}" "${USER}@${HOST}" "cat > '${REMOTE_TMP}/p3s-find-userdata' && chmod 0755 '${REMOTE_TMP}/p3s-find-userdata'" \
         < "${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata"

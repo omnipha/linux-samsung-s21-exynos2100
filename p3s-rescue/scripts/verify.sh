@@ -557,6 +557,60 @@ if ! PATH="${STRESS_SIM}/baddd_w:${PATH}" P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="
 else
 	bad "p3s-ufs-stress failed to catch dd write or readback failure on zeroed blocks"
 fi
+dd if=/dev/zero of="${STRESS_SIM}/unaligned_src" bs=12345 count=1 status=none
+STRESS_UNALIGN_OUT=$(P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${STRESS_SIM}/dev" P3S_SYSFS_DIR="${STRESS_SIM}/sys" \
+                     P3S_TEST_SKIP_BLOCKDEV=1 P3S_TEST_SKIP_DMESG=1 P3S_TEST_NO_DIRECT=1 \
+                     P3S_STRESS_SRC="${STRESS_SIM}/unaligned_src" \
+                     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-ufs-stress" --confirm-userdata-wipe --streams 1 --chunk-mib 4 --bs-mib 4 2>&1 || echo "__EXIT_NONZERO__")
+if printf '%s\n' "${STRESS_UNALIGN_OUT}" | grep -q "__EXIT_NONZERO__" \
+   && printf '%s\n' "${STRESS_UNALIGN_OUT}" | grep -q "unaligned"; then
+	ok "p3s-ufs-stress catches unaligned truncated stream"
+else
+	bad "p3s-ufs-stress failed to flag unaligned truncated stream"
+fi
+# >4 GiB (6144 MiB = 6442450944 B) O(1)-RAM simulation for p3s-ufs-stress
+echo 134217728 > "${STRESS_SIM}/sys/class/block/sda34/size"
+mkdir -p "${STRESS_SIM}/dd6g"
+cat <<EOF > "${STRESS_SIM}/dd6g/dd"
+#!/bin/sh
+out_args=""
+is_target_w=0
+is_target_r=0
+for a in "\$@"; do
+    case "\$a" in
+        of=${STRESS_SIM}/dev/sda34) is_target_w=1 ;;
+        if=${STRESS_SIM}/dev/sda34) is_target_r=1 ;;
+    esac
+done
+if [ "\${is_target_w}" = "1" ]; then
+    for a in "\$@"; do
+        case "\$a" in
+            of=*|seek=*|conv=*) ;;
+            *) out_args="\${out_args} \$a" ;;
+        esac
+    done
+    exec "${REAL_DD}" \${out_args} of=/dev/null
+fi
+if [ "\${is_target_r}" = "1" ]; then
+    for a in "\$@"; do
+        case "\$a" in
+            if=*|skip=*) ;;
+            *) out_args="\${out_args} \$a" ;;
+        esac
+    done
+    exec "${REAL_DD}" if=/dev/zero \${out_args}
+fi
+exec "${REAL_DD}" "\$@"
+EOF
+chmod 0755 "${STRESS_SIM}/dd6g/dd"
+UFS_6G_OUT=$(PATH="${STRESS_SIM}/dd6g:${PATH}" P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${STRESS_SIM}/dev" P3S_SYSFS_DIR="${STRESS_SIM}/sys" \
+             P3S_TEST_SKIP_BLOCKDEV=1 P3S_TEST_SKIP_DMESG=1 P3S_TEST_NO_DIRECT=1 P3S_STRESS_SRC=/dev/zero \
+             sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-ufs-stress" --confirm-userdata-wipe --streams 1 --chunk-mib 6144 --bs-mib 4 2>&1)
+if [ "$?" -eq 0 ] && printf '%s\n' "${UFS_6G_OUT}" | grep -q "PASS: stream 0 (6144 MiB / 6442450944 B at 0 MiB)"; then
+	ok "p3s-ufs-stress verifies >4 GiB (6442450944 B) stream without 32-bit overflow or 6 GiB RAM"
+else
+	bad "p3s-ufs-stress >4 GiB (6442450944 B) simulation failed"
+fi
 rm -rf "${STRESS_SIM}"
 
 RFS_SIM=$(mktemp -d)
@@ -599,6 +653,127 @@ if ! P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${RFS_SIM}/dev" P3S_SYSFS_DIR="${RFS_
 	ok "p3s-flash-rootfs catches readback sha256 mismatch"
 else
 	bad "p3s-flash-rootfs failed to detect readback mismatch"
+fi
+truncate -s 8388608 "${RFS_SIM}/short_rb.img"
+if ! P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${RFS_SIM}/dev" P3S_SYSFS_DIR="${RFS_SIM}/sys" \
+     P3S_FIND_USERDATA="${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" P3S_TEST_SKIP_BLOCKDEV=1 \
+     P3S_TEST_READBACK_DEV="${RFS_SIM}/short_rb.img" \
+     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" "${RFS_SIM}/rootfs.img" "${RFS_BYTES}" "${RFS_SHA}" >/dev/null 2>&1; then
+	ok "p3s-flash-rootfs catches truncated readback image"
+else
+	bad "p3s-flash-rootfs failed to detect truncated readback"
+fi
+dd if="${RFS_SIM}/rootfs.img" of="${RFS_SIM}/trunc_stream.img" bs=4096 count=2048 status=none
+dd if="${RFS_SIM}/rootfs.img" of="${RFS_SIM}/unaligned_stream.img" bs=12345 count=1 status=none
+cat "${RFS_SIM}/rootfs.img" > "${RFS_SIM}/over_stream.img"
+dd if=/dev/zero bs=4096 count=1 status=none >> "${RFS_SIM}/over_stream.img"
+dd if=/dev/zero of="${RFS_SIM}/badsha_stream.img" bs=4096 count=4096 status=none
+: > "${RFS_SIM}/empty_stream.img"
+mkdir -p "${RFS_SIM}/baddd"
+cat <<EOF > "${RFS_SIM}/baddd/dd"
+#!/bin/sh
+for a in "\$@"; do
+    case "\$a" in
+        of=${RFS_SIM}/dev/sda34) exit 5 ;;
+    esac
+done
+exec "${REAL_DD}" "\$@"
+EOF
+chmod 0755 "${RFS_SIM}/baddd/dd"
+UNALIGN_OUT=$(P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${RFS_SIM}/dev" P3S_SYSFS_DIR="${RFS_SIM}/sys" \
+              P3S_FIND_USERDATA="${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" P3S_TEST_SKIP_BLOCKDEV=1 \
+              sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" - "${RFS_BYTES}" "${RFS_SHA}" < "${RFS_SIM}/unaligned_stream.img" 2>&1 || echo "__EXIT_NONZERO__")
+if ! (P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${RFS_SIM}/dev" P3S_SYSFS_DIR="${RFS_SIM}/sys" \
+      P3S_FIND_USERDATA="${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" P3S_TEST_SKIP_BLOCKDEV=1 \
+      sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" - "${RFS_BYTES}" "${RFS_SHA}" < "${RFS_SIM}/trunc_stream.img" >/dev/null 2>&1) \
+   && printf '%s\n' "${UNALIGN_OUT}" | grep -q "__EXIT_NONZERO__" \
+   && printf '%s\n' "${UNALIGN_OUT}" | grep -q "unaligned" \
+   && ! (P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${RFS_SIM}/dev" P3S_SYSFS_DIR="${RFS_SIM}/sys" \
+         P3S_FIND_USERDATA="${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" P3S_TEST_SKIP_BLOCKDEV=1 \
+         sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" - "${RFS_BYTES}" "${RFS_SHA}" < "${RFS_SIM}/empty_stream.img" >/dev/null 2>&1) \
+   && ! (P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${RFS_SIM}/dev" P3S_SYSFS_DIR="${RFS_SIM}/sys" \
+         P3S_FIND_USERDATA="${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" P3S_TEST_SKIP_BLOCKDEV=1 \
+         sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" - "${RFS_BYTES}" "${RFS_SHA}" < "${RFS_SIM}/over_stream.img" >/dev/null 2>&1) \
+   && ! (P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${RFS_SIM}/dev" P3S_SYSFS_DIR="${RFS_SIM}/sys" \
+         P3S_FIND_USERDATA="${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" P3S_TEST_SKIP_BLOCKDEV=1 \
+         sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" - "${RFS_BYTES}" "${RFS_SHA}" < "${RFS_SIM}/badsha_stream.img" >/dev/null 2>&1) \
+   && ! (PATH="${RFS_SIM}/baddd:${PATH}" P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${RFS_SIM}/dev" P3S_SYSFS_DIR="${RFS_SIM}/sys" \
+         P3S_FIND_USERDATA="${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" P3S_TEST_SKIP_BLOCKDEV=1 \
+         sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" - "${RFS_BYTES}" "${RFS_SHA}" < "${RFS_SIM}/rootfs.img" >/dev/null 2>&1); then
+	ok "p3s-flash-rootfs rejects empty, truncated, unaligned, oversized, bad-sha256, and dd-failing streams"
+else
+	bad "p3s-flash-rootfs failed to reject one or more malformed/truncated streams"
+fi
+# >4 GiB (6442450944 B = 6 GiB) O(1)-RAM streaming write+readback test for p3s-flash-rootfs
+echo 134217728 > "${RFS_SIM}/sys/class/block/sda34/size"
+mkdir -p "${RFS_SIM}/dd6g"
+cat <<EOF > "${RFS_SIM}/dd6g/dd"
+#!/bin/sh
+out_args=""
+is_target_w=0
+for a in "\$@"; do
+    case "\$a" in
+        of=${RFS_SIM}/dev/sda34) is_target_w=1 ;;
+    esac
+done
+if [ "\${is_target_w}" = "1" ]; then
+    for a in "\$@"; do
+        case "\$a" in
+            of=*|conv=*) ;;
+            *) out_args="\${out_args} \$a" ;;
+        esac
+    done
+    exec "${REAL_DD}" \${out_args} of=/dev/null
+fi
+exec "${REAL_DD}" "\$@"
+EOF
+chmod 0755 "${RFS_SIM}/dd6g/dd"
+SHA_6G_ZERO="5c32c2b28999325bc5ad39d6530bcb46fbdf1f86375a991b7269764c50b0d109"
+RFS_6G_OUT=$(dd if=/dev/zero bs=4M count=1536 status=none \
+             | PATH="${RFS_SIM}/dd6g:${PATH}" P3S_TEST_ALLOW_NONROOT=1 P3S_DEV_DIR="${RFS_SIM}/dev" P3S_SYSFS_DIR="${RFS_SIM}/sys" \
+               P3S_FIND_USERDATA="${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" \
+               P3S_TEST_SKIP_BLOCKDEV=1 P3S_TEST_SKIP_LABEL=1 P3S_TEST_READBACK_DEV=/dev/zero \
+               sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" - 6442450944 "${SHA_6G_ZERO}" 2>&1)
+if [ "$?" -eq 0 ] && printf '%s\n' "${RFS_6G_OUT}" | grep -q "OK: flashed .*6442450944 B) sha256=${SHA_6G_ZERO}"; then
+	ok "p3s-flash-rootfs streams >4 GiB (6442450944 B) with exact 64-bit write+readback verification"
+else
+	bad "p3s-flash-rootfs >4 GiB (6442450944 B) simulation failed"
+fi
+if [ -x "${WORK}/root/bin/busybox" ] && command -v qemu-aarch64 >/dev/null 2>&1; then
+	BB_ARM64="${WORK}/root/bin/busybox"
+	if python3 - "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" "${RFS_SIM}/fn.sh" <<'PYEOF'
+import sys
+s = open(sys.argv[1]).read()
+start = s.index("p3s_count_stream_bytes()")
+end = s.index("\nWORK=", start)
+open(sys.argv[2], "w").write("#!/bin/sh\nset -e\n" + s[start:end] + "\n")
+PYEOF
+	then
+		mkdir -p "${RFS_SIM}/bb_bin"
+		for _bb_app in sh dd awk cat; do
+			ln -sf "${BB_ARM64}" "${RFS_SIM}/bb_bin/${_bb_app}"
+		done
+		Q_6G=$(dd if=/dev/zero bs=4M count=1536 status=none \
+		       | qemu-aarch64 "${BB_ARM64}" sh -c "export PATH='${RFS_SIM}/bb_bin'; . '${RFS_SIM}/fn.sh'; p3s_count_stream_bytes '${RFS_SIM}/q6g.out' '${RFS_SIM}/q6g.err'; cat '${RFS_SIM}/q6g.out'")
+		Q_4G4K=$({ dd if=/dev/zero bs=4M count=1024 status=none; dd if=/dev/zero bs=4096 count=1 status=none; } \
+		         | qemu-aarch64 "${BB_ARM64}" sh -c "export PATH='${RFS_SIM}/bb_bin'; . '${RFS_SIM}/fn.sh'; p3s_count_stream_bytes '${RFS_SIM}/q4g.out' '${RFS_SIM}/q4g.err'; cat '${RFS_SIM}/q4g.out'")
+		Q_UNALIGN=$(dd if=/dev/zero bs=123 count=1 status=none \
+		            | qemu-aarch64 "${BB_ARM64}" sh -c "export PATH='${RFS_SIM}/bb_bin'; . '${RFS_SIM}/fn.sh'; p3s_count_stream_bytes '${RFS_SIM}/qu.out' '${RFS_SIM}/qu.err'; cat '${RFS_SIM}/qu.out'")
+		if [ "${Q_6G}" = "6442450944" ] && [ "${Q_4G4K}" = "4294971392" ] && [ "${Q_UNALIGN}" = "unaligned(0*4096+1_partial)" ]; then
+			ok "arm64 busybox p3s_count_stream_bytes counts 6 GiB (6442450944 B), 4 GiB+4 KiB (4294971392 B), and unaligned streams under qemu-aarch64"
+		else
+			bad "arm64 busybox p3s_count_stream_bytes mismatch (6G=${Q_6G}, 4G4K=${Q_4G4K}, unaligned=${Q_UNALIGN})"
+		fi
+	else
+		bad "failed to extract p3s_count_stream_bytes for qemu-aarch64 check"
+	fi
+fi
+if grep -q 'P3S_64BIT_BYTECOUNT' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-flash-rootfs" \
+   && grep -q 'P3S_64BIT_BYTECOUNT' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-ufs-stress" \
+   && grep -q 'P3S_64BIT_BYTECOUNT' "${RESCUE_DIR}/scripts/deploy-rootfs.sh"; then
+	ok "deploy-rootfs.sh requires P3S_64BIT_BYTECOUNT on remote p3s-flash-rootfs (stages fixed helper onto v18/v19)"
+else
+	bad "P3S_64BIT_BYTECOUNT marker or deploy-rootfs.sh staging guard missing"
 fi
 rm -rf "${RFS_SIM}"
 

@@ -150,6 +150,35 @@ if [ -f "${SYSFS}/class/block/${DEVNAME}/ro" ] && [ "$(cat "${SYSFS}/class/block
     exit 1
 fi
 
+# P3S_64BIT_BYTECOUNT: BusyBox wc -c overflows at 2^32 (4 GiB) when
+# CONFIG_FEATURE_WC_LARGE is disabled; count exact 4096-byte records via dd.
+p3s_count_stream_bytes() {
+    _out_file="$1"
+    _err_file="$2"
+    _dd_rc=0
+    LC_ALL=C dd of=/dev/null bs=4096 iflag=fullblock status=noxfer 2>"${_err_file}" || _dd_rc=$?
+    if [ "${_dd_rc}" -ne 0 ]; then
+        return "${_dd_rc}"
+    fi
+    _rec="$(awk -F'[+ ]' '/^[0-9]+\+[0-9]+ /{print $1, $2; exit}' "${_err_file}" 2>/dev/null || true)"
+    case "${_rec}" in
+        *' '*) ;;
+        *) return 1 ;;
+    esac
+    _full="${_rec%% *}"
+    _part="${_rec#* }"
+    case "${_full}:${_part}" in
+        ''|*[!0-9:]*|:*|*:)
+            return 1
+            ;;
+    esac
+    if [ "${_part}" -ne 0 ]; then
+        printf 'unaligned(%s*4096+%s_partial)\n' "${_full}" "${_part}" > "${_out_file}"
+        return 0
+    fi
+    printf '%s\n' "$((_full * 4096))" > "${_out_file}"
+}
+
 WORK="$(mktemp -d /tmp/p3s-ufs-stress.XXXXXX)"
 cleanup() {
     rm -rf "${WORK}"
@@ -181,17 +210,21 @@ while [ "${i}" -lt "${STREAMS}" ]; do
     WBYTES="${WORK}/w${i}.bytes"
     mkfifo "${FIFO}" "${FIFO_WC}"
     (
-        ( wc -c < "${FIFO_WC}" > "${WBYTES}"; echo $? > "${WORK}/w${i}.wc.rc" ) &
+        (
+            _rc=0
+            p3s_count_stream_bytes "${WBYTES}" "${WORK}/w${i}.cnt.err" < "${FIFO_WC}" || _rc=$?
+            echo "${_rc}" > "${WORK}/w${i}.wc.rc"
+        ) &
         WCPID=$!
-        ( tee "${FIFO_WC}" < "${FIFO}"; echo $? > "${WORK}/w${i}.tee2.rc" ) \
-            | ( sha256sum > "${WSHA}"; echo $? > "${WORK}/w${i}.sha.rc" )
+        ( _rc=0; tee "${FIFO_WC}" < "${FIFO}" || _rc=$?; echo "${_rc}" > "${WORK}/w${i}.tee2.rc" ) \
+            | ( _rc=0; sha256sum > "${WSHA}" || _rc=$?; echo "${_rc}" > "${WORK}/w${i}.sha.rc" )
         wait "${WCPID}"
     ) &
     SHAPID=$!
     (
-        ( dd if="${SRC_DEV}" bs="${BS_MIB}M" count="${COUNT}" iflag=fullblock status=none; echo $? > "${WORK}/w${i}.dd1.rc" ) \
-            | ( tee "${FIFO}"; echo $? > "${WORK}/w${i}.tee1.rc" ) \
-            | ( dd of="${REAL_DEV}" bs="${BS_MIB}M" seek="${SEEK}" count="${COUNT}" iflag=fullblock ${DIRECT_W} status=none; echo $? > "${WORK}/w${i}.dd2.rc" )
+        ( _rc=0; dd if="${SRC_DEV}" bs="${BS_MIB}M" count="${COUNT}" iflag=fullblock status=none || _rc=$?; echo "${_rc}" > "${WORK}/w${i}.dd1.rc" ) \
+            | ( _rc=0; tee "${FIFO}" || _rc=$?; echo "${_rc}" > "${WORK}/w${i}.tee1.rc" ) \
+            | ( _rc=0; dd of="${REAL_DEV}" bs="${BS_MIB}M" seek="${SEEK}" count="${COUNT}" iflag=fullblock ${DIRECT_W} status=none || _rc=$?; echo "${_rc}" > "${WORK}/w${i}.dd2.rc" )
     ) &
     PIDS="${PIDS} $! ${SHAPID}"
     i=$((i + 1))
@@ -215,17 +248,22 @@ while [ "${i}" -lt "${STREAMS}" ]; do
     RBYTES="${WORK}/r${i}.bytes"
     mkfifo "${RFIFO}"
     (
-        ( wc -c < "${RFIFO}" > "${RBYTES}"; echo $? > "${WORK}/r${i}.wc.rc" ) &
+        (
+            _rc=0
+            p3s_count_stream_bytes "${RBYTES}" "${WORK}/r${i}.cnt.err" < "${RFIFO}" || _rc=$?
+            echo "${_rc}" > "${WORK}/r${i}.wc.rc"
+        ) &
         RWCPID=$!
         (
+            _rc=0
             if [ -n "${DIRECT_R}" ]; then
-                dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${SKIP}" count="${COUNT}" ${DIRECT_R} status=none
+                dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${SKIP}" count="${COUNT}" ${DIRECT_R} status=none || _rc=$?
             else
-                dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${SKIP}" count="${COUNT}" iflag=fullblock status=none
+                dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${SKIP}" count="${COUNT}" iflag=fullblock status=none || _rc=$?
             fi
-            echo $? > "${WORK}/r${i}.dd.rc"
-        ) | ( tee "${RFIFO}"; echo $? > "${WORK}/r${i}.tee.rc" ) \
-          | ( sha256sum > "${RSHA}"; echo $? > "${WORK}/r${i}.sha.rc" )
+            echo "${_rc}" > "${WORK}/r${i}.dd.rc"
+        ) | ( _rc=0; tee "${RFIFO}" || _rc=$?; echo "${_rc}" > "${WORK}/r${i}.tee.rc" ) \
+          | ( _rc=0; sha256sum > "${RSHA}" || _rc=$?; echo "${_rc}" > "${WORK}/r${i}.sha.rc" )
         wait "${RWCPID}"
     ) &
     RPIDS="${RPIDS} $!"
@@ -245,8 +283,8 @@ while [ "${i}" -lt "${STREAMS}" ]; do
             exit 1
         fi
     done
-    WB="$(tr -dc '0-9' < "${WORK}/w${i}.bytes" 2>/dev/null || true)"
-    RB="$(tr -dc '0-9' < "${WORK}/r${i}.bytes" 2>/dev/null || true)"
+    WB="$(cat "${WORK}/w${i}.bytes" 2>/dev/null || true)"
+    RB="$(cat "${WORK}/r${i}.bytes" 2>/dev/null || true)"
     if [ "${WB}" != "${EXPECTED_BYTES}" ] || [ "${RB}" != "${EXPECTED_BYTES}" ]; then
         echo "FAIL: stream ${i} byte count mismatch (write=${WB}, read=${RB}, expected=${EXPECTED_BYTES})" >&2
         exit 1
