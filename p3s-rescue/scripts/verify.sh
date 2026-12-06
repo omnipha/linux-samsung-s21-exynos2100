@@ -1076,14 +1076,18 @@ done
 if grep -q 'BRCM_PCIE_4389_DEVICE_ID.*0x4441' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h" \
    && grep -q 'BRCM_CC_4389_CHIP_ID.*0x4389' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h" \
    && grep -q 'BRCM_CC_4389_CHIP_ID' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c" \
+   && grep -q 'SYSMEM_SRCI_NEW_SRNB_MASK' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/chip.c" \
    && grep -q 'BRCM_PCIE_4389_DEVICE_ID' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && grep -q 'BRCMF_PCIE_BAR1_WINDOW.*0x84' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && grep -q 'brcmf_pcie_tcm_win_locked' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
+   && grep -q 'bus_if->drvr->bus_reset.func' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/core.c" \
    && grep -q 'DMA_BIT_MASK(32)' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q 'sharedram_addr + 84' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c" \
    && grep -q '0xc6000100UL' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/s2mpu.c" \
    && grep -q 'EXYNOS_S2MPU_PCIE_GEN2_IDX.*7UL' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/s2mpu.c"; then
-	ok "brcmfmac maps 14e4:4441 / BCM4389 (0x4389, RAM 0x200000, INTx, 32-bit DMA, host_cap, S2MPU idx 7)"
+	ok "brcmfmac maps 14e4:4441 / BCM4389 (0x4389, SYSMEM>=12, BAR1 win, reset_work guard, INTx, 32-bit DMA, host_cap, S2MPU idx 7)"
 else
-	bad "brcmfmac missing 14e4:4441 / BCM4389 / S2MPU / host_cap mappings"
+	bad "brcmfmac missing 14e4:4441 / BCM4389 / SYSMEM>=12 / BAR1 win / reset_work / S2MPU mappings"
 fi
 if grep -q -- '--status)' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init"; then
 	ok "p3s-pcie-init supports --status"

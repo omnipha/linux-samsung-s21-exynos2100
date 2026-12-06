@@ -202,6 +202,11 @@ struct sbsocramregs {
 #define SOCRAMREGOFFS(_f)	offsetof(struct sbsocramregs, _f)
 #define SYSMEMREGOFFS(_f)	offsetof(struct sbsocramregs, _f)
 
+#define SYSMEM_SRCI_NEW_ROMNB_MASK	0xff000000u
+#define SYSMEM_SRCI_NEW_ROMNB_SHIFT	24u
+#define SYSMEM_SRCI_NEW_SRNB_MASK	0x00ff0000u
+#define SYSMEM_SRCI_NEW_SRNB_SHIFT	16u
+
 #define ARMCR4_CAP		(0x04)
 #define ARMCR4_BANKIDX		(0x40)
 #define ARMCR4_BANKINFO		(0x44)
@@ -658,6 +663,7 @@ static u32 brcmf_chip_sysmem_ramsize(struct brcmf_core_priv *sysmem)
 {
 	u32 memsize = 0;
 	u32 coreinfo;
+	u32 nrb = 0;
 	u32 idx;
 	u32 nb;
 	u32 banksize;
@@ -666,12 +672,35 @@ static u32 brcmf_chip_sysmem_ramsize(struct brcmf_core_priv *sysmem)
 		brcmf_chip_resetcore(&sysmem->pub, 0, 0, 0);
 
 	coreinfo = brcmf_chip_core_read32(sysmem, SYSMEMREGOFFS(coreinfo));
-	nb = (coreinfo & SRCI_SRNB_MASK) >> SRCI_SRNB_SHIFT;
+	if (sysmem->pub.rev >= 12) {
+		nrb = (coreinfo & SYSMEM_SRCI_NEW_ROMNB_MASK) >>
+		      SYSMEM_SRCI_NEW_ROMNB_SHIFT;
+		nb = (coreinfo & SYSMEM_SRCI_NEW_SRNB_MASK) >>
+		     SYSMEM_SRCI_NEW_SRNB_SHIFT;
+	} else {
+		nb = (coreinfo & SRCI_SRNB_MASK) >> SRCI_SRNB_SHIFT;
+	}
 
 	for (idx = 0; idx < nb; idx++) {
-		brcmf_chip_socram_banksize(sysmem, idx, &banksize);
+		if (sysmem->pub.rev >= 12) {
+			u32 bankinfo;
+
+			/* SYSMEM rev >= 12 enumerates ROM banks before RAM banks. */
+			brcmf_chip_core_write32(sysmem, SYSMEMREGOFFS(bankidx),
+						idx + nrb);
+			udelay(10);
+			bankinfo = brcmf_chip_core_read32(sysmem,
+							  SYSMEMREGOFFS(bankinfo));
+			banksize = SOCRAM_BANKINFO_SZBASE *
+				   ((bankinfo & SOCRAM_BANKINFO_SZMASK) + 1);
+		} else {
+			brcmf_chip_socram_banksize(sysmem, idx, &banksize);
+		}
 		memsize += banksize;
 	}
+
+	brcmf_info("sysmem rev=%u coreinfo=0x%08x nrb=%u nb=%u memsize=0x%x\n",
+		   sysmem->pub.rev, coreinfo, nrb, nb, memsize);
 
 	return memsize;
 }
