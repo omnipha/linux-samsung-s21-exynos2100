@@ -33,12 +33,14 @@ setup_env() {
 	echo "0x4441" > "${d}/sys/bus/pci/devices/0000:01:00.0/device"
 	echo "up" > "${d}/sys/class/net/ncm0/operstate"
 	echo "down" > "${d}/sys/class/net/wlan0/operstate"
+	ln -s ../../../../bus/pci/drivers/brcmfmac "${d}/sys/bus/pci/devices/0000:01:00.0/driver"
 	ln -s ../../../../bus/pci/drivers/brcmfmac "${d}/sys/class/net/wlan0/device/driver"
 
 	cat > "${d}/proc/net_tcp" <<'EOF'
   sl  local_address rem_address   st
    0: 00000000:0016 00000000:0000 0A
 EOF
+	: > "${d}/proc/net_tcp6"
 	: > "${d}/dmesg.log"
 	echo "[   12.000000] brcmfmac 0000:01:00.0: Direct firmware load succeeded" > "${d}/dmesg.log"
 	: > "${d}/wlan_ip"
@@ -107,6 +109,8 @@ run_wlan() {
 	P3S_WLAN_PCI_DIR="${d}/sys/bus/pci/devices" \
 	P3S_WLAN_NET_DIR="${d}/sys/class/net" \
 	P3S_WLAN_PROC_NET_TCP="${d}/proc/net_tcp" \
+	P3S_WLAN_PROC_NET_TCP6="${d}/proc/net_tcp6" \
+	P3S_WLAN_IFACE_TIMEOUT="${P3S_WLAN_IFACE_TIMEOUT:-0}" \
 	P3S_WLAN_PCIE_INIT_CMD="${d}/bin/mock-pcie-init" \
 	P3S_WLAN_DMESG_CMD="${d}/bin/mock-dmesg" \
 	P3S_WLAN_IW_CMD="${d}/bin/mock-iw" \
@@ -221,11 +225,47 @@ else
 	bad "case 7 failed (rc=${rc}): ${out}"
 fi
 
-# Case 8: Syntax check
-if bash -n "${ACCEPT_BIN}"; then
-	ok "case 8: bash -n passed on p3s-wlan-accept.sh"
+# Case 8: Delayed wlan0 creation during async firmware load
+c8d="${TEST_TMP}/case8d"
+setup_env "${c8d}"
+rm -rf "${c8d}/sys/class/net/wlan0"
+cat > "${c8d}/bin/mock-sleep" <<EOF
+#!/bin/sh
+mkdir -p "${c8d}/sys/class/net/wlan0/device"
+echo "down" > "${c8d}/sys/class/net/wlan0/operstate"
+ln -s ../../../../bus/pci/drivers/brcmfmac "${c8d}/sys/class/net/wlan0/device/driver"
+exit 0
+EOF
+chmod 0755 "${c8d}/bin/mock-sleep"
+out=$(P3S_WLAN_IFACE_TIMEOUT=3 run_wlan "${c8d}" 2>&1)
+rc=$?
+if [ "${rc}" -eq 0 ] && printf '%s\n' "${out}" | grep -q 'RESULT=PASS'; then
+	ok "case 8d (async firmware load): delayed wlan0 creation detected within timeout"
 else
-	bad "case 8: syntax error in p3s-wlan-accept.sh"
+	bad "case 8d failed (rc=${rc}): ${out}"
+fi
+
+# Case 8e: IPv6-only sshd listener in /proc/net/tcp6
+c8e="${TEST_TMP}/case8e"
+setup_env "${c8e}"
+: > "${c8e}/proc/net_tcp"
+cat > "${c8e}/proc/net_tcp6" <<'EOF'
+  sl  local_address                         remote_address                        st
+   0: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000 0A
+EOF
+out=$(run_wlan "${c8e}" 2>&1)
+rc=$?
+if [ "${rc}" -eq 0 ] && printf '%s\n' "${out}" | grep -q 'RESULT=PASS'; then
+	ok "case 8e (IPv6 sshd socket): proc/net/tcp6 dual-stack listener accepted"
+else
+	bad "case 8e failed (rc=${rc}): ${out}"
+fi
+
+# Case 9: Syntax check
+if bash -n "${ACCEPT_BIN}"; then
+	ok "case 9: bash -n passed on p3s-wlan-accept.sh"
+else
+	bad "case 9: syntax error in p3s-wlan-accept.sh"
 fi
 
 echo "### test-wlan-accept summary: ${PASS} passed, ${FAIL} failed"

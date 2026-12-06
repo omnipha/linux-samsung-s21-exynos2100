@@ -145,12 +145,19 @@ static const struct brcmf_firmware_mapping brcmf_pcie_fwnames[] = {
 #define BRCMF_PCIE_PCIE2REG_CONFIGDATA		0x124
 #define BRCMF_PCIE_PCIE2REG_H2D_MAILBOX_0	0x140
 #define BRCMF_PCIE_PCIE2REG_H2D_MAILBOX_1	0x144
+#define BRCMF_PCIE_PCIE2REG_POWERCTL		0x1E8
 
 #define BRCMF_PCIE_64_PCIE2REG_INTMASK		0xC14
 #define BRCMF_PCIE_64_PCIE2REG_MAILBOXINT	0xC30
 #define BRCMF_PCIE_64_PCIE2REG_MAILBOXMASK	0xC34
 #define BRCMF_PCIE_64_PCIE2REG_H2D_MAILBOX_0	0xA20
 #define BRCMF_PCIE_64_PCIE2REG_H2D_MAILBOX_1	0xA24
+#define BRCMF_PCIE_64_DAR_POWERCTL		0xA0C
+
+#define BRCMF_PCIE_CFGREG_SUBSYSTEM_CTL		0x88
+#define BRCMF_PCIE_BARCOHERENTACCEN_MASK	0x300
+#define BRCMF_PCIE_SRPWR_DMN1_REQ		BIT(9)
+#define BRCMF_PCIE_SRPWR_DMN1_STAT		BIT(17)
 
 #define BRCMF_PCIE2_INTA			0x01
 #define BRCMF_PCIE2_INTB			0x02
@@ -866,10 +873,144 @@ static void brcmf_pcie_reset_device(struct brcmf_pciedev_info *devinfo)
 }
 
 
+static u32 brcmf_pcie_buscore_read32(void *ctx, u32 addr);
+static void brcmf_pcie_buscore_write32(void *ctx, u32 addr, u32 value);
+
+static void brcmf_pcie_4389_log_otp_cid(struct brcmf_pciedev_info *devinfo)
+{
+	struct brcmf_core *gci;
+	struct brcmf_core *pmu;
+	u32 raw[22];
+	u32 otp_ctl_orig;
+	u32 min_res_orig;
+	const u8 *buf;
+	size_t off = 0;
+	size_t total = sizeof(raw);
+	u8 vid0 = 0, vid1 = 0, vid_len = 0;
+	u8 btype = 0, btype_len = 0;
+	int i;
+
+	gci = brcmf_chip_get_core(devinfo->ci, BCMA_CORE_GCI);
+	pmu = brcmf_chip_get_core(devinfo->ci, BCMA_CORE_PMU);
+	if (!gci || !pmu || gci->base != 0x18010000 || pmu->base != 0x18012000)
+		return;
+
+	otp_ctl_orig = brcmf_pcie_buscore_read32(devinfo, 0x18010324);
+	min_res_orig = brcmf_pcie_buscore_read32(devinfo, 0x18012618);
+	brcmf_pcie_buscore_write32(devinfo, 0x18010324, 0x00fa0000);
+	brcmf_pcie_buscore_write32(devinfo, 0x18012618, 0x0e4fffff);
+	for (i = 0; i < ARRAY_SIZE(raw); i++)
+		raw[i] = brcmf_pcie_buscore_read32(devinfo, 0x18011058 + i * 4);
+	brcmf_pcie_buscore_write32(devinfo, 0x18010324, otp_ctl_orig);
+	brcmf_pcie_buscore_write32(devinfo, 0x18012618, min_res_orig);
+	brcmf_pcie_select_core(devinfo, BCMA_CORE_PCIE2);
+
+	buf = (const u8 *)raw;
+	if (buf[0] != 0x80) {
+		dev_info(&devinfo->pdev->dev,
+			 "BCM4389 OTP CIS header=0x%02x (no 0x80 tuple)\n",
+			 buf[0]);
+		return;
+	}
+	while (off + 2 <= total) {
+		u8 id = buf[off];
+		u8 len = buf[off + 1];
+		u8 tag;
+
+		if (id == 0xff)
+			break;
+		if (id == 0x00) {
+			off++;
+			continue;
+		}
+		if (off + 2 > total)
+			break;
+		len = buf[off + 1];
+		if (len == 0 || off + 2 + len > total)
+			break;
+		tag = buf[off + 2];
+		if (tag == 0x81 && len >= 3 && !vid_len) {
+			vid_len = len - 1;
+			vid0 = buf[off + 3];
+			vid1 = buf[off + 4];
+		} else if (tag == 0x1b && len >= 2 && !btype_len) {
+			btype_len = len - 1;
+			btype = buf[off + 3];
+		}
+		off += 2 + len;
+	}
+	dev_info(&devinfo->pdev->dev,
+		 "BCM4389 OTP CIS: vid=[%02x %02x] (len=%u) boardtype=0x%02x (len=%u)\n",
+		 vid0, vid1, vid_len, btype, btype_len);
+}
+
+static void brcmf_pcie_4389_ensure_wlbp(struct brcmf_pciedev_info *devinfo)
+{
+	struct brcmf_core *pcie2;
+	u32 pwr, dar_pwr = 0, pwr_after;
+	int i;
+
+	pcie2 = brcmf_chip_get_core(devinfo->ci, BCMA_CORE_PCIE2);
+	if (!pcie2)
+		return;
+
+	brcmf_pcie_select_core(devinfo, BCMA_CORE_PCIE2);
+	pwr = brcmf_pcie_read_reg32(devinfo, BRCMF_PCIE_PCIE2REG_POWERCTL);
+	if (!(pwr & BRCMF_PCIE_SRPWR_DMN1_REQ))
+		brcmf_pcie_write_reg32(devinfo, BRCMF_PCIE_PCIE2REG_POWERCTL,
+				       pwr | BRCMF_PCIE_SRPWR_DMN1_REQ);
+
+	if (pcie2->rev >= 64) {
+		dar_pwr = brcmf_pcie_read_reg32(devinfo,
+						BRCMF_PCIE_64_DAR_POWERCTL);
+		if (!(dar_pwr & BRCMF_PCIE_SRPWR_DMN1_REQ))
+			brcmf_pcie_write_reg32(devinfo,
+					       BRCMF_PCIE_64_DAR_POWERCTL,
+					       dar_pwr |
+					       BRCMF_PCIE_SRPWR_DMN1_REQ);
+	}
+
+	for (i = 0; i < 100; i++) {
+		pwr_after = brcmf_pcie_read_reg32(devinfo,
+						  BRCMF_PCIE_PCIE2REG_POWERCTL);
+		if (pwr_after & BRCMF_PCIE_SRPWR_DMN1_STAT)
+			break;
+		udelay(100);
+	}
+
+	dev_info(&devinfo->pdev->dev,
+		 "BCM4389 WLBP powerctl: 0x%08x->0x%08x dar=0x%08x (pcie2 rev=%u)\n",
+		 pwr, pwr_after, dar_pwr, pcie2->rev);
+}
+
 static void brcmf_pcie_attach(struct brcmf_pciedev_info *devinfo)
 {
 	struct brcmf_core *core;
 	u32 config;
+
+	/* ARM CA7 requires BAR1/BAR2 coherent access enabled in subsystem ctl. */
+	if (brcmf_chip_get_core(devinfo->ci, BCMA_CORE_ARM_CA7)) {
+		u32 sub_before = 0, sub_after = 0;
+
+		pci_read_config_dword(devinfo->pdev,
+				      BRCMF_PCIE_CFGREG_SUBSYSTEM_CTL,
+				      &sub_before);
+		pci_write_config_dword(devinfo->pdev,
+				       BRCMF_PCIE_CFGREG_SUBSYSTEM_CTL,
+				       sub_before |
+				       BRCMF_PCIE_BARCOHERENTACCEN_MASK);
+		pci_read_config_dword(devinfo->pdev,
+				      BRCMF_PCIE_CFGREG_SUBSYSTEM_CTL,
+				      &sub_after);
+		dev_info(&devinfo->pdev->dev,
+			 "CA7 coherent cfg 0x88: 0x%08x -> 0x%08x\n",
+			 sub_before, sub_after);
+	}
+
+	if (devinfo->ci->chip == BRCM_CC_4389_CHIP_ID) {
+		brcmf_pcie_4389_ensure_wlbp(devinfo);
+		brcmf_pcie_4389_log_otp_cid(devinfo);
+	}
 
 	/* BAR1 window may not be sized properly on legacy PCIE2 rev <= 13 */
 	core = brcmf_chip_get_core(devinfo->ci, BCMA_CORE_PCIE2);
@@ -1892,6 +2033,7 @@ static int brcmf_pcie_download_fw_nvram(struct brcmf_pciedev_info *devinfo,
 	u32 loop_counter;
 	int err;
 	u32 address;
+	u32 nv0_addr = 0;
 	u32 resetintr;
 
 	brcmf_dbg(PCIE, "Halt ARM.\n");
@@ -1919,6 +2061,7 @@ static int brcmf_pcie_download_fw_nvram(struct brcmf_pciedev_info *devinfo,
 		brcmf_dbg(PCIE, "Download NVRAM %s\n", devinfo->nvram_name);
 		address = devinfo->ci->rambase + devinfo->ci->ramsize -
 			  nvram_len;
+		nv0_addr = address;
 		brcmf_pcie_write_tcm(devinfo, address, nvram, nvram_len);
 		brcmf_fw_nvram_free(nvram);
 
@@ -1949,6 +2092,24 @@ static int brcmf_pcie_download_fw_nvram(struct brcmf_pciedev_info *devinfo,
 	sharedram_addr_written = brcmf_pcie_read_ram32(devinfo,
 						       devinfo->ci->ramsize -
 						       4);
+	{
+		u32 fw0_rb = brcmf_pcie_read_ram32(devinfo, 0);
+		u32 nv0_rb = (nv0_addr && nvram_len >= 4) ?
+			brcmf_pcie_read_tcm32(devinfo, nv0_addr) : 0;
+
+		if (sharedram_addr_written == 0xffffffff ||
+		    fw0_rb != resetintr) {
+			u32 win_rb = 0;
+
+			pci_read_config_dword(devinfo->pdev,
+					      BRCMF_PCIE_BAR1_WINDOW, &win_rb);
+			brcmf_err(bus,
+				  "TCM verify before ARM start: fw0=0x%08x(exp 0x%08x) nv0=0x%08x written=0x%08x bar1_size=0x%lx bar1_win=0x%x cfg_win=0x%x\n",
+				  fw0_rb, resetintr, nv0_rb,
+				  sharedram_addr_written, devinfo->bar1_size,
+				  devinfo->bar1_win, win_rb);
+		}
+	}
 	brcmf_dbg(PCIE, "Bring ARM in running state\n");
 	err = brcmf_pcie_exit_download_state(devinfo, resetintr);
 	if (err)
@@ -1964,28 +2125,41 @@ static int brcmf_pcie_download_fw_nvram(struct brcmf_pciedev_info *devinfo,
 						       4);
 		loop_counter--;
 	}
-	if (sharedram_addr == sharedram_addr_written) {
-		u32 win_rb = 0;
-
-		pci_read_config_dword(devinfo->pdev, BRCMF_PCIE_BAR1_WINDOW,
-				      &win_rb);
-		brcmf_err(bus,
-			  "FW failed to initialize (written=0x%08x bar1_win=0x%x cfg_win=0x%x)\n",
-			  sharedram_addr_written, devinfo->bar1_win, win_rb);
-		return -ENODEV;
-	}
-	if (sharedram_addr < devinfo->ci->rambase ||
+	if (sharedram_addr == sharedram_addr_written ||
+	    sharedram_addr < devinfo->ci->rambase ||
 	    sharedram_addr >= devinfo->ci->rambase + devinfo->ci->ramsize) {
 		u32 win_rb = 0;
+		u32 sub_rb = 0;
+		u32 rst_rb = brcmf_pcie_read_tcm32(devinfo, 0);
+		u32 pwr_rb = 0;
+		u32 dar_rb = 0;
+		struct brcmf_core *pcie2 = brcmf_chip_get_core(devinfo->ci,
+							       BCMA_CORE_PCIE2);
 
 		pci_read_config_dword(devinfo->pdev, BRCMF_PCIE_BAR1_WINDOW,
 				      &win_rb);
-		brcmf_err(bus,
-			  "Invalid shared RAM address 0x%08x (written=0x%08x range=0x%x..0x%x cfg_win=0x%x)\n",
-			  sharedram_addr, sharedram_addr_written,
-			  devinfo->ci->rambase,
-			  devinfo->ci->rambase + devinfo->ci->ramsize,
-			  win_rb);
+		pci_read_config_dword(devinfo->pdev,
+				      BRCMF_PCIE_CFGREG_SUBSYSTEM_CTL, &sub_rb);
+		if (pcie2) {
+			brcmf_pcie_select_core(devinfo, BCMA_CORE_PCIE2);
+			pwr_rb = brcmf_pcie_read_reg32(devinfo,
+						       BRCMF_PCIE_PCIE2REG_POWERCTL);
+			if (pcie2->rev >= 64)
+				dar_rb = brcmf_pcie_read_reg32(devinfo,
+							       BRCMF_PCIE_64_DAR_POWERCTL);
+		}
+		if (sharedram_addr == sharedram_addr_written)
+			brcmf_err(bus,
+				  "FW failed to initialize (written=0x%08x bar1_win=0x%x cfg_win=0x%x cfg88=0x%x rst0=0x%x pwr=0x%x dar=0x%x)\n",
+				  sharedram_addr_written, devinfo->bar1_win,
+				  win_rb, sub_rb, rst_rb, pwr_rb, dar_rb);
+		else
+			brcmf_err(bus,
+				  "Invalid shared RAM address 0x%08x (written=0x%08x range=0x%x..0x%x cfg_win=0x%x cfg88=0x%x rst0=0x%x pwr=0x%x dar=0x%x)\n",
+				  sharedram_addr, sharedram_addr_written,
+				  devinfo->ci->rambase,
+				  devinfo->ci->rambase + devinfo->ci->ramsize,
+				  win_rb, sub_rb, rst_rb, pwr_rb, dar_rb);
 		return -ENODEV;
 	}
 	dev_info(&devinfo->pdev->dev,

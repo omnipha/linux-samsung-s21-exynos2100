@@ -23,6 +23,7 @@ VERIFY_AUTOCONNECT=0
 RUN_PCIE_INIT=1
 SCAN_RETRIES="${P3S_WLAN_SCAN_RETRIES:-3}"
 CONNECT_TIMEOUT="${P3S_WLAN_CONNECT_TIMEOUT:-25}"
+IFACE_TIMEOUT="${P3S_WLAN_IFACE_TIMEOUT:-8}"
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -151,18 +152,41 @@ else
 	rec_pass "dmesg free of brcmfmac firmware error -2"
 fi
 
-# 4. Find wlan* netdev
-if [ -z "${IFACE}" ]; then
+# 4. Find wlan* netdev (wait briefly because brcmf_fw_get_firmwares is async)
+find_wlan_iface() {
 	for n in "${NET_DIR}"/wlan* "${NET_DIR}"/wl*; do
 		[ -e "${n}" ] || continue
 		IFACE="${n##*/}"
-		break
+		return 0
+	done
+	return 1
+}
+
+if [ -z "${IFACE}" ]; then
+	_iw=0
+	while ! find_wlan_iface && [ "${_iw}" -lt "${IFACE_TIMEOUT}" ]; do
+		DMESG_OUT=$("${DMESG_CMD}" 2>/dev/null || true)
+		if printf '%s\n' "${DMESG_OUT}" | grep -qiE 'Dongle setup failed|brcmf_fw_crashed'; then
+			break
+		fi
+		if [ -n "${PCI_DEV}" ] && [ -d "${PCI_DEV}" ] && [ ! -e "${PCI_DEV}/driver" ]; then
+			break
+		fi
+		"${SLEEP_CMD}" 1
+		_iw=$((_iw + 1))
 	done
 fi
 if [ -n "${IFACE}" ] && [ -d "${NET_DIR}/${IFACE}" ]; then
 	NET_DRV=$(readlink "${NET_DIR}/${IFACE}/device/driver" 2>/dev/null || true)
 	rec_pass "WLAN interface present: ${IFACE} (driver=${NET_DRV##*/})"
 else
+	DMESG_OUT=$("${DMESG_CMD}" 2>/dev/null || true)
+	DIAG_LINES=$(printf '%s\n' "${DMESG_OUT}" | grep -iE 'brcmf|14e4|4441|sysmem|rstvec|bar1|cfg_win|cfg88|powerctl|sharedram|host_cap|S2MPU|OTP CIS|CA7' | tail -n 15 || true)
+	if [ -n "${DIAG_LINES}" ]; then
+		printf '%s\n' "${DIAG_LINES}" | while IFS= read -r _dl; do
+			rec_info "dmesg: ${_dl}"
+		done
+	fi
 	rec_fail "wlan-iface-missing" "no wlan* interface under ${NET_DIR}"
 	check_usb_ssh "after" || true
 	echo "SUMMARY: pass=${PASS} fail=${FAIL} RESULT=FAIL"
@@ -242,11 +266,12 @@ if [ "${SCAN_ONLY}" -eq 0 ]; then
 				fi
 			fi
 
-			if [ -n "${WLAN_IP:-}" ] && [ -r "${PROC_NET_TCP}" ]; then
-				if grep -qi ':0016 ' "${PROC_NET_TCP}" 2>/dev/null; then
+			if [ -n "${WLAN_IP:-}" ] && { [ -r "${PROC_NET_TCP}" ] || [ -r "${PROC_NET_TCP6}" ]; }; then
+				if { [ -r "${PROC_NET_TCP}" ] && grep -qi ':0016 ' "${PROC_NET_TCP}" 2>/dev/null; } \
+				   || { [ -r "${PROC_NET_TCP6}" ] && grep -qi ':0016 ' "${PROC_NET_TCP6}" 2>/dev/null; }; then
 					rec_pass "sshd listening while WLAN IP ${WLAN_IP} is active (operator host can ssh rescue@${WLAN_IP})"
 				else
-					rec_fail "ssh-not-listening" "TCP port 22 not found in ${PROC_NET_TCP}"
+					rec_fail "ssh-not-listening" "TCP port 22 not found in ${PROC_NET_TCP} or ${PROC_NET_TCP6}"
 				fi
 			fi
 		fi

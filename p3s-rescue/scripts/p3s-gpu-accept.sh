@@ -85,6 +85,13 @@ PSTORE_DIR="${P3S_GPU_PSTORE_DIR:-/sys/fs/pstore}"
 CONFIGFS_DIR="${P3S_GPU_CONFIGFS:-/sys/kernel/config}"
 NET_DIR="${P3S_GPU_SYS_CLASS_NET:-/sys/class/net}"
 PROC_NET_TCP="${P3S_GPU_PROC_NET_TCP:-/proc/net/tcp}"
+if [ -n "${P3S_GPU_PROC_NET_TCP6:-}" ]; then
+	PROC_NET_TCP6="${P3S_GPU_PROC_NET_TCP6}"
+elif [ "${PROC_NET_TCP}" = "/proc/net/tcp" ]; then
+	PROC_NET_TCP6="/proc/net/tcp6"
+else
+	PROC_NET_TCP6="/dev/null"
+fi
 GREETD_CONF="${P3S_GPU_GREETD_CONF:-/etc/greetd/config.toml}"
 ENV_FILE="${P3S_GPU_ENV_FILE:-/etc/environment}"
 SESSION_WRAPPER="${P3S_GPU_SESSION_WRAPPER:-/usr/local/bin/p3s-phosh-session}"
@@ -280,7 +287,10 @@ check_usb_ssh_health() {
 
 		if [ -r "${PROC_NET_TCP}" ]; then
 			# Port 22 = 0x0016, Port 2222 = 0x08AE, TCP_LISTEN = 0A
-			ssh_ports=$(awk 'NR>1 && $4 == "0A" && ($2 ~ /:0016$/ || $2 ~ /:08AE$/) { c++ } END { print c+0 }' "${PROC_NET_TCP}" 2>/dev/null)
+			ssh_ports=$((ssh_ports + $(awk 'NR>1 && $4 == "0A" && ($2 ~ /:0016$/ || $2 ~ /:08AE$/) { c++ } END { print c+0 }' "${PROC_NET_TCP}" 2>/dev/null)))
+		fi
+		if [ -r "${PROC_NET_TCP6}" ]; then
+			ssh_ports=$((ssh_ports + $(awk 'NR>1 && $4 == "0A" && ($2 ~ /:0016$/ || $2 ~ /:08AE$/) { c++ } END { print c+0 }' "${PROC_NET_TCP6}" 2>/dev/null)))
 		fi
 		echo "ssh.listen_sockets=${ssh_ports}"
 	} >> "${out}"

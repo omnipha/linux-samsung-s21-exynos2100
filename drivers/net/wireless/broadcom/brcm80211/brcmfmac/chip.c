@@ -202,6 +202,10 @@ struct sbsocramregs {
 #define SOCRAMREGOFFS(_f)	offsetof(struct sbsocramregs, _f)
 #define SYSMEMREGOFFS(_f)	offsetof(struct sbsocramregs, _f)
 
+#define SYSMEM_SRCI_ROMNB_MASK		0x000003e0u
+#define SYSMEM_SRCI_ROMNB_SHIFT		5u
+#define SYSMEM_SRCI_SRNB_MASK		0x0000001fu
+#define SYSMEM_SRCI_SRNB_SHIFT		0u
 #define SYSMEM_SRCI_NEW_ROMNB_MASK	0xff000000u
 #define SYSMEM_SRCI_NEW_ROMNB_SHIFT	24u
 #define SYSMEM_SRCI_NEW_SRNB_MASK	0x00ff0000u
@@ -678,26 +682,20 @@ static u32 brcmf_chip_sysmem_ramsize(struct brcmf_core_priv *sysmem)
 		nb = (coreinfo & SYSMEM_SRCI_NEW_SRNB_MASK) >>
 		     SYSMEM_SRCI_NEW_SRNB_SHIFT;
 	} else {
-		/* SYSMEM rev < 12 shares SOCRAM rev >= 23's 5th SRNB bit (0x100). */
-		nb = (coreinfo & (SRCI_SRNB_MASK | SRCI_SRNB_MASK_EXT)) >>
-		     SRCI_SRNB_SHIFT;
+		/* SYSMEM rev < 12 encodes 5-bit ROMNB[9:5] and 5-bit SRNB[4:0]. */
+		nrb = (coreinfo & SYSMEM_SRCI_ROMNB_MASK) >>
+		      SYSMEM_SRCI_ROMNB_SHIFT;
+		nb = (coreinfo & SYSMEM_SRCI_SRNB_MASK) >>
+		     SYSMEM_SRCI_SRNB_SHIFT;
 	}
 
 	for (idx = 0; idx < nb; idx++) {
 		u32 bankinfo;
-		u32 bank_idx = idx;
+		u32 bank_idx = idx + nrb;
 
-		if (sysmem->pub.rev >= 12) {
-			/* SYSMEM rev >= 12 enumerates ROM banks before RAM banks. */
-			bank_idx = idx + nrb;
-			brcmf_chip_core_write32(sysmem, SYSMEMREGOFFS(bankidx),
-						bank_idx);
-		} else {
-			brcmf_chip_core_write32(sysmem, SOCRAMREGOFFS(bankidx),
-						(SOCRAM_MEMTYPE_RAM <<
-						 SOCRAM_BANKIDX_MEMTYPE_SHIFT) |
-						bank_idx);
-		}
+		/* SYSMEM enumerates ROM banks before RAM banks across all revs. */
+		brcmf_chip_core_write32(sysmem, SYSMEMREGOFFS(bankidx),
+					bank_idx);
 		udelay(10);
 		bankinfo = brcmf_chip_core_read32(sysmem,
 						  SYSMEMREGOFFS(bankinfo));
@@ -1393,14 +1391,19 @@ static inline void
 brcmf_chip_ca7_set_passive(struct brcmf_chip_priv *chip)
 {
 	struct brcmf_core *core;
+	int i;
 
 	brcmf_chip_disable_arm(chip, BCMA_CORE_ARM_CA7);
 
-	core = brcmf_chip_get_core(&chip->pub, BCMA_CORE_80211);
-	brcmf_chip_resetcore(core, D11_BCMA_IOCTL_PHYRESET |
-				   D11_BCMA_IOCTL_PHYCLOCKEN,
-			     D11_BCMA_IOCTL_PHYCLOCKEN,
-			     D11_BCMA_IOCTL_PHYCLOCKEN);
+	for (i = 0; (core = brcmf_chip_get_d11core(&chip->pub, i)); i++)
+		brcmf_chip_resetcore(core, D11_BCMA_IOCTL_PHYRESET |
+					   D11_BCMA_IOCTL_PHYCLOCKEN,
+				     D11_BCMA_IOCTL_PHYCLOCKEN,
+				     D11_BCMA_IOCTL_PHYCLOCKEN);
+
+	core = brcmf_chip_get_core(&chip->pub, BCMA_CORE_SYS_MEM);
+	if (core)
+		brcmf_chip_resetcore(core, 0, 0, 0);
 }
 
 static bool brcmf_chip_ca7_set_active(struct brcmf_chip_priv *chip, u32 rstvec)

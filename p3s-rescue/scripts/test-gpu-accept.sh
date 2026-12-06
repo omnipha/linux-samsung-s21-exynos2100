@@ -179,6 +179,7 @@ run_accept() {
 	P3S_GPU_CONFIGFS="${d}/sys/kernel/config" \
 	P3S_GPU_SYS_CLASS_NET="${d}/sys/class/net" \
 	P3S_GPU_PROC_NET_TCP="${d}/proc/net_tcp" \
+	P3S_GPU_PROC_NET_TCP6="${d}/proc/net_tcp6" \
 	P3S_GPU_GREETD_CONF="${d}/etc/greetd/config.toml" \
 	P3S_GPU_ENV_FILE="${d}/etc/environment" \
 	P3S_GPU_SESSION_WRAPPER="${d}/usr/local/bin/p3s-phosh-session" \
@@ -340,6 +341,22 @@ if [ "${rc}" -eq 0 ] && [ -s "${c10}/out/pstore/dmesg-ramoops-0" ]; then
 	ok "case 10b (--ignore-prior-pstore): prior crash archived while active run passes"
 else
 	bad "case 10b failed (rc=${rc}): ${out}"
+fi
+
+# Case 10c (positive): IPv6 sshd socket in proc/net/tcp6 passes
+c10c="${TEST_TMP}/case10c"
+setup_env "${c10c}"
+: > "${c10c}/proc/net_tcp"
+cat > "${c10c}/proc/net_tcp6" <<'EOF'
+  sl  local_address                         remote_address                        st
+   0: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000 0A
+EOF
+out=$(run_accept "${c10c}" --pm-wait-ms 0 2>&1)
+rc=$?
+if [ "${rc}" -eq 0 ] && printf '%s\n' "${out}" | grep -q 'RESULT=PASS'; then
+	ok "case 10c (positive, IPv6 sshd socket): proc/net/tcp6 dual-stack listener accepted"
+else
+	bad "case 10c failed (rc=${rc}): ${out}"
 fi
 
 # Case 11: Static syntax & embedded Python compile
