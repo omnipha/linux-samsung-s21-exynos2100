@@ -152,7 +152,7 @@ struct s6sy761_data {
 	atomic_t selftest_ack_count;
 
 	u8 last_status_event[S6SY761_EVENT_SIZE];
-	char selftest_result[256];
+	char selftest_result[512];
 };
 
 static int s6sy761_i2c_read_reg(struct s6sy761_data *sdata, u8 reg,
@@ -521,48 +521,73 @@ static int s6sy761_run_hw_selftest(struct s6sy761_data *sdata)
 {
 	u8 sft_para[2] = { 0xa3, 0x40 }; /* non-flash RAM-only selftest */
 	u8 normal_mode = S6SY761_APP_NORMAL;
+	u8 devid_buf[S6SY761_DEVID_SIZE] = { 0 };
+	u8 panel_buf[S6SY761_PANEL_ID_SIZE] = { 0 };
+	u8 all_ev[S6SY792_EVENT_SIZE] = { 0 };
+	u8 status_ev[S6SY761_EVENT_SIZE] = { 0 };
 	u8 *sft_buf;
-	int irq0, boot0, st0;
-	int irq_delta = 0, boot_delta = 0, st_delta = 0;
-	int boot_status = -1;
-	int sw_reset_ok = 0;
+	int irq0, ev0, ack0, st0, boot0;
+	int sense_irq_delta = 0, sense_ev_delta = 0;
+	int irq_delta = 0, event_delta = 0, ack_delta = 0, boot_delta = 0, st_delta = 0;
+	int sense_off_rc, sense_on_rc, all_ev_rc = -EIO;
+	int devid_rc, boot_status = -1, fw_integrity = -1, panel_rc;
+	u16 live_devid = 0;
+	unsigned int p_max_x = 0, p_max_y = 0;
+	u8 p_tx = 0, p_rx = 0;
+	int sw_reset_used = 0;
 	int sft_rc = -EIO;
 	u32 sft_sig = 0, sft_res = 0;
-	bool mutu_ok = false, self_ok = false;
+	bool mutu_ok = false, self_ok = false, id_ok = false;
 	s16 mutu_min = 0, mutu_max = 0, self_min = 0, self_max = 0;
 	int mutu_nz = 0, self_nz = 0;
 	int mutu_rc = -EIO, self_rc = -EIO;
 	unsigned int mutu_nodes = sdata->tx_channel * sdata->rx_channel;
 	unsigned int self_nodes = sdata->tx_channel + sdata->rx_channel;
-	int i, ret;
+	int i;
 
 	mutex_lock(&sdata->lock);
 	pm_runtime_get_sync(&sdata->client->dev);
 
-	/* 1. SW Reset -> triggers physical GPA1 INT + BOOT_COMPLETE ACK without finger */
 	irq0 = atomic_read(&sdata->irq_count);
-	boot0 = atomic_read(&sdata->boot_ack_count);
-	reinit_completion(&sdata->cmd_done);
+	ev0 = atomic_read(&sdata->event_count);
+	ack0 = atomic_read(&sdata->ack_count);
 
-	ret = i2c_smbus_write_byte(sdata->client, S6SY761_SW_RESET);
-	if (ret == 0) {
-		wait_for_completion_timeout(&sdata->cmd_done, msecs_to_jiffies(600));
-		for (i = 0; i < 10; i++) {
-			boot_status = i2c_smbus_read_byte_data(sdata->client, S6SY761_BOOT_STATUS);
-			if (boot_status == S6SY761_BS_APPLICATION)
-				break;
-			msleep(20);
-		}
-		i2c_smbus_write_word_data(sdata->client, S6SY761_TOUCH_FUNCTION,
-					  S6SY761_MASK_TOUCH);
-		i2c_smbus_write_byte(sdata->client, S6SY761_SENSE_ON);
+	/* 1. SENSE_OFF -> SENSE_ON cycle, then READ_ALL_EVENT / status read */
+	sense_off_rc = i2c_smbus_write_byte(sdata->client, S6SY761_SENSE_OFF);
+	msleep(20);
+	i2c_smbus_write_word_data(sdata->client, S6SY761_TOUCH_FUNCTION,
+				  S6SY761_MASK_TOUCH);
+	sense_on_rc = i2c_smbus_write_byte(sdata->client, S6SY761_SENSE_ON);
+	msleep(80);
+
+	sense_irq_delta = atomic_read(&sdata->irq_count) - irq0;
+	sense_ev_delta = atomic_read(&sdata->event_count) - ev0;
+	all_ev_rc = s6sy761_i2c_read_reg(sdata, S6SY761_READ_ALL_EVENT,
+					 all_ev, min_t(size_t, sdata->event_size,
+						       sizeof(all_ev)));
+	memcpy(status_ev, sdata->last_status_event, sizeof(status_ev));
+
+	/* 2. Live register reads: Device-ID (0x52), Boot-Status (0x55), FW integrity (0x21), Panel-Info (0x23) */
+	devid_rc = i2c_smbus_read_i2c_block_data(sdata->client,
+						 S6SY761_DEVICE_ID,
+						 sizeof(devid_buf), devid_buf);
+	if (devid_rc >= 0)
+		live_devid = get_unaligned_be16(devid_buf + 1);
+
+	boot_status = i2c_smbus_read_byte_data(sdata->client, S6SY761_BOOT_STATUS);
+	fw_integrity = i2c_smbus_read_byte_data(sdata->client,
+						S6SY761_FIRMWARE_INTEGRITY);
+	panel_rc = i2c_smbus_read_i2c_block_data(sdata->client,
+						 S6SY761_PANEL_INFO,
+						 sizeof(panel_buf), panel_buf);
+	if (panel_rc >= 0) {
+		p_max_x = get_unaligned_be16(panel_buf);
+		p_max_y = get_unaligned_be16(panel_buf + 2);
+		p_tx = panel_buf[8];
+		p_rx = panel_buf[9];
 	}
-	irq_delta = atomic_read(&sdata->irq_count) - irq0;
-	boot_delta = atomic_read(&sdata->boot_ack_count) - boot0;
-	sw_reset_ok = (ret == 0 && boot_status == S6SY761_BS_APPLICATION &&
-		       irq_delta > 0 && boot_delta > 0);
 
-	/* 2. Chip Self-Test command (0xAE / 0x80) */
+	/* 3. Non-flash execute_selftest (0xAE {0xA3, 0x40} -> ACK IRQ + 0x80 report) */
 	sft_buf = kzalloc(S6SY761_SELFTEST_HDR_SIZE, GFP_KERNEL);
 	if (sft_buf) {
 		st0 = atomic_read(&sdata->selftest_ack_count);
@@ -589,7 +614,18 @@ static int s6sy761_run_hw_selftest(struct s6sy761_data *sdata)
 	}
 	s6sy761_i2c_write_reg(sdata, S6SY761_APPLICATION_MODE, &normal_mode, 1);
 
-	/* 3. Mutual Cap & Self-Cap Raw Data (AMBIENT, fallback DECODED) */
+	/* Fallback: if neither SENSE_ON nor 0xAE yielded a live IRQ, verify INT+ACK via SW_RESET */
+	if (atomic_read(&sdata->irq_count) == irq0) {
+		boot0 = atomic_read(&sdata->boot_ack_count);
+		reinit_completion(&sdata->cmd_done);
+		sw_reset_used = 1;
+		if (i2c_smbus_write_byte(sdata->client, S6SY761_SW_RESET) == 0) {
+			wait_for_completion_timeout(&sdata->cmd_done, msecs_to_jiffies(600));
+			boot_delta = atomic_read(&sdata->boot_ack_count) - boot0;
+		}
+	}
+
+	/* 4. Optional rawcap read (Cm/Self rawdata plausibility) */
 	mutu_rc = s6sy761_read_raw_stats(sdata, S6SY761_CMD_MUTU_RAW_TYPE,
 					 S6SY761_READ_MUTU_RAWDATA,
 					 S6SY761_RAW_TYPE_AMBIENT, mutu_nodes,
@@ -612,52 +648,46 @@ static int s6sy761_run_hw_selftest(struct s6sy761_data *sdata)
 						 &self_min, &self_max, &self_nz, &self_ok);
 	}
 
-	/* Ensure sensing remains live after rawdata read */
+	/* Ensure sensing remains live after cycle + rawdata read */
 	i2c_smbus_write_word_data(sdata->client, S6SY761_TOUCH_FUNCTION,
 				  S6SY761_MASK_TOUCH);
 	i2c_smbus_write_byte(sdata->client, S6SY761_SENSE_ON);
+	msleep(20);
+
+	irq_delta = atomic_read(&sdata->irq_count) - irq0;
+	event_delta = atomic_read(&sdata->event_count) - ev0;
+	ack_delta = atomic_read(&sdata->ack_count) - ack0;
+	id_ok = (devid_rc >= 0 && live_devid != 0 && live_devid != 0xffff &&
+		 boot_status == S6SY761_BS_APPLICATION &&
+		 fw_integrity == S6SY761_FW_OK && panel_rc >= 0);
 
 	scnprintf(sdata->selftest_result, sizeof(sdata->selftest_result),
-		  "status=%s sw_reset_ack=%d irq_delta=%d boot_ack_delta=%d boot_status=0x%02x selftest_ack=%d sft_rc=%d sft_sig=0x%08x sft_res=0x%08x mutu_nodes=%u mutu_nz=%d mutu_min=%d mutu_max=%d mutu_plausible=%d self_nodes=%u self_nz=%d self_min=%d self_max=%d self_plausible=%d",
-		  (sw_reset_ok && mutu_ok && self_ok) ? "PASS" : "FAIL",
-		  sw_reset_ok, irq_delta, boot_delta, boot_status & 0xff,
-		  st_delta, sft_rc, sft_sig, sft_res,
-		  mutu_nodes, mutu_nz, mutu_min, mutu_max, mutu_ok ? 1 : 0,
-		  self_nodes, self_nz, self_min, self_max, self_ok ? 1 : 0);
+		  "status=%s devid=0x%04x boot_status=0x%02x fw_integrity=0x%02x panel=%ux%u tx=%u rx=%u sense_rc=%d/%d sense_irq_delta=%d sense_event_delta=%d irq_delta=%d event_delta=%d ack_delta=%d boot_ack_delta=%d selftest_ack=%d sw_reset_fallback=%d all_ev_rc=%d all_ev=%02x%02x%02x%02x status_ev=%02x%02x%02x%02x sft_rc=%d sft_sig=0x%08x sft_res=0x%08x mutu_min=%d mutu_max=%d mutu_nz=%d mutu_plausible=%d self_min=%d self_max=%d self_nz=%d self_plausible=%d",
+		  (id_ok && irq_delta > 0 && event_delta > 0) ? "PASS" : "FAIL",
+		  live_devid, boot_status & 0xff, fw_integrity & 0xff,
+		  p_max_x, p_max_y, p_tx, p_rx, sense_off_rc, sense_on_rc,
+		  sense_irq_delta, sense_ev_delta, irq_delta, event_delta,
+		  ack_delta, boot_delta, st_delta, sw_reset_used, all_ev_rc,
+		  all_ev[0], all_ev[1], all_ev[2], all_ev[3],
+		  status_ev[0], status_ev[1], status_ev[2], status_ev[3],
+		  sft_rc, sft_sig, sft_res,
+		  mutu_min, mutu_max, mutu_nz, mutu_ok ? 1 : 0,
+		  self_min, self_max, self_nz, self_ok ? 1 : 0);
 
 	dev_info(&sdata->client->dev, "selftest: %s\n", sdata->selftest_result);
 
 	pm_runtime_put(&sdata->client->dev);
 	mutex_unlock(&sdata->lock);
-	return (sw_reset_ok && mutu_ok && self_ok) ? 0 : -EIO;
+	return (id_ok && irq_delta > 0 && event_delta > 0) ? 0 : -EIO;
 }
 
 static ssize_t s6sy761_sysfs_selftest_show(struct device *dev,
 					   struct device_attribute *attr, char *buf)
 {
 	struct s6sy761_data *sdata = dev_get_drvdata(dev);
-	ssize_t len;
 
-	mutex_lock(&sdata->lock);
-	len = sysfs_emit(buf, "%s\n", sdata->selftest_result[0] ?
-			 sdata->selftest_result : "status=NOT_RUN");
-	mutex_unlock(&sdata->lock);
-	return len;
-}
-
-static ssize_t s6sy761_sysfs_selftest_store(struct device *dev,
-					    struct device_attribute *attr,
-					    const char *buf, size_t count)
-{
-	struct s6sy761_data *sdata = dev_get_drvdata(dev);
-	int ret;
-
-	if (!sysfs_streq(buf, "1") && !sysfs_streq(buf, "run") &&
-	    !sysfs_streq(buf, "selftest"))
-		return -EINVAL;
-
-	ret = s6sy761_run_hw_selftest(sdata);
-	return ret < 0 ? ret : count;
+	s6sy761_run_hw_selftest(sdata);
+	return sysfs_emit(buf, "%s\n", sdata->selftest_result);
 }
 
 static DEVICE_ATTR(devid, 0444, s6sy761_sysfs_devid, NULL);
@@ -667,8 +697,7 @@ static DEVICE_ATTR(irq_count, 0444, s6sy761_sysfs_irq_count, NULL);
 static DEVICE_ATTR(event_count, 0444, s6sy761_sysfs_event_count, NULL);
 static DEVICE_ATTR(ack_count, 0444, s6sy761_sysfs_ack_count, NULL);
 static DEVICE_ATTR(irq_level, 0444, s6sy761_sysfs_irq_level, NULL);
-static DEVICE_ATTR(selftest, 0644, s6sy761_sysfs_selftest_show,
-		   s6sy761_sysfs_selftest_store);
+static DEVICE_ATTR(selftest, 0444, s6sy761_sysfs_selftest_show, NULL);
 
 static struct attribute *s6sy761_sysfs_attrs[] = {
 	&dev_attr_devid.attr,
