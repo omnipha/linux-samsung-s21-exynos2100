@@ -1,11 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0
-# Sync storage and request reboot.
-echo "p3s-reboot-recovery: syncing and requesting reboot..."
-sync
+# Sync storage, set Samsung PMU recovery reboot magic (0x12345604 at
+# 0x1586080c), and force immediate reboot.
+set -e
 
-if command -v reboot >/dev/null 2>&1; then
-    reboot recovery 2>/dev/null || reboot -f 2>/dev/null || busybox reboot -f
-else
-    echo b > /proc/sysrq-trigger
-fi
+echo "p3s-reboot-recovery: syncing and rebooting to recovery..."
+sync
+devmem 0x1586080c 32 0x12345604
+exec busybox reboot -f
