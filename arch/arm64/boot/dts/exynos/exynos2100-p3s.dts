@@ -73,6 +73,21 @@
 	};
 
 	/*
+	 * No regulator-boot-on / regulator-always-on: WL_REG_ON (gpp12-2)
+	 * stays LOW at boot until the Exynos2100 PCIe0 driver's post-SSH
+	 * stage 1 explicitly enables vpcie-supply.
+	 */
+	wlan_power: regulator-wlan {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan-enable";
+		gpio = <&gpp12 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <200000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cfg_wlanen>;
+	};
+
+	/*
 	 * 12 GiB DRAM map as populated by sboot on SM-G998B (mb011).
 	 * Low 2 GiB (0x80000000..0xffffffff) minus secure carveouts;
 	 * High 10 GiB (0x880000000..0xaffffffff) in 512 MiB banks.
@@ -390,6 +405,28 @@
 &ufs {
 	vcc-supply = <&ufs_vcc>;
 	limit-hs-gear = <3>;
+	status = "okay";
+};
+
+&pinctrl_peric1 {
+	cfg_wlanen: cfg-wlanen-pins {
+		samsung,pins = "gpp12-2";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <3>;
+	};
+};
+
+/*
+ * Omit "default" pinctrl state so pinctrl_bind_pins() does not drive
+ * pcie0_perst (gpf0-1 OUTPUT) or touch pcie0_clkreq (gpf0-0) at boot;
+ * pci-exynos selects "active" only on explicit post-SSH stage 2.
+ */
+&pcie_0 {
+	reset-gpios = <&gpf0 1 GPIO_ACTIVE_LOW>;
+	pinctrl-names = "active";
+	pinctrl-0 = <&pcie0_clkreq &pcie0_perst>;
+	vpcie-supply = <&wlan_power>;
 	status = "okay";
 };
 

@@ -101,6 +101,8 @@ try_switch_root() {
     _label_want="${P3S_ROOTFS_LABEL:-p3s-root}"
     _src_gadget_init="${P3S_GADGET_INIT_SRC:-/usr/sbin/p3s-gadget-init}"
     _src_gadget_link="${P3S_GADGET_LINK_SRC:-/etc/systemd/network/10-gadget.link}"
+    _src_pcie_init="${P3S_PCIE_INIT_SRC:-/usr/sbin/p3s-pcie-init}"
+    _src_pcie_lib="${P3S_PCIE_LIB_SRC:-/usr/lib/p3s-pcie.sh}"
     _elapsed=0
     _found=0
     _target=""
@@ -166,6 +168,16 @@ try_switch_root() {
                 cp -f "${_src_gadget_link}" "${_newroot}/etc/systemd/network/10-gadget.link" 2>/dev/null || true
                 chmod 0644 "${_newroot}/etc/systemd/network/10-gadget.link" 2>/dev/null || true
             fi
+        fi
+        if [ -f "${_src_pcie_init}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-pcie-init into rootfs"
+            cp -f "${_src_pcie_init}" "${_newroot}/usr/sbin/p3s-pcie-init" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-pcie-init" 2>/dev/null || true
+        fi
+        if [ -f "${_src_pcie_lib}" ] && [ -d "${_newroot}/usr/lib" ]; then
+            log "switch_root: syncing /usr/lib/p3s-pcie.sh into rootfs"
+            cp -f "${_src_pcie_lib}" "${_newroot}/usr/lib/p3s-pcie.sh" 2>/dev/null || true
+            chmod 0644 "${_newroot}/usr/lib/p3s-pcie.sh" 2>/dev/null || true
         fi
 
         log "switch_root: stopping rescue daemons before handing console/USB to rootfs..."
@@ -395,6 +407,21 @@ if [ "${GADGET_STATUS}" = "0" ]; then
         p3s-blockmap >/dev/kmsg 2>&1 || true
         [ -e /dev/block/by-name/boot ] && BLOCKMAP_MAPPED=1
     fi
+fi
+
+# Post-USB-SSH bounded activation of Exynos2100 PCIe0 stages (issue #52).
+# Opt-in via RESCUE_PCIE_AUTO="1" in /etc/rescue.conf; USB gadget and dropbear
+# SSH are already up, so any PCIe failure stops visibly without losing SSH.
+if [ "${RESCUE_PCIE_AUTO:-0}" = "1" ] && [ -x /usr/sbin/p3s-pcie-init ]; then
+    log "pcie: starting post-USB-SSH PCIe0 activation (target=${RESCUE_PCIE_TARGET:-6}, timeout=${RESCUE_PCIE_TIMEOUT:-15}s)"
+    if timeout "${RESCUE_PCIE_TIMEOUT:-15}" /usr/sbin/p3s-pcie-init --target "${RESCUE_PCIE_TARGET:-6}"; then
+        log "pcie: post-USB-SSH PCIe0 activation succeeded"
+    else
+        _pcie_rc=$?
+        log "pcie: post-USB-SSH PCIe0 activation failed (rc=${_pcie_rc}); rescue USB/SSH unaffected"
+    fi
+else
+    log "pcie: automatic post-USB-SSH activation skipped (RESCUE_PCIE_AUTO=${RESCUE_PCIE_AUTO:-0}; run p3s-pcie-init post-SSH)"
 fi
 
 if [ "${BOOT_MODE}" = "rootfs" ] || [ -f /run/go-rootfs ]; then

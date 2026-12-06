@@ -216,7 +216,7 @@
 
 	soc: soc@0 {
 		compatible = "simple-bus";
-		ranges = <0x0 0x0 0x0 0x20000000>;
+		ranges = <0x0 0x0 0x0 0x21000000>;
 		#address-cells = <1>;
 		#size-cells = <1>;
 
@@ -509,6 +509,20 @@
 				samsung,pin-pud = <0>;
 				samsung,pin-drv = <1>;
 			};
+
+			pcie0_clkreq: pcie0-clkreq-pins {
+				samsung,pins = "gpf0-0";
+				samsung,pin-function = <2>;
+				samsung,pin-pud = <3>;
+				samsung,pin-drv = <3>;
+			};
+
+			pcie0_perst: pcie0-perst-pins {
+				samsung,pins = "gpf0-1";
+				samsung,pin-function = <1>;
+				samsung,pin-pud = <0>;
+				samsung,pin-drv = <3>;
+			};
 		};
 
 		ufs_phy: phy@13104000 {
@@ -540,6 +554,39 @@
 			phy-names = "ufs-phy";
 			samsung,sysreg = <&sysreg_hsi1 0x700>;
 			dma-coherent;
+			status = "disabled";
+		};
+
+		pcie_0: pcie@113b0000 {
+			compatible = "samsung,exynos2100-pcie";
+			reg = <0x113b0000 0x1000>,
+			      <0x113e0000 0x1000>,
+			      <0x113f0000 0x1000>,
+			      <0x113d0000 0x01fc>,
+			      <0x20ffe000 0x2000>,
+			      <0x11000000 0x4000>;
+			reg-names = "elbi", "phy", "dbi", "pcs", "config", "cmu";
+			interrupts = <GIC_SPI 357 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "pcie";
+			#interrupt-cells = <1>;
+			interrupt-map-mask = <0x0 0x0 0x0 0x0>;
+			interrupt-map = <0x0 0x0 0x0 0x0
+					 &gic GIC_SPI 357 IRQ_TYPE_LEVEL_HIGH>;
+			#address-cells = <3>;
+			#size-cells = <2>;
+			device_type = "pci";
+			linux,pci-domain = <0>;
+			bus-range = <0x00 0xff>;
+			ranges = <0x82000000 0x0 0x20000000
+				  0x20000000
+				  0x0 0x00ff0000>;
+			num-lanes = <1>;
+			max-link-speed = <1>;
+			clocks = <&cmu_top CLK_GOUT_CMU_HSI1_BUS>,
+				 <&cmu_top CLK_GOUT_CMU_HSI1_PCIE>;
+			clock-names = "bus", "pcie";
+			samsung,sysreg = <&sysreg_hsi1>;
+			samsung,pmu = <&pmu_system_controller>;
 			status = "disabled";
 		};
 

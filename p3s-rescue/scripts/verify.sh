@@ -114,10 +114,10 @@ CPIO_DIR=$(mktemp -d)
 (cd "${CPIO_DIR}" && gzip -dc "${INITRAMFS}" | cpio -idm --no-absolute-filenames >/dev/null 2>&1)
 for f in init bin/busybox bin/insmod bin/lsmod bin/mktemp bin/mkfifo sbin/switch_root \
          sbin/e2fsck sbin/fsck.ext4 usr/sbin/dropbear usr/bin/dropbearkey usr/bin/sudo \
-         usr/lib/p3s-gadget.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
+         usr/lib/p3s-gadget.sh usr/lib/p3s-pcie.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
          usr/bin/rescue-telnet usr/sbin/p3s-blockmap usr/sbin/p3s-flash-boot \
          usr/sbin/p3s-ufs-stress usr/sbin/p3s-reboot-recovery usr/sbin/p3s-find-userdata \
-         usr/sbin/p3s-gadget-init usr/sbin/p3s-go-rootfs usr/sbin/p3s-flash-rootfs \
+         usr/sbin/p3s-gadget-init usr/sbin/p3s-pcie-init usr/sbin/p3s-go-rootfs usr/sbin/p3s-flash-rootfs \
          etc/rescue.conf etc/e2fsck.conf etc/sudoers etc/systemd/network/10-gadget.link \
          lib/modules/p3s/phy-exynos-ufs.ko lib/modules/p3s/ufshcd-core.ko \
          lib/modules/p3s/ufshcd-pltfrm.ko lib/modules/p3s/ufs-exynos.ko; do
@@ -831,7 +831,7 @@ fi
 
 SW_SIM=$(mktemp -d)
 mkdir -p "${SW_SIM}/bin" "${SW_SIM}/run" "${SW_SIM}/dev" "${SW_SIM}/proc" "${SW_SIM}/sys/class/block/sda34" "${SW_SIM}/sys/class/graphics/fb0" \
-         "${SW_SIM}/newroot/lib/systemd" "${SW_SIM}/newroot/usr/sbin" "${SW_SIM}/newroot/etc/systemd/network" \
+         "${SW_SIM}/newroot/lib/systemd" "${SW_SIM}/newroot/usr/sbin" "${SW_SIM}/newroot/usr/lib" "${SW_SIM}/newroot/etc/systemd/network" \
          "${SW_SIM}/cfg/usb_gadget/p3s/functions/ncm.usb0" "${SW_SIM}/net/ncm0"
 printf '1\n' > "${SW_SIM}/sys/class/graphics/fb0/blank"
 printf 'ncm0\n' > "${SW_SIM}/cfg/usb_gadget/p3s/functions/ncm.usb0/ifname"
@@ -913,6 +913,8 @@ if (
 	export P3S_SWITCH_ROOT_CMD="${SW_SIM}/bin/switch_root"
 	export P3S_GADGET_INIT_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-gadget-init"
 	export P3S_GADGET_LINK_SRC="${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link"
+	export P3S_PCIE_INIT_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init"
+	export P3S_PCIE_LIB_SRC="${RESCUE_DIR}/initramfs/usr/lib/p3s-pcie.sh"
 	export P3S_SWITCH_ROOT_TIMEOUT=2 P3S_SWITCH_SLEEP=0 P3S_LOG="${SW_SIM}/sw.log"
 	${SH_BIN} -c '. "'"${RESCUE_DIR}"'/initramfs/init"; try_switch_root'
 ) && grep -q "e2fsck -p ${SW_SIM}/dev/sda34" "${SW_SIM}/calls.log" \
@@ -921,12 +923,40 @@ if (
   && grep -q "switch_root -c /dev/console ${SW_SIM}/newroot /sbin/init" "${SW_SIM}/calls.log" \
   && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gadget-init" "${SW_SIM}/newroot/usr/sbin/p3s-gadget-init" \
   && cmp -s "${RESCUE_DIR}/initramfs/etc/systemd/network/10-gadget.link" "${SW_SIM}/newroot/etc/systemd/network/10-gadget.link" \
+  && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init" "${SW_SIM}/newroot/usr/sbin/p3s-pcie-init" \
+  && cmp -s "${RESCUE_DIR}/initramfs/usr/lib/p3s-pcie.sh" "${SW_SIM}/newroot/usr/lib/p3s-pcie.sh" \
   && [ "$(cat "${SW_SIM}/sys/class/graphics/fb0/blank")" = "0" ]; then
-	ok "try_switch_root checks p3s-root, syncs gadget unit/link, unblanks fb0, moves mounts, and execs switch_root"
+	ok "try_switch_root checks p3s-root, syncs gadget+pcie helpers, unblanks fb0, moves mounts, and execs switch_root"
 else
 	bad "try_switch_root positive simulation failed"
 fi
 rm -rf "${SW_SIM}"
+
+section "Exynos2100 PCIe0 staged bring-up (#52)"
+for sym in CONFIG_PCI CONFIG_PCI_MSI CONFIG_PCIEPORTBUS CONFIG_PCI_EXYNOS; do
+	require_cfg "${sym#CONFIG_}" y
+done
+for node in 'pcie@113b0000' 'samsung,exynos2100-pcie' 'regulator-wlan' \
+	    'pcie0-clkreq-pins' 'pcie0-perst-pins' 'cfg-wlanen-pins' \
+	    '0x21000000'; do
+	if grep -q "${node}" "${OUTDIR}/verify-dtb.dts"; then
+		ok "DTB has ${node}"
+	else
+		bad "DTB missing ${node}"
+	fi
+done
+for sym in exynos_pcie_probe dw_pcie_host_scan_bus dw_pcie_host_finish_probe dw_pcie_host_bind_endpoints; do
+	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
+		ok "vmlinux has ${sym}"
+	else
+		bad "vmlinux missing ${sym}"
+	fi
+done
+if "${SCRIPT_DIR}/test-pcie-init.sh" "${OUTDIR}" >/dev/null 2>&1; then
+	ok "test-pcie-init.sh passed against built output (${OUTDIR})"
+else
+	bad "test-pcie-init.sh failed against built output (${OUTDIR})"
+fi
 
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"

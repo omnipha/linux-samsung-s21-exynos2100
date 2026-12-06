@@ -37,6 +37,7 @@
 #define CLK_CON_MUX_MUX_CLKCMU_DPUF0_ALT			0x1064
 #define CLK_CON_MUX_MUX_CLKCMU_HSI0_BUS				0x1078
 #define CLK_CON_MUX_MUX_CLKCMU_HSI1_BUS				0x1088
+#define CLK_CON_MUX_MUX_CLKCMU_HSI1_PCIE			0x1090
 #define CLK_CON_MUX_MUX_CLKCMU_DPUB				0x10b4
 #define CLK_CON_MUX_MUX_CLKCMU_PERIC0_BUS			0x10cc
 #define CLK_CON_MUX_MUX_CLKCMU_PERIC0_IP0			0x10d0
@@ -49,6 +50,7 @@
 
 #define CLK_CON_DIV_CLKCMU_HSI0_BUS				0x1870
 #define CLK_CON_DIV_CLKCMU_HSI1_BUS				0x1880
+#define CLK_CON_DIV_CLKCMU_HSI1_PCIE				0x1888
 #define CLK_CON_DIV_CLKCMU_HSI0_DPGTC				0x188c
 #define CLK_CON_DIV_CLKCMU_HSI0_USB31DRD			0x1898
 #define CLK_CON_DIV_CLKCMU_PERIC0_BUS				0x18c4
@@ -66,6 +68,7 @@
 #define CLK_CON_GAT_GATE_CLKCMU_HSI0_BUS			0x207c
 #define CLK_CON_GAT_GATE_CLKCMU_HSI1_BUS			0x208c
 #define CLK_CON_GAT_GATE_CLKCMU_DPUB				0x2090
+#define CLK_CON_GAT_GATE_CLKCMU_HSI1_PCIE			0x2094
 #define CLK_CON_GAT_GATE_CLKCMU_DPUB_BUS			0x2098
 #define CLK_CON_GAT_GATE_CLKCMU_PERIC0_BUS			0x20cc
 #define CLK_CON_GAT_GATE_CLKCMU_PERIC0_IP0			0x20d0
@@ -94,6 +97,7 @@ static const unsigned long top_clk_regs[] __initconst = {
 	CLK_CON_MUX_MUX_CLKCMU_DPUF0_ALT,
 	CLK_CON_MUX_MUX_CLKCMU_HSI0_BUS,
 	CLK_CON_MUX_MUX_CLKCMU_HSI1_BUS,
+	CLK_CON_MUX_MUX_CLKCMU_HSI1_PCIE,
 	CLK_CON_MUX_MUX_CLKCMU_DPUB,
 	CLK_CON_MUX_MUX_CLKCMU_PERIC0_BUS,
 	CLK_CON_MUX_MUX_CLKCMU_PERIC0_IP0,
@@ -105,6 +109,7 @@ static const unsigned long top_clk_regs[] __initconst = {
 	CLK_CON_MUX_MUX_CLKCMU_HSI1_UFS_EMBD,
 	CLK_CON_DIV_CLKCMU_HSI0_BUS,
 	CLK_CON_DIV_CLKCMU_HSI1_BUS,
+	CLK_CON_DIV_CLKCMU_HSI1_PCIE,
 	CLK_CON_DIV_CLKCMU_HSI0_DPGTC,
 	CLK_CON_DIV_CLKCMU_HSI0_USB31DRD,
 	CLK_CON_DIV_CLKCMU_PERIC0_BUS,
@@ -121,6 +126,7 @@ static const unsigned long top_clk_regs[] __initconst = {
 	CLK_CON_GAT_GATE_CLKCMU_HSI0_BUS,
 	CLK_CON_GAT_GATE_CLKCMU_HSI1_BUS,
 	CLK_CON_GAT_GATE_CLKCMU_DPUB,
+	CLK_CON_GAT_GATE_CLKCMU_HSI1_PCIE,
 	CLK_CON_GAT_GATE_CLKCMU_DPUB_BUS,
 	CLK_CON_GAT_GATE_CLKCMU_PERIC0_BUS,
 	CLK_CON_GAT_GATE_CLKCMU_PERIC0_IP0,
@@ -155,6 +161,8 @@ static const struct samsung_fixed_factor_clock top_fixed_factor_clks[] __initcon
 		"fout_shared2_pll", 1, 2, 0),
 	FFACTOR(CLK_FOUT_SHARED4_DIV2, "fout_shared4_div2",
 		"fout_shared4_pll", 1, 2, 0),
+	FFACTOR(CLK_DOUT_CMU_HSI1_PCIE, "dout_cmu_hsi1_pcie",
+		"gout_cmu_hsi1_pcie", 1, 8, 0),
 };
 
 PNAME(mout_cmu_peric0_bus_p) = { "fout_shared0_div2", "fout_shared2_div2" };
@@ -167,6 +175,7 @@ PNAME(mout_cmu_hsi_ip_p) = {
 	"oscclk", "fout_shared0_div2",
 	"fout_shared2_div2", "fout_shared4_div2",
 };
+PNAME(mout_cmu_hsi1_pcie_p) = { "oscclk", "fout_shared2_pll" };
 PNAME(mout_cmu_dpu_p) = {
 	"fout_shared3_pll", "fout_shared4_pll",
 	"fout_shared0_div2", "fout_shared1_div2",
@@ -197,6 +206,8 @@ static const struct samsung_mux_clock top_mux_clks[] __initconst = {
 	    mout_cmu_peric_ip_p, CLK_CON_MUX_MUX_CLKCMU_HSI1_BUS, 0, 2),
 	MUX(CLK_MOUT_CMU_HSI1_UFS_EMBD, "mout_cmu_hsi1_ufs_embd",
 	    mout_cmu_hsi_ip_p, CLK_CON_MUX_MUX_CLKCMU_HSI1_UFS_EMBD, 0, 2),
+	MUX(CLK_MOUT_CMU_HSI1_PCIE, "mout_cmu_hsi1_pcie",
+	    mout_cmu_hsi1_pcie_p, CLK_CON_MUX_MUX_CLKCMU_HSI1_PCIE, 0, 1),
 	MUX(CLK_MOUT_CMU_DPUB, "mout_cmu_dpub",
 	    mout_cmu_dpu_p, CLK_CON_MUX_MUX_CLKCMU_DPUB, 0, 2),
 	MUX(CLK_MOUT_CMU_DPUB_ALT, "mout_cmu_dpub_alt",
@@ -240,6 +251,9 @@ static const struct samsung_gate_clock top_gate_clks[] __initconst = {
 	GATE(CLK_GOUT_CMU_HSI1_UFS_EMBD, "gout_cmu_hsi1_ufs_embd",
 	     "mout_cmu_hsi1_ufs_embd", CLK_CON_GAT_GATE_CLKCMU_HSI1_UFS_EMBD,
 	     21, CLK_IS_CRITICAL | CLK_SET_RATE_PARENT, 0),
+	GATE(CLK_GOUT_CMU_HSI1_PCIE, "gout_cmu_hsi1_pcie",
+	     "mout_cmu_hsi1_pcie", CLK_CON_GAT_GATE_CLKCMU_HSI1_PCIE,
+	     21, CLK_SET_RATE_PARENT, 0),
 	/* Keep DECON/DPUF0 scanout feeds on when clk_ignore_unused is retired. */
 	GATE(CLK_GOUT_CMU_DPUB, "gout_cmu_dpub",
 	     "mout_cmu_dpub", CLK_CON_GAT_GATE_CLKCMU_DPUB, 21,
@@ -284,7 +298,7 @@ static const struct samsung_div_clock top_div_clks[] __initconst = {
 	    "gout_cmu_dpuf0_bus", CLK_CON_DIV_DIV_CLKCMU_DPUF0_ALT, 0, 4),
 };
 
-#define TOP_NR_CLKS			(CLK_DOUT_CMU_DPUF0_ALT + 1)
+#define TOP_NR_CLKS			(CLK_DOUT_CMU_HSI1_PCIE + 1)
 
 static const struct samsung_cmu_info top_cmu_info __initconst = {
 	.pll_clks		= top_pll_clks,
