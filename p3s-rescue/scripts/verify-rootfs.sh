@@ -165,6 +165,12 @@ else
     bad "Pixman/Cairo software environment missing in /etc/environment or /etc/environment.d/"
 fi
 if [ -s "${MNT}/etc/dconf/db/local" ] \
+   && grep -q "idle-delay=uint32 0" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
+   && grep -q "idle-dim=false" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
+   && grep -q "sleep-inactive-ac-type='nothing'" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
+   && grep -q "require-unlock=false" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
+   && [ -s "${MNT}/usr/share/backgrounds/gnome/blobs-d.svg" ] \
+   && [ -s "${MNT}/usr/share/backgrounds/gnome/blobs-l.svg" ] \
    && grep -q "xwayland = false" "${MNT}/etc/phosh/phoc.ini" \
    && grep -q "mode = 1440x3200" "${MNT}/etc/phosh/phoc.ini" \
    && grep -q "disable-lock-screen=true" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
@@ -172,9 +178,9 @@ if [ -s "${MNT}/etc/dconf/db/local" ] \
    && grep -q "idle-activation-enabled=false" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
    && grep -q "Exec=/usr/libexec/phosh --unlocked" "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop" \
    && grep -q "ExecStart=/usr/libexec/phosh --unlocked" "${MNT}/etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf"; then
-    ok "Phosh configured for 1440x3200, compiled dconf local db, and unlocked systemd user service"
+    ok "Phosh configured for 1440x3200, gnome-backgrounds, compiled dconf local db (no-idle/no-dim), and unlocked systemd user service"
 else
-    bad "Phosh mode, dconf db, or unlocked lockscreen override invalid"
+    bad "Phosh mode, backgrounds, dconf db, or unlocked lockscreen override invalid"
 fi
 if command -v qemu-aarch64 >/dev/null 2>&1; then
     if QEMU_LD_PREFIX="${MNT}" qemu-aarch64 "${MNT}/usr/bin/glib-compile-schemas" --strict --dry-run "${MNT}/usr/share/glib-2.0/schemas" >/dev/null 2>&1; then

@@ -96,7 +96,7 @@ else
         systemd systemd-sysv udev dbus-broker dconf-cli
         sudo openssh-server ca-certificates curl nano less procps psmisc iproute2 e2fsprogs python3 libglib2.0-bin
         # Display & Phosh
-        phosh phoc squeekboard phosh-mobile-tweaks gnome-session-bin gnome-settings-daemon greetd librsvg2-common
+        phosh phoc squeekboard phosh-mobile-tweaks gnome-session-bin gnome-settings-daemon greetd librsvg2-common gnome-backgrounds
         # Mesa & GPU & Input
         libgl1-mesa-dri libegl-mesa0 libgles2 mesa-utils mesa-utils-bin libinput-bin libinput-tools grim wlr-randr
         # Networking & Wi-Fi & Bluetooth & Time
@@ -420,6 +420,17 @@ idle-delay=uint32 0
 
 [org/gnome/desktop/lockdown]
 disable-lock-screen=true
+
+[sm/puri/phosh/lockscreen]
+require-unlock=false
+
+[org/gnome/settings-daemon/plugins/power]
+idle-dim=false
+power-button-action='nothing'
+sleep-inactive-ac-type='nothing'
+sleep-inactive-ac-timeout=0
+sleep-inactive-battery-type='nothing'
+sleep-inactive-battery-timeout=0
 EOF
 sudo -n chmod 0644 "${MNT}/etc/dconf/profile/user" "${MNT}/etc/dconf/db/local.d/00-no-lock"
 
