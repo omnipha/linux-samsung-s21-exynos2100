@@ -189,7 +189,7 @@ kill killall pidof ps top setsid cttyhack telnet telnetd udhcpc udhcpd nc \
 netstat sysctl login passwd printf test chmod chown stat dd tar gzip gunzip \
 uname env date echo expr find xargs tee touch which timeout od nproc \
 id whoami groups sha256sum readlink basename sync blockdev df wc reboot devmem \
-switch_root findfs"
+insmod lsmod rmmod switch_root findfs"
 for a in ${APPLETS}; do
 	ln -sf /bin/busybox "${ROOT}/bin/${a}"
 done
@@ -232,6 +232,47 @@ else
 	echo "NOTE: no P3S_AUTHORIZED_KEYS given; dropbear will not start until authorized_keys is supplied" | tee -a "${LOG}"
 fi
 
+SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "${REPO_DIR}" log -1 --format=%ct 2>/dev/null || echo 1796494800)}"
+echo "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" | tee -a "${LOG}"
+
+export KBUILD_BUILD_VERSION=1
+export KBUILD_BUILD_TIMESTAMP="${SOURCE_DATE_EPOCH}"
+export KBUILD_BUILD_USER="p3s-rescue"
+export KBUILD_BUILD_HOST="p3s-rescue"
+export LOCALVERSION=""
+
+step "configuring kernel and building UFS/PHY modules"
+KBUILD="${OUTDIR}/kbuild"
+mkdir -p "${KBUILD}"
+run "make ${DEFCONFIG}" make -C "${REPO_DIR}" O="${KBUILD}" \
+	ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- "${DEFCONFIG}"
+run "scripts/config --set-str INITRAMFS_SOURCE (empty for modules pass)" \
+	"${REPO_DIR}/scripts/config" --file "${KBUILD}/.config" \
+	--set-str INITRAMFS_SOURCE ""
+run "make olddefconfig (modules pass)" make -C "${REPO_DIR}" O="${KBUILD}" \
+	ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+run "make vmlinux modules" make -C "${REPO_DIR}" O="${KBUILD}" \
+	ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"${JOBS}" vmlinux modules
+
+mkdir -p "${ROOT}/lib/modules/p3s"
+UFS_MOD_PATHS="
+drivers/phy/samsung/phy-exynos-ufs.ko
+drivers/ufs/core/ufshcd-core.ko
+drivers/ufs/host/ufshcd-pltfrm.ko
+drivers/ufs/host/ufs-exynos.ko
+"
+for rel in ${UFS_MOD_PATHS}; do
+	src="${KBUILD}/${rel}"
+	dst="${ROOT}/lib/modules/p3s/$(basename "${rel}")"
+	if [ ! -f "${src}" ]; then
+		echo "missing built module: ${src}" >&2
+		exit 1
+	fi
+	cp "${src}" "${dst}"
+	aarch64-linux-gnu-strip --strip-debug "${dst}"
+	echo "staged module: ${dst} ($(stat -c %s "${dst}") B)" | tee -a "${LOG}"
+done
+
 step "generating initramfs cpio list"
 LIST="${WORK}/cpio.list"
 {
@@ -244,6 +285,8 @@ LIST="${WORK}/cpio.list"
 	echo "dir /usr/lib/security 0755 0 0"
 	echo "dir /usr/sbin 0755 0 0"
 	echo "dir /lib 0755 0 0"
+	echo "dir /lib/modules 0755 0 0"
+	echo "dir /lib/modules/p3s 0755 0 0"
 	echo "dir /etc 0755 0 0"
 	echo "dir /etc/sudoers.d 0755 0 0"
 	echo "dir /etc/pam.d 0755 0 0"
@@ -291,6 +334,9 @@ LIST="${WORK}/cpio.list"
 	echo "slink /sbin/init /init 0755 0 0"
 	echo "slink /sbin/switch_root /bin/busybox 0755 0 0"
 	echo "nod /dev/console 0600 0 0 c 5 1"
+	for mod in phy-exynos-ufs.ko ufshcd-core.ko ufshcd-pltfrm.ko ufs-exynos.ko; do
+		echo "file /lib/modules/p3s/${mod} ${ROOT}/lib/modules/p3s/${mod} 0644 0 0"
+	done
 	if [ -f "${ROOT}/root/.ssh/authorized_keys" ]; then
 		echo "file /root/.ssh/authorized_keys ${ROOT}/root/.ssh/authorized_keys 0600 0 0"
 	fi
@@ -308,32 +354,19 @@ cp "${REPO_DIR}/usr/gen_init_cpio.c" "${SCRATCH}/usr/"
 	cc -O2 -o gen_init_cpio gen_init_cpio.c
 )
 
-SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "${REPO_DIR}" log -1 --format=%ct 2>/dev/null || echo 1796494800)}"
-echo "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" | tee -a "${LOG}"
 run "generate initramfs" env -C "${SCRATCH}" \
 	"${REPO_DIR}/usr/gen_initramfs.sh" -o "${WORK}/initramfs.cpio" \
 	-d "@${SOURCE_DATE_EPOCH}" -u squash -g squash "${LIST}"
 gzip -9 -n -c "${WORK}/initramfs.cpio" > "${WORK}/initramfs.cpio.gz"
 echo "initramfs.cpio.gz sha256: $(sha256_of "${WORK}/initramfs.cpio.gz")" | tee -a "${LOG}"
 
-step "configuring and building kernel"
-KBUILD="${OUTDIR}/kbuild"
-mkdir -p "${KBUILD}"
-run "make ${DEFCONFIG}" make -C "${REPO_DIR}" O="${KBUILD}" \
-	ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- "${DEFCONFIG}"
-
+step "embedding initramfs and building dtbs/Image"
 cp "${WORK}/initramfs.cpio.gz" "${KBUILD}/initramfs.cpio.gz"
 run "scripts/config --set-str INITRAMFS_SOURCE" \
 	"${REPO_DIR}/scripts/config" --file "${KBUILD}/.config" \
 	--set-str INITRAMFS_SOURCE "initramfs.cpio.gz"
 run "make olddefconfig" make -C "${REPO_DIR}" O="${KBUILD}" \
 	ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
-
-export KBUILD_BUILD_VERSION=1
-export KBUILD_BUILD_TIMESTAMP="${SOURCE_DATE_EPOCH}"
-export KBUILD_BUILD_USER="p3s-rescue"
-export KBUILD_BUILD_HOST="p3s-rescue"
-export LOCALVERSION=""
 
 run "make dtbs" make -C "${REPO_DIR}" O="${KBUILD}" \
 	ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"${JOBS}" dtbs

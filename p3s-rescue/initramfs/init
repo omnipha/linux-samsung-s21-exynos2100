@@ -32,6 +32,39 @@ TELNETD_PID=""
 CONSOLE_PID=""
 ACM_SHELL_PID=""
 GADGET_STATUS=1
+UFS_MODULES_LOADED=0
+UFS_MODULES_DIR="${P3S_UFS_MODULES_DIR:-/lib/modules/p3s}"
+
+load_ufs_modules() {
+    [ "${UFS_MODULES_LOADED}" = "1" ] && return 0
+    if grep -qw 'p3s\.noufs' "${P3S_CMDLINE:-/proc/cmdline}" 2>/dev/null \
+       || [ -e "${P3S_ROOT:-}/etc/no-ufs" ]; then
+        log "UFS module load skipped (rescue override)"
+        UFS_MODULES_LOADED=1
+        return 0
+    fi
+    if [ ! -d "${UFS_MODULES_DIR}" ]; then
+        log "UFS module dir ${UFS_MODULES_DIR} absent; USB/SSH unaffected"
+        UFS_MODULES_LOADED=1
+        return 0
+    fi
+    for _mod in phy-exynos-ufs.ko ufshcd-core.ko ufshcd-pltfrm.ko ufs-exynos.ko; do
+        _mod_path="${UFS_MODULES_DIR}/${_mod}"
+        if [ ! -f "${_mod_path}" ]; then
+            log "UFS module missing: ${_mod} (USB/SSH unaffected)"
+            UFS_MODULES_LOADED=1
+            return 1
+        fi
+        if ! insmod "${_mod_path}" 2>/dev/null; then
+            log "UFS insmod ${_mod} failed (USB/SSH unaffected)"
+            UFS_MODULES_LOADED=1
+            return 1
+        fi
+    done
+    UFS_MODULES_LOADED=1
+    log "UFS modules loaded post-dropbear (async probe; USB/SSH already up)"
+    return 0
+}
 
 start_dropbear() {
     log "dropbear start"
@@ -215,10 +248,6 @@ case "${GADGET_STATUS}" in
 esac
 
 BLOCKMAP_MAPPED=0
-if [ -x /usr/sbin/p3s-blockmap ]; then
-    p3s-blockmap >/dev/kmsg 2>&1 || true
-    [ -e /dev/block/by-name/boot ] && BLOCKMAP_MAPPED=1
-fi
 
 mode=$(RESCUE_MENU_TIMEOUT="${RESCUE_MENU_TIMEOUT:-5}" rescue-menu 2>>/dev/kmsg)
 if [ "$mode" = "telnet" ] || [ -f /etc/enable-telnet ]; then
@@ -237,6 +266,14 @@ fi
 spawn_console_shell
 [ "${GADGET_STATUS}" = "0" ] && spawn_acm_shell
 
+if [ "${GADGET_STATUS}" = "0" ]; then
+    load_ufs_modules || true
+    if [ -x /usr/sbin/p3s-blockmap ] && [ -d /sys/class/block/sda ]; then
+        p3s-blockmap >/dev/kmsg 2>&1 || true
+        [ -e "${P3S_DEV_DIR:-/dev}/block/by-name/boot" ] && BLOCKMAP_MAPPED=1
+    fi
+fi
+
 log "init done, entering PID 1 supervision loop"
 
 P3S_UDC_TRIES=1
@@ -251,6 +288,10 @@ while :; do
 
     supervise_gadget_step
 
+    if [ "${UFS_MODULES_LOADED}" = "0" ] && [ "${GADGET_STATUS}" = "0" ]; then
+        load_ufs_modules || true
+    fi
+
     if [ -n "$TELNETD_PID" ] && ! kill -0 "$TELNETD_PID" 2>/dev/null; then
         if telnet_armed; then
             log "telnetd exited; restarting"
@@ -263,7 +304,7 @@ while :; do
     if [ "${BLOCKMAP_MAPPED}" = "0" ] && [ -x /usr/sbin/p3s-blockmap ] \
        && [ -d /sys/class/block/sda ]; then
         p3s-blockmap >/dev/kmsg 2>&1 || true
-        BLOCKMAP_MAPPED=1
+        [ -e "${P3S_DEV_DIR:-/dev}/block/by-name/boot" ] && BLOCKMAP_MAPPED=1
     fi
 
     sleep 1
