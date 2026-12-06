@@ -118,9 +118,11 @@ fi
 step "Customizing rootfs (users, sudo, ssh, greetd, phosh, gadget)"
 
 # 1. Hostname & hosts
-echo "p3s" | sudo -n tee "${MNT}/etc/hostname" > /dev/null
-sudo -n tee "${MNT}/etc/hosts" > /dev/null <<'EOF'
-127.0.0.1   localhost p3s
+HOSTNAME_VAL="${P3S_HOSTNAME:-mb011}"
+echo "${HOSTNAME_VAL}" | sudo -n tee "${MNT}/etc/hostname" > /dev/null
+sudo -n tee "${MNT}/etc/hosts" > /dev/null <<EOF
+127.0.0.1   localhost
+127.0.1.1   ${HOSTNAME_VAL}
 ::1         localhost ip6-localhost ip6-loopback
 EOF
 
@@ -330,8 +332,9 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-echo "=== systemd greetd ==="
+echo "=== systemd greetd & mobi.phosh.Shell ==="
 systemctl is-active greetd.service 2>&1 || true
+systemctl --user -M rescue@ is-active mobi.phosh.Shell.service 2>&1 || true
 echo "=== DRM / fb0 ==="
 ls -la /dev/dri/ 2>&1 || true
 [ -r /sys/class/graphics/fb0/blank ] && echo "fb0/blank=$(cat /sys/class/graphics/fb0/blank)"

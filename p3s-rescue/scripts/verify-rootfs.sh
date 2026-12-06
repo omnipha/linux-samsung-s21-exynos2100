@@ -99,11 +99,18 @@ if grep -q "13" "${MNT}/etc/debian_version" 2>/dev/null || grep -q "trixie" "${M
 else
     bad "unexpected OS version in ${MNT}/etc/os-release"
 fi
-if [ "$(cat "${MNT}/etc/hostname" 2>/dev/null)" = "p3s" ] \
+if [ "$(cat "${MNT}/etc/hostname" 2>/dev/null)" = "mb011" ] \
+   && grep -q "^127\.0\.1\.1[[:space:]]\+mb011$" "${MNT}/etc/hosts" \
    && grep -q "^LABEL=p3s-root " "${MNT}/etc/fstab"; then
-    ok "/etc/hostname=p3s and /etc/fstab mounts LABEL=p3s-root"
+    ok "/etc/hostname=mb011, /etc/hosts=127.0.1.1 mb011, and /etc/fstab mounts LABEL=p3s-root"
 else
-    bad "hostname or fstab mismatch"
+    bad "hostname, hosts, or fstab mismatch"
+fi
+if [ -x "${MNT}/usr/bin/nmcli" ] \
+   && [ ! -e "${MNT}/etc/NetworkManager/system-connections/mindstorms.nmconnection" ]; then
+    ok "NetworkManager installed with zero baked-in WLAN profiles/PSKs"
+else
+    bad "NetworkManager missing or unexpected baked-in WLAN profile present"
 fi
 if grep -q "^rescue:x:1000:1000:" "${MNT}/etc/passwd"; then
     ok "user rescue has uid/gid 1000"
