@@ -230,7 +230,7 @@ static int exynos_ufs_shareability(struct exynos_ufs *ufs)
 	return 0;
 }
 
-static int gs101_ufs_drv_init(struct exynos_ufs *ufs)
+static int gs101_ufs_drv_init_common(struct exynos_ufs *ufs, bool clk_gating)
 {
 	struct ufs_hba *hba = ufs->hba;
 	u32 reg;
@@ -239,14 +239,30 @@ static int gs101_ufs_drv_init(struct exynos_ufs *ufs)
 	if (!of_property_read_bool(hba->dev->of_node, "samsung,ufs-read-only"))
 		hba->caps |= UFSHCD_CAP_WB_EN;
 
-	/* Enable clock gating and hibern8 */
-	hba->caps |= UFSHCD_CAP_CLK_GATING | UFSHCD_CAP_HIBERN8_WITH_CLK_GATING;
+	if (clk_gating)
+		hba->caps |= UFSHCD_CAP_CLK_GATING |
+			     UFSHCD_CAP_HIBERN8_WITH_CLK_GATING;
 
 	/* set ACG to be controlled by UFS_ACG_DISABLE */
 	reg = hci_readl(ufs, HCI_IOP_ACG_DISABLE);
 	hci_writel(ufs, reg & (~HCI_IOP_ACG_DISABLE_EN), HCI_IOP_ACG_DISABLE);
 
 	return exynos_ufs_shareability(ufs);
+}
+
+static int gs101_ufs_drv_init(struct exynos_ufs *ufs)
+{
+	return gs101_ufs_drv_init_common(ufs, true);
+}
+
+/*
+ * Exynos 2100 matches Note 20 (exynos990_ufs_drvs) and S10 (exynos9820):
+ * keep UFSHCD_CAP_CLK_GATING / UFSHCD_CAP_HIBERN8_WITH_CLK_GATING off so
+ * ufshcd_setup_clocks(false) never disables core_clk before HCI_CLKSTOP_CTRL.
+ */
+static int exynos2100_ufs_drv_init(struct exynos_ufs *ufs)
+{
+	return gs101_ufs_drv_init_common(ufs, false);
 }
 
 static int exynosauto_ufs_drv_init(struct exynos_ufs *ufs)
@@ -2399,7 +2415,7 @@ static const struct exynos_ufs_drv_data exynos2100_ufs_drvs = {
 				  EXYNOS_UFS_OPT_UFSPR_SECURE |
 				  EXYNOS_UFS_OPT_TIMER_TICK_SELECT,
 	.iocc_mask		= UFS_EXYNOS2100_SHARABLE,
-	.drv_init		= gs101_ufs_drv_init,
+	.drv_init		= exynos2100_ufs_drv_init,
 	.pre_link		= gs101_ufs_pre_link,
 	.post_link		= gs101_ufs_post_link,
 	.pre_pwr_change		= gs101_ufs_pre_pwr_change,
