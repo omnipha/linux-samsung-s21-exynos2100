@@ -9,6 +9,7 @@
 #   p3s-rescue/scripts/build.sh [--outdir DIR] [--jobs N] [--defconfig NAME]
 
 set -euo pipefail
+export PATH="/sbin:/usr/sbin:${PATH}"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 RESCUE_DIR=$(cd -- "${SCRIPT_DIR}/.." && pwd)
@@ -229,7 +230,7 @@ kill killall pidof ps top setsid cttyhack telnet telnetd udhcpc udhcpd nc \
 netstat sysctl login passwd printf test chmod chown stat dd tar gzip gunzip \
 uname env date echo expr find xargs tee touch which timeout od nproc \
 id whoami groups sha256sum readlink basename sync blockdev df wc reboot devmem \
-insmod lsmod rmmod switch_root findfs mktemp mkfifo seq cmp"
+insmod lsmod rmmod modprobe depmod switch_root findfs mktemp mkfifo seq cmp"
 for a in ${APPLETS}; do
 	ln -sf /bin/busybox "${ROOT}/bin/${a}"
 done
@@ -268,6 +269,8 @@ cp "${RESCUE_DIR}/scripts/p3s-touch-accept.sh" "${ROOT}/usr/sbin/p3s-touch-accep
 cp "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gpu-init" "${ROOT}/usr/sbin/p3s-gpu-init"
 cp "${RESCUE_DIR}/scripts/p3s-gpu-accept.sh" "${ROOT}/usr/sbin/p3s-gpu-accept"
 cp "${RESCUE_DIR}/scripts/p3s-wlan-accept.sh" "${ROOT}/usr/sbin/p3s-wlan-accept"
+cp "${RESCUE_DIR}/scripts/p3s-wlan-try.sh" "${ROOT}/usr/sbin/p3s-wlan-try"
+chmod 0755 "${ROOT}/usr/sbin/p3s-wlan-try"
 
 cp "${SUDO_BIN}" "${ROOT}/usr/bin/sudo"
 cp "${MUSL_LOADER}" "${ROOT}/lib/ld-musl-aarch64.so.1"
@@ -392,6 +395,38 @@ for rel in ${UFS_MOD_PATHS}; do
 	echo "staged module: ${dst} ($(stat -c %s "${dst}") B)" | tee -a "${LOG}"
 done
 
+KREL=$(cat "${KBUILD}/include/config/kernel.release")
+MODSTAGE="${WORK}/modstage"
+rm -rf "${MODSTAGE}"
+mkdir -p "${MODSTAGE}"
+run "make modules_install" make -C "${REPO_DIR}" O="${KBUILD}" \
+	ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+	INSTALL_MOD_PATH="${MODSTAGE}" INSTALL_MOD_STRIP=1 modules_install
+rm -f "${MODSTAGE}/lib/modules/${KREL}/build" "${MODSTAGE}/lib/modules/${KREL}/source"
+run "depmod ${KREL}" depmod -b "${MODSTAGE}" -a "${KREL}"
+
+for modreq in brcmutil.ko brcmfmac.ko brcmfmac-wcc.ko; do
+	modhit=$(find "${MODSTAGE}/lib/modules/${KREL}" -name "${modreq}" -type f | head -n 1 || true)
+	if [ -z "${modhit}" ]; then
+		echo "missing installed module: ${modreq}" >&2
+		exit 1
+	fi
+	vermagic=$(modinfo -F vermagic "${modhit}" 2>/dev/null || true)
+	case "${vermagic}" in
+	"${KREL} "*)
+		echo "module ${modreq}: vermagic='${vermagic}' size=$(stat -c %s "${modhit}")" | tee -a "${LOG}"
+		;;
+	*)
+		echo "module ${modreq} vermagic mismatch: got '${vermagic}', expected '${KREL} ...'" >&2
+		exit 1
+		;;
+	esac
+done
+
+rm -rf "${ROOT}/lib/modules/${KREL}"
+mkdir -p "${ROOT}/lib/modules"
+cp -a "${MODSTAGE}/lib/modules/${KREL}" "${ROOT}/lib/modules/${KREL}"
+
 step "generating initramfs cpio list"
 LIST="${WORK}/cpio.list"
 {
@@ -456,6 +491,7 @@ LIST="${WORK}/cpio.list"
 	echo "file /usr/sbin/p3s-gpu-init ${ROOT}/usr/sbin/p3s-gpu-init 0755 0 0"
 	echo "file /usr/sbin/p3s-gpu-accept ${ROOT}/usr/sbin/p3s-gpu-accept 0755 0 0"
 	echo "file /usr/sbin/p3s-wlan-accept ${ROOT}/usr/sbin/p3s-wlan-accept 0755 0 0"
+	echo "file /usr/sbin/p3s-wlan-try ${ROOT}/usr/sbin/p3s-wlan-try 0755 0 0"
 	echo "file /usr/bin/sudo ${ROOT}/usr/bin/sudo 04755 0 0"
 	echo "file /lib/ld-musl-aarch64.so.1 ${ROOT}/lib/ld-musl-aarch64.so.1 0755 0 0"
 	echo "slink /lib/libc.musl-aarch64.so.1 /lib/ld-musl-aarch64.so.1 0755 0 0"
@@ -495,6 +531,19 @@ LIST="${WORK}/cpio.list"
 	for mod in phy-exynos-ufs.ko ufshcd-core.ko ufshcd-pltfrm.ko ufs-exynos.ko; do
 		echo "file /lib/modules/p3s/${mod} ${ROOT}/lib/modules/p3s/${mod} 0644 0 0"
 	done
+	(
+		cd "${ROOT}"
+		find "lib/modules/${KREL}" -type d | LC_ALL=C sort | while IFS= read -r d; do
+			echo "dir /${d} 0755 0 0"
+		done
+		find "lib/modules/${KREL}" -type f | LC_ALL=C sort | while IFS= read -r f; do
+			echo "file /${f} ${ROOT}/${f} 0644 0 0"
+		done
+		find "lib/modules/${KREL}" -type l | LC_ALL=C sort | while IFS= read -r l; do
+			tgt=$(readlink "${l}")
+			echo "slink /${l} ${tgt} 0777 0 0"
+		done
+	)
 	for fw_name in ${WLAN_FW_STAGED[@]+"${WLAN_FW_STAGED[@]}"}; do
 		echo "file /lib/firmware/brcm/${fw_name} ${ROOT}/lib/firmware/brcm/${fw_name} 0644 0 0"
 	done

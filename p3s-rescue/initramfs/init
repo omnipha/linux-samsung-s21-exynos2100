@@ -109,6 +109,9 @@ try_switch_root() {
     _src_touch_selftest="${P3S_TOUCH_SELFTEST_SRC:-/usr/sbin/p3s-touch-selftest}"
     _src_touch_accept="${P3S_TOUCH_ACCEPT_SRC:-/usr/sbin/p3s-touch-accept}"
     _src_wlan_accept="${P3S_WLAN_ACCEPT_SRC:-/usr/sbin/p3s-wlan-accept}"
+    _src_wlan_try="${P3S_WLAN_TRY_SRC:-/usr/sbin/p3s-wlan-try}"
+    _krel=$(uname -r 2>/dev/null || true)
+    _src_kmod_dir="${P3S_KMOD_SRC_DIR:-/lib/modules/${_krel}}"
     _src_gpu_init="${P3S_GPU_INIT_SRC:-/usr/sbin/p3s-gpu-init}"
     _src_gpu_lib="${P3S_GPU_LIB_SRC:-/usr/lib/p3s-gpu.sh}"
     _src_gpu_accept="${P3S_GPU_ACCEPT_SRC:-/usr/sbin/p3s-gpu-accept}"
@@ -228,6 +231,23 @@ try_switch_root() {
             log "switch_root: syncing /usr/sbin/p3s-wlan-accept into rootfs"
             cp -f "${_src_wlan_accept}" "${_newroot}/usr/sbin/p3s-wlan-accept" 2>/dev/null || true
             chmod 0755 "${_newroot}/usr/sbin/p3s-wlan-accept" 2>/dev/null || true
+        fi
+        if [ -f "${_src_wlan_try}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-wlan-try into rootfs"
+            cp -f "${_src_wlan_try}" "${_newroot}/usr/sbin/p3s-wlan-try" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-wlan-try" 2>/dev/null || true
+        fi
+        if [ -n "${_krel}" ] && [ -d "${_src_kmod_dir}" ] && [ -d "${_newroot}/lib" ]; then
+            _kmod_base="${_newroot}/lib/modules"
+            if [ -L "${_newroot}/lib" ] && [ -d "${_newroot}/usr/lib" ]; then
+                _kmod_base="${_newroot}/usr/lib/modules"
+            fi
+            mkdir -p "${_kmod_base}" 2>/dev/null || true
+            if [ -d "${_kmod_base}" ]; then
+                log "switch_root: syncing kernel modules (${_src_kmod_dir##*/}) into ${_kmod_base}"
+                rm -rf "${_kmod_base:?}/${_src_kmod_dir##*/}" 2>/dev/null || true
+                cp -a "${_src_kmod_dir}" "${_kmod_base}/" 2>/dev/null || true
+            fi
         fi
         if [ -f "${_src_gpu_init}" ] && [ -d "${_newroot}/usr/sbin" ]; then
             log "switch_root: syncing /usr/sbin/p3s-gpu-init into rootfs"

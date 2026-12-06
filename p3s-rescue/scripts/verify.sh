@@ -7,6 +7,7 @@
 #   p3s-rescue/scripts/verify.sh [OUTDIR]
 
 set -uo pipefail
+export PATH="/sbin:/usr/sbin:${PATH}"
 export PATH="/usr/sbin:/sbin:${PATH}"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -112,13 +113,13 @@ fi
 section "initramfs contents"
 CPIO_DIR=$(mktemp -d)
 (cd "${CPIO_DIR}" && gzip -dc "${INITRAMFS}" | cpio -idm --no-absolute-filenames >/dev/null 2>&1)
-for f in init bin/busybox bin/insmod bin/lsmod bin/mktemp bin/mkfifo sbin/switch_root \
+for f in init bin/busybox bin/insmod bin/lsmod bin/rmmod bin/modprobe bin/depmod bin/mktemp bin/mkfifo sbin/switch_root \
          sbin/e2fsck sbin/fsck.ext4 usr/sbin/dropbear usr/bin/dropbearkey usr/bin/sudo \
          usr/lib/p3s-gadget.sh usr/lib/p3s-pcie.sh usr/lib/p3s-gpu.sh usr/bin/rescue-menu usr/bin/rescue-menu-keys \
          usr/bin/rescue-telnet usr/sbin/p3s-blockmap usr/sbin/p3s-flash-boot \
          usr/sbin/p3s-ufs-stress usr/sbin/p3s-reboot-recovery usr/sbin/p3s-find-userdata \
          usr/sbin/p3s-gadget-init usr/sbin/p3s-pcie-init usr/sbin/p3s-touch-probe usr/sbin/p3s-touch-selftest usr/sbin/p3s-touch-accept \
-         usr/sbin/p3s-gpu-init usr/sbin/p3s-gpu-accept usr/sbin/p3s-wlan-accept usr/sbin/p3s-go-rootfs usr/sbin/p3s-flash-rootfs \
+         usr/sbin/p3s-gpu-init usr/sbin/p3s-gpu-accept usr/sbin/p3s-wlan-accept usr/sbin/p3s-wlan-try usr/sbin/p3s-go-rootfs usr/sbin/p3s-flash-rootfs \
          usr/sbin/iw usr/lib/libnl-3.so.200.26.0 usr/lib/libnl-3.so.200 \
          usr/lib/libnl-genl-3.so.200.26.0 usr/lib/libnl-genl-3.so.200 \
          etc/rescue.conf etc/e2fsck.conf etc/sudoers etc/systemd/network/10-gadget.link \
@@ -1021,11 +1022,12 @@ echo "switch_root $*" >> "${SW_CALLS}"
 exit 0
 EOF
 chmod 0755 "${SW_SIM}/bin/mount" "${SW_SIM}/bin/umount" "${SW_SIM}/bin/e2fsck" "${SW_SIM}/bin/switch_root"
-mkdir -p "${SW_SIM}/fw/brcm" "${SW_SIM}/fw/alt"
+mkdir -p "${SW_SIM}/fw/brcm" "${SW_SIM}/fw/alt" "${SW_SIM}/kmods"
 printf 'fwbin\n' > "${SW_SIM}/fw/brcm/brcmfmac4389-pcie.bin"
 printf 'fwclm\n' > "${SW_SIM}/fw/brcm/brcmfmac4389-pcie.clm_blob"
 printf 'fwtxt\n' > "${SW_SIM}/fw/brcm/brcmfmac4389-pcie.txt"
 printf 'fwalt\n' > "${SW_SIM}/fw/alt/bcmdhd_sta.bin_c1"
+printf 'dummy-dep\n' > "${SW_SIM}/kmods/modules.dep"
 if (
 	export PATH="${SW_SIM}/bin:${PATH}"
 	export SW_CALLS="${SW_SIM}/calls.log"
@@ -1046,6 +1048,8 @@ if (
 	export P3S_TOUCH_SELFTEST_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-selftest"
 	export P3S_TOUCH_ACCEPT_SRC="${RESCUE_DIR}/scripts/p3s-touch-accept.sh"
 	export P3S_WLAN_ACCEPT_SRC="${RESCUE_DIR}/scripts/p3s-wlan-accept.sh"
+	export P3S_WLAN_TRY_SRC="${RESCUE_DIR}/scripts/p3s-wlan-try.sh"
+	export P3S_KMOD_SRC_DIR="${SW_SIM}/kmods"
 	export P3S_GPU_INIT_SRC="${RESCUE_DIR}/initramfs/usr/sbin/p3s-gpu-init"
 	export P3S_GPU_LIB_SRC="${RESCUE_DIR}/initramfs/usr/lib/p3s-gpu.sh"
 	export P3S_GPU_ACCEPT_SRC="${RESCUE_DIR}/scripts/p3s-gpu-accept.sh"
@@ -1063,6 +1067,8 @@ if (
   && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-touch-selftest" "${SW_SIM}/newroot/usr/sbin/p3s-touch-selftest" \
   && cmp -s "${RESCUE_DIR}/scripts/p3s-touch-accept.sh" "${SW_SIM}/newroot/usr/sbin/p3s-touch-accept" \
   && cmp -s "${RESCUE_DIR}/scripts/p3s-wlan-accept.sh" "${SW_SIM}/newroot/usr/sbin/p3s-wlan-accept" \
+  && cmp -s "${RESCUE_DIR}/scripts/p3s-wlan-try.sh" "${SW_SIM}/newroot/usr/sbin/p3s-wlan-try" \
+  && cmp -s "${SW_SIM}/kmods/modules.dep" "${SW_SIM}/newroot/lib/modules/kmods/modules.dep" \
   && cmp -s "${SW_SIM}/fw/brcm/brcmfmac4389-pcie.bin" "${SW_SIM}/newroot/lib/firmware/brcm/brcmfmac4389-pcie.bin" \
   && cmp -s "${SW_SIM}/fw/alt/bcmdhd_sta.bin_c1" "${SW_SIM}/newroot/lib/firmware/brcm-p3s/bcmdhd_sta.bin_c1" \
   && cmp -s "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gpu-init" "${SW_SIM}/newroot/usr/sbin/p3s-gpu-init" \
@@ -1077,8 +1083,11 @@ rm -rf "${SW_SIM}"
 
 section "Exynos2100 PCIe0 staged bring-up (#52)"
 for sym in CONFIG_PCI CONFIG_PCI_MSI CONFIG_PCIEPORTBUS CONFIG_PCI_EXYNOS \
-	   CONFIG_CFG80211 CONFIG_BRCMFMAC CONFIG_BRCMFMAC_PCIE; do
+	   CONFIG_CFG80211 CONFIG_BRCMFMAC_PCIE CONFIG_BRCMDBG; do
 	require_cfg "${sym#CONFIG_}" y
+done
+for sym in CONFIG_BRCMUTIL CONFIG_BRCMFMAC; do
+	require_cfg "${sym#CONFIG_}" m
 done
 if grep -q 'BRCM_PCIE_4389_DEVICE_ID.*0x4441' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h" \
    && grep -q 'BRCM_CC_4389_CHIP_ID.*0x4389' "${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/include/brcm_hw_ids.h" \
@@ -1100,10 +1109,11 @@ if grep -q 'BRCM_PCIE_4389_DEVICE_ID.*0x4441' "${REPO_DIR}/drivers/net/wireless/
 else
 	bad "brcmfmac missing 14e4:4441 / BCM4389 / SYSMEM>=12 / BAR1 win / reset_work / S2MPU mappings"
 fi
-if grep -q -- '--status)' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init"; then
-	ok "p3s-pcie-init supports --status"
+if grep -q -- '--status)' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init" \
+   && grep -q -- '--reset-ep)' "${RESCUE_DIR}/initramfs/usr/sbin/p3s-pcie-init"; then
+	ok "p3s-pcie-init supports --status and --reset-ep"
 else
-	bad "p3s-pcie-init missing --status"
+	bad "p3s-pcie-init missing --status or --reset-ep"
 fi
 for node in 'pcie@113b0000' 'samsung,exynos2100-pcie' 'regulator-wlan' \
 	    'pcie0-clkreq-pins' 'pcie0-perst-pins' 'cfg-wlanen-pins' \
@@ -1125,11 +1135,35 @@ if grep -q 'EXYNOS2100_CLK_GATE_MANUAL' "${REPO_DIR}/drivers/pci/controller/dwc/
 else
 	bad "pci-exynos missing GATE_MANUAL or PCIE_L12ERR_CTRL handling"
 fi
-for sym in exynos_pcie_probe dw_pcie_host_scan_bus dw_pcie_host_finish_probe dw_pcie_host_bind_endpoints brcmf_pcie_probe brcmf_dma_alloc_coherent brcmf_dma_map_single; do
+for sym in exynos_pcie_probe dw_pcie_host_scan_bus dw_pcie_host_finish_probe dw_pcie_host_bind_endpoints; do
 	if grep -q "${sym}" "${OUTDIR}/verify-vmlinux.syms"; then
 		ok "vmlinux has ${sym}"
 	else
 		bad "vmlinux missing ${sym}"
+	fi
+done
+KREL=$(cat "${KBUILD}/include/config/kernel.release" 2>/dev/null || true)
+BRCM_KO_ROOT="${OUTDIR}/work/root/lib/modules/${KREL}/kernel/drivers/net/wireless/broadcom/brcm80211"
+if [ -n "${KREL}" ] && [ -s "${OUTDIR}/work/root/lib/modules/${KREL}/modules.dep" ]; then
+	ok "initramfs stages /lib/modules/${KREL}/modules.dep"
+else
+	bad "initramfs missing /lib/modules/${KREL}/modules.dep"
+fi
+for ko in "${BRCM_KO_ROOT}/brcmutil/brcmutil.ko" \
+	  "${BRCM_KO_ROOT}/brcmfmac/brcmfmac.ko" \
+	  "${BRCM_KO_ROOT}/brcmfmac/wcc/brcmfmac-wcc.ko"; do
+	if [ -s "${ko}" ] && modinfo -F vermagic "${ko}" 2>/dev/null | grep -q "^${KREL} "; then
+		ok "module ${ko##*/} staged with matching vermagic (${KREL})"
+	else
+		bad "module ${ko##*/} missing or vermagic mismatch (${KREL})"
+	fi
+done
+aarch64-linux-gnu-nm "${BRCM_KO_ROOT}/brcmfmac/brcmfmac.ko" > "${OUTDIR}/verify-brcmfmac.syms" 2>/dev/null || true
+for sym in brcmf_pcie_probe brcmf_dma_alloc_coherent brcmf_dma_map_single; do
+	if grep -q "${sym}" "${OUTDIR}/verify-brcmfmac.syms"; then
+		ok "brcmfmac.ko has ${sym}"
+	else
+		bad "brcmfmac.ko missing ${sym}"
 	fi
 done
 if "${SCRIPT_DIR}/test-pcie-init.sh" "${OUTDIR}" >/dev/null 2>&1; then
@@ -1141,6 +1175,11 @@ if "${SCRIPT_DIR}/test-wlan-accept.sh" >/dev/null 2>&1; then
 	ok "test-wlan-accept.sh passed (positive + negative host controls)"
 else
 	bad "test-wlan-accept.sh failed"
+fi
+if "${SCRIPT_DIR}/test-wlan-try.sh" >/dev/null 2>&1; then
+	ok "test-wlan-try.sh passed (positive + negative host controls)"
+else
+	bad "test-wlan-try.sh failed"
 fi
 
 section "S6SY792 touchscreen on hsi2c@105d0000 (#12)"
@@ -1359,6 +1398,13 @@ if [ -s "${BOOTIMG}" ]; then
 			else
 				bad "packaged boot.img ramdisk firmware check failed: ${_pkg_fw_out}"
 			fi
+		fi
+		if [ -s "${PKG_CPIO}/lib/modules/${KREL}/modules.dep" ] \
+		   && [ -s "${PKG_CPIO}/lib/modules/${KREL}/kernel/drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko" ] \
+		   && [ -x "${PKG_CPIO}/usr/sbin/p3s-wlan-try" ]; then
+			ok "packaged boot.img ramdisk carries /lib/modules/${KREL} brcmfmac modules and p3s-wlan-try"
+		else
+			bad "packaged boot.img ramdisk missing modular brcmfmac or p3s-wlan-try"
 		fi
 		rm -rf "${PKG_CPIO}"
 	else

@@ -145,6 +145,10 @@ run_pcie_init() {
     P3S_PCIE_STATE_FILE="${d}/run/p3s-pcie.status" \
     P3S_SYS_CLASS_NET="${d}/sys/class/net" \
     P3S_SYS_BUS_PCI="${d}/sys/bus/pci/devices" \
+    P3S_SYS_BUS_PCI_RESCAN="${d}/sys/bus/pci/rescan" \
+    P3S_PCIE_SLEEP_CMD="true" \
+    P3S_PCIE_MODPROBE_CMD="true" \
+    P3S_PCIE_RMMOD_CMD="true" \
     P3S_PCIE_LOG="${d}/pcie.log" \
     "${PCIE_INIT_BIN}" "$@"
 }
@@ -430,6 +434,53 @@ if [ "${rc}" -eq 6 ] && grep -q 'refusing --select-fw at stage 7' "${c12}/pcie.l
     ok "case 12c (negative control, --select-fw at stage 7): exited rc=6"
 else
     bad "case 12c failed (rc=${rc}): $(cat "${c12}/pcie.log" 2>/dev/null || true) ${out12c}"
+fi
+
+# Case 12d: --select-fw --force at stage 7 works when unbound, rejected when driver bound
+out12d=$(P3S_FW_BRCM_DIR="${c12}/fw/brcm" P3S_FW_ALT_DIR="${c12}/fw/alt" \
+         run_pcie_init "${c12}" --select-fw c1-semco --force 2>&1)
+rc=$?
+if [ "${rc}" -eq 0 ] && cmp -s "${c12}/fw/alt/bcmdhd_sta.bin_c1" "${c12}/fw/brcm/brcmfmac4389-pcie.bin"; then
+    ok "case 12d (positive, --select-fw --force at stage 7 unbound): staged firmware cleanly"
+else
+    bad "case 12d failed (rc=${rc}): $(cat "${c12}/pcie.log" 2>/dev/null || true) ${out12d}"
+fi
+
+mkdir -p "${c12}/sys/bus/pci/devices/0000:01:00.0/driver"
+out12e=$(P3S_FW_BRCM_DIR="${c12}/fw/brcm" P3S_FW_ALT_DIR="${c12}/fw/alt" \
+         run_pcie_init "${c12}" --select-fw c1-semco --force 2>&1)
+rc=$?
+if [ "${rc}" -eq 6 ] && grep -q 'while driver bound' "${c12}/pcie.log"; then
+    ok "case 12e (negative, --select-fw --force while driver bound): refused rc=6"
+else
+    bad "case 12e failed (rc=${rc}): $(cat "${c12}/pcie.log" 2>/dev/null || true) ${out12e}"
+fi
+
+# Case 13: --reset-ep removes & rescans 14e4:4441
+c13="${TEST_TMP}/case13"
+setup_case "${c13}" 7
+mkdir -p "${c13}/sys/bus/pci/devices/0000:01:00.0"
+printf '0x14e4\n' > "${c13}/sys/bus/pci/devices/0000:01:00.0/vendor"
+printf '0x4441\n' > "${c13}/sys/bus/pci/devices/0000:01:00.0/device"
+: > "${c13}/sys/bus/pci/devices/0000:01:00.0/remove"
+: > "${c13}/sys/bus/pci/rescan"
+out13=$(run_pcie_init "${c13}" --reset-ep 2>&1)
+rc=$?
+if [ "${rc}" -eq 0 ] \
+   && [ "$(tr -d '\n' < "${c13}/sys/bus/pci/devices/0000:01:00.0/remove")" = "1" ] \
+   && [ "$(tr -d '\n' < "${c13}/sys/bus/pci/rescan")" = "1" ]; then
+    ok "case 13a (positive, --reset-ep): triggers remove + rescan for 14e4:4441"
+else
+    bad "case 13a failed (rc=${rc}): $(cat "${c13}/pcie.log" 2>/dev/null || true) ${out13}"
+fi
+
+rm -rf "${c13}/sys/bus/pci/devices/0000:01:00.0"
+out13b=$(run_pcie_init "${c13}" --reset-ep 2>&1)
+rc=$?
+if [ "${rc}" -eq 2 ] && grep -q -- '--reset-ep failed' "${c13}/pcie.log"; then
+    ok "case 13b (negative, --reset-ep missing 14e4:4441): exited rc=2"
+else
+    bad "case 13b failed (rc=${rc}): $(cat "${c13}/pcie.log" 2>/dev/null || true) ${out13b}"
 fi
 
 echo ""

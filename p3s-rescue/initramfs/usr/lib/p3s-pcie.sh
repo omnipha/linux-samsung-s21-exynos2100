@@ -32,8 +32,12 @@ P3S_PCIE_TARGET="${P3S_PCIE_TARGET:-7}"
 P3S_PCIE_STATE_FILE="${P3S_PCIE_STATE_FILE:-/run/p3s-pcie.status}"
 P3S_SYS_CLASS_NET="${P3S_SYS_CLASS_NET:-/sys/class/net}"
 P3S_SYS_BUS_PCI="${P3S_SYS_BUS_PCI:-/sys/bus/pci/devices}"
+P3S_SYS_BUS_PCI_RESCAN="${P3S_SYS_BUS_PCI_RESCAN:-/sys/bus/pci/rescan}"
 P3S_PCIE_LOG="${P3S_PCIE_LOG:-}"
 P3S_PCIE_STAGE_WRITER="${P3S_PCIE_STAGE_WRITER:-}"
+P3S_PCIE_SLEEP_CMD="${P3S_PCIE_SLEEP_CMD:-sleep}"
+P3S_PCIE_MODPROBE_CMD="${P3S_PCIE_MODPROBE_CMD:-modprobe}"
+P3S_PCIE_RMMOD_CMD="${P3S_PCIE_RMMOD_CMD:-rmmod}"
 P3S_FW_BRCM_DIR="${P3S_FW_BRCM_DIR:-/lib/firmware/brcm}"
 P3S_FW_ALT_DIR="${P3S_FW_ALT_DIR:-/lib/firmware/brcm-p3s}"
 
@@ -242,20 +246,27 @@ p3s_pcie_activate() {
 
 p3s_pcie_select_fw() {
 	_variant="${1:-}"
+	_force="${2:-0}"
 	_dev="${P3S_PCIE_DEV}"
 	_stage_file="${_dev}/stage"
 	_dst_dir="${P3S_FW_BRCM_DIR}"
 	_alt_dir="${P3S_FW_ALT_DIR}"
 
-	if [ -r "${_stage_file}" ]; then
+	if [ "${_force}" != "1" ] && [ -r "${_stage_file}" ]; then
 		_cur=$(tr -d ' \t\r\n' < "${_stage_file}" 2>/dev/null || true)
 		case "${_cur}" in
 		7)
-			p3s_pcie_log "pcie: refusing --select-fw at stage 7 (endpoint already bound)"
+			p3s_pcie_log "pcie: refusing --select-fw at stage 7 (endpoint already bound; pass --force after rmmod)"
 			return 6
 			;;
 		esac
 	fi
+
+	for _pd in "${P3S_SYS_BUS_PCI}"/*; do
+		[ -e "${_pd}/driver" ] || continue
+		p3s_pcie_log "pcie: refusing --select-fw while driver bound at ${_pd##*/} (unload brcmfmac first)"
+		return 6
+	done
 
 	case "${_variant}" in
 	c0-semco)
@@ -296,4 +307,78 @@ p3s_pcie_select_fw() {
 		   "${_dst_dir}/brcmfmac4389-pcie.txt" || true
 	p3s_pcie_log "pcie: staged BCM4389 variant ${_variant} (${_bin} + ${_nv}) -> ${_dst_dir}"
 	return 0
+}
+
+p3s_pcie_unload_brcm() {
+	if command -v "${P3S_PCIE_MODPROBE_CMD}" >/dev/null 2>&1; then
+		"${P3S_PCIE_MODPROBE_CMD}" -r brcmfmac >/dev/null 2>&1 || true
+	fi
+	for _mod in brcmfmac_wcc brcmfmac_cyw brcmfmac_bca brcmfmac brcmutil; do
+		if command -v "${P3S_PCIE_RMMOD_CMD}" >/dev/null 2>&1; then
+			"${P3S_PCIE_RMMOD_CMD}" "${_mod}" >/dev/null 2>&1 || true
+		fi
+	done
+}
+
+p3s_pcie_reset_ep() {
+	_ep=""
+	for _pd in "${P3S_SYS_BUS_PCI}"/*; do
+		[ -d "${_pd}" ] || continue
+		_vid=$(tr -d ' \t\r\n' < "${_pd}/vendor" 2>/dev/null || true)
+		_did=$(tr -d ' \t\r\n' < "${_pd}/device" 2>/dev/null || true)
+		if [ "${_vid}" = "0x14e4" ] && [ "${_did}" = "0x4441" ]; then
+			_ep="${_pd}"
+			break
+		fi
+	done
+
+	p3s_pcie_unload_brcm
+
+	if [ -z "${_ep}" ]; then
+		if [ -w "${P3S_SYS_BUS_PCI_RESCAN}" ]; then
+			p3s_pcie_log "pcie: no 14e4:4441 device present; triggering PCI rescan"
+			printf '1\n' > "${P3S_SYS_BUS_PCI_RESCAN}" 2>/dev/null || return 5
+			"${P3S_PCIE_SLEEP_CMD}" 1 >/dev/null 2>&1 || true
+			_pcis=$(p3s_pcie_list_pci_devs)
+			[ -n "${_pcis}" ] && { p3s_pcie_log "pcie: rescan found pci=[${_pcis}]"; return 0; }
+		fi
+		p3s_pcie_log "pcie: --reset-ep failed (14e4:4441 missing under ${P3S_SYS_BUS_PCI})"
+		return 2
+	fi
+
+	if [ -w "${_ep}/reset" ]; then
+		printf '1\n' > "${_ep}/reset" 2>/dev/null || true
+	fi
+	if [ ! -w "${_ep}/remove" ]; then
+		p3s_pcie_log "pcie: ${_ep}/remove is not writable"
+		return 3
+	fi
+	if ! printf '1\n' > "${_ep}/remove" 2>/dev/null; then
+		p3s_pcie_log "pcie: failed writing 1 to ${_ep}/remove"
+		return 5
+	fi
+	"${P3S_PCIE_SLEEP_CMD}" 1 >/dev/null 2>&1 || true
+
+	if [ ! -w "${P3S_SYS_BUS_PCI_RESCAN}" ]; then
+		p3s_pcie_log "pcie: ${P3S_SYS_BUS_PCI_RESCAN} is not writable"
+		return 3
+	fi
+	if ! printf '1\n' > "${P3S_SYS_BUS_PCI_RESCAN}" 2>/dev/null; then
+		p3s_pcie_log "pcie: failed writing 1 to ${P3S_SYS_BUS_PCI_RESCAN}"
+		return 5
+	fi
+	_w=0
+	while [ "${_w}" -lt 5 ]; do
+		_pcis=$(p3s_pcie_list_pci_devs)
+		case "${_pcis}" in
+		*0x14e4:0x4441*)
+			p3s_pcie_log "pcie: endpoint remove+rescan complete pci=[${_pcis}]"
+			return 0
+			;;
+		esac
+		"${P3S_PCIE_SLEEP_CMD}" 1 >/dev/null 2>&1 || true
+		_w=$((_w + 1))
+	done
+	p3s_pcie_log "pcie: endpoint remove+rescan finished but 14e4:4441 absent"
+	return 2
 }

@@ -16,9 +16,10 @@ set -u
 
 ACTION="activate"
 FW_VARIANT=""
+FW_FORCE=0
 
 usage() {
-	echo "Usage: p3s-pcie-init [--status | --select-fw c0-semco|c0-1wk|c1-semco|b0-1wk | --target 1..7]" >&2
+	echo "Usage: p3s-pcie-init [--status | --select-fw c0-semco|c0-1wk|c1-semco|b0-1wk [--force] | --reset-ep | --target 1..7]" >&2
 }
 
 while [ $# -gt 0 ]; do
@@ -32,6 +33,14 @@ while [ $# -gt 0 ]; do
 		ACTION="select-fw"
 		FW_VARIANT="$2"
 		shift 2
+		;;
+	--force)
+		FW_FORCE=1
+		shift
+		;;
+	--reset-ep)
+		ACTION="reset-ep"
+		shift
 		;;
 	--target)
 		[ $# -ge 2 ] || { usage; exit 2; }
@@ -61,7 +70,9 @@ fi
 if [ "${ACTION}" = "status" ]; then
 	p3s_pcie_status
 elif [ "${ACTION}" = "select-fw" ]; then
-	p3s_pcie_select_fw "${FW_VARIANT}"
+	p3s_pcie_select_fw "${FW_VARIANT}" "${FW_FORCE}"
+elif [ "${ACTION}" = "reset-ep" ]; then
+	p3s_pcie_reset_ep
 else
 	p3s_pcie_activate
 fi

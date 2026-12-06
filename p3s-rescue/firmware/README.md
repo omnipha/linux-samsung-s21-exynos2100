@@ -37,7 +37,8 @@ extracted from `~/phone-second-life-data/mb011/stock/super.img.lz4` into
 
 Additional verified stock `p3s` variants kept in `p3s-rescue/firmware/p3s/alt/`
 (`bcmdhd_sta.bin_c1` `234e3abe...` + `nvram.txt_ES40_semco_c1` `bb111969...`,
-`bcmdhd_sta.bin` `605ce149...` + `nvram.txt` `aa73ca35...`, and Murata
-`nvram.txt_1wk_es43_c0` `5a49040c...`) cover C1 / B0 / Murata 1WK modules without
-guessing cross-board blobs; exact live chiprev/CID/RF calibration remains
-unproven until Stage 7 hardware execution on `mb011`.
+`bcmdhd_sta.bin` `605ce149...` + `nvram.txt` `aa73ca35...`,
+`nvram.txt_4389_3321` / `nvram.txt_4389_3323` `4ff3fabf...`, `nvram.txt_4389_3332` `1951c29a...`,
+`nvram.txt_ES30_semco_c0` `2178c239...`, and Murata `nvram.txt_1wk_es40_c0`..`es43_c0`)
+cover C1 / C0 / B0 / SEMCO / Murata 1WK modules without guessing cross-board blobs;
+exact live chiprev/CID/RF calibration remains unproven until hardware verification on `mb011`.
