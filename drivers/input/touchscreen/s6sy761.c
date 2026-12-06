@@ -933,6 +933,8 @@ static int s6sy761_probe(struct i2c_client *client)
 		return err;
 
 	pm_runtime_enable(&client->dev);
+	/* Keep touch sensing powered on across DPMS/idle even without rootfs udev rules. */
+	pm_runtime_forbid(&client->dev);
 
 	dev_info(&client->dev, "probed devid=0x%04x max=%ux%u event_size=%u irq=%d\n",
 		 sdata->devid, max_x, max_y, sdata->event_size, client->irq);

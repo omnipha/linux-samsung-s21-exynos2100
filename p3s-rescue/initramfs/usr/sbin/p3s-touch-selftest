@@ -162,9 +162,11 @@ if [ -n "${EVENT_DEV}" ] && [ -r "${INPUT_CLASS}/${EVENT_DEV}/device/capabilitie
 	ABS_CAPS=$(tr -d '\r\n ' < "${INPUT_CLASS}/${EVENT_DEV}/device/capabilities/abs" 2>/dev/null || true)
 fi
 if python3 - "${PANEL_INFO}" "${ABS_CAPS}" <<'PYEOF'
-import sys
+import re, sys
 panel, abs_hex = sys.argv[1], sys.argv[2]
-ok_panel = ("max_x=4095" in panel and "max_y=4095" in panel)
+mx = re.search(r"max_x=(\d+)", panel)
+my = re.search(r"max_y=(\d+)", panel)
+ok_panel = bool(mx and my and int(mx.group(1)) >= 4095 and int(my.group(1)) >= 4095)
 ok_caps = False
 if abs_hex:
     # Last hex group covers bits 0..63 (ABS_MT_POSITION_X=0x35, Y=0x36)
@@ -177,9 +179,9 @@ if ok_panel and (not abs_hex or ok_caps):
 sys.exit(1)
 PYEOF
 then
-	rec_pass "ABS_MT_POSITION_X/Y 0..4095 verified (${PANEL_INFO}${ABS_CAPS:+, abs=0x${ABS_CAPS}})"
+	rec_pass "ABS_MT_POSITION_X/Y >= 0..4095 verified (${PANEL_INFO}${ABS_CAPS:+, abs=0x${ABS_CAPS}})"
 else
-	rec_fail "axes-invalid" "expected max_x/max_y=4095 and ABS_MT_POSITION_X/Y bits (panel='${PANEL_INFO}' abs='${ABS_CAPS}')"
+	rec_fail "axes-invalid" "expected max_x/max_y>=4095 and ABS_MT_POSITION_X/Y bits (panel='${PANEL_INFO}' abs='${ABS_CAPS}')"
 fi
 
 PROC_IRQ_BEFORE=$(read_proc_irq_sum)

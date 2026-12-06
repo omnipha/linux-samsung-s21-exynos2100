@@ -56,6 +56,13 @@ done
 PCI_DIR="${P3S_WLAN_PCI_DIR:-/sys/bus/pci/devices}"
 NET_DIR="${P3S_WLAN_NET_DIR:-/sys/class/net}"
 PROC_NET_TCP="${P3S_WLAN_PROC_NET_TCP:-/proc/net/tcp}"
+if [ -n "${P3S_WLAN_PROC_NET_TCP6:-}" ]; then
+	PROC_NET_TCP6="${P3S_WLAN_PROC_NET_TCP6}"
+elif [ "${PROC_NET_TCP}" = "/proc/net/tcp" ]; then
+	PROC_NET_TCP6="/proc/net/tcp6"
+else
+	PROC_NET_TCP6="/dev/null"
+fi
 PCIE_INIT_CMD="${P3S_WLAN_PCIE_INIT_CMD:-p3s-pcie-init}"
 DMESG_CMD="${P3S_WLAN_DMESG_CMD:-dmesg}"
 IP_CMD="${P3S_WLAN_IP_CMD:-ip}"
@@ -73,15 +80,32 @@ rec_info() { echo "INFO: $*"; }
 check_usb_ssh() {
 	_tag="$1"
 	_usb_up=0
-	if [ -r "${NET_DIR}/ncm0/operstate" ]; then
-		_st=$(tr -d '\r\n ' < "${NET_DIR}/ncm0/operstate" 2>/dev/null || true)
-		[ "${_st}" = "up" ] || [ "${_st}" = "unknown" ] && _usb_up=1
+	for _nif in ncm0 usb0; do
+		if [ -r "${NET_DIR}/${_nif}/operstate" ]; then
+			_st=$(tr -d '\r\n ' < "${NET_DIR}/${_nif}/operstate" 2>/dev/null || true)
+			if [ "${_st}" = "up" ] || [ "${_st}" = "unknown" ]; then
+				_usb_up=1
+				break
+			fi
+		fi
+		if [ -r "${NET_DIR}/${_nif}/carrier" ]; then
+			_cr=$(tr -d '\r\n ' < "${NET_DIR}/${_nif}/carrier" 2>/dev/null || true)
+			if [ "${_cr}" = "1" ]; then
+				_usb_up=1
+				break
+			fi
+		fi
+	done
+	_ssh_listen=0
+	if { [ -r "${PROC_NET_TCP}" ] && grep -qi ':0016 ' "${PROC_NET_TCP}" 2>/dev/null; } \
+	   || { [ -r "${PROC_NET_TCP6}" ] && grep -qi ':0016 ' "${PROC_NET_TCP6}" 2>/dev/null; }; then
+		_ssh_listen=1
 	fi
-	if [ -r "${PROC_NET_TCP}" ] && grep -qi ':0016 ' "${PROC_NET_TCP}" 2>/dev/null && [ "${_usb_up}" -eq 1 ]; then
-		rec_pass "USB-SSH (${_tag}): ncm0 healthy and port 22 listening"
+	if [ "${_ssh_listen}" -eq 1 ] && [ "${_usb_up}" -eq 1 ]; then
+		rec_pass "USB-SSH (${_tag}): ncm0/usb0 healthy and port 22 listening"
 		return 0
 	fi
-	rec_fail "usb-ssh-degraded" "USB-SSH degraded (${_tag})"
+	rec_fail "usb-ssh-degraded" "USB-SSH degraded (${_tag}: usb_up=${_usb_up} ssh_listen=${_ssh_listen})"
 	return 1
 }
 

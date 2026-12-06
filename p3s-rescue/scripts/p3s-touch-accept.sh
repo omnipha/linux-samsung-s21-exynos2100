@@ -38,6 +38,13 @@ esac
 I2C_DIR="${P3S_TOUCH_I2C_DIR:-/sys/bus/i2c/devices}"
 PROC_IRQS="${P3S_TOUCH_PROC_IRQS:-/proc/interrupts}"
 PROC_NET_TCP="${P3S_TOUCH_PROC_NET_TCP:-/proc/net/tcp}"
+if [ -n "${P3S_TOUCH_PROC_NET_TCP6:-}" ]; then
+	PROC_NET_TCP6="${P3S_TOUCH_PROC_NET_TCP6}"
+elif [ "${PROC_NET_TCP}" = "/proc/net/tcp" ]; then
+	PROC_NET_TCP6="/proc/net/tcp6"
+else
+	PROC_NET_TCP6="/dev/null"
+fi
 NET_DIR="${P3S_TOUCH_NET_DIR:-/sys/class/net}"
 UINPUT_DEV="${P3S_TOUCH_UINPUT_DEV:-/dev/uinput}"
 DMESG_CMD="${P3S_TOUCH_DMESG_CMD:-dmesg}"
@@ -65,12 +72,26 @@ read_proc_irq_sum() {
 check_usb_ssh() {
 	_tag="$1"
 	_usb_up=0
-	if [ -r "${NET_DIR}/ncm0/operstate" ]; then
-		_st=$(tr -d '\r\n ' < "${NET_DIR}/ncm0/operstate" 2>/dev/null || true)
-		[ "${_st}" = "up" ] || [ "${_st}" = "unknown" ] && _usb_up=1
-	fi
-	if [ -r "${PROC_NET_TCP}" ] && grep -qi ':0016 ' "${PROC_NET_TCP}" 2>/dev/null && [ "${_usb_up}" -eq 1 ]; then
-		rec_pass "USB-SSH (${_tag}): ncm0 healthy and port 22 listening"
+	for _nif in ncm0 usb0; do
+		if [ -r "${NET_DIR}/${_nif}/operstate" ]; then
+			_st=$(tr -d '\r\n ' < "${NET_DIR}/${_nif}/operstate" 2>/dev/null || true)
+			if [ "${_st}" = "up" ] || [ "${_st}" = "unknown" ]; then
+				_usb_up=1
+				break
+			fi
+		fi
+		if [ -r "${NET_DIR}/${_nif}/carrier" ]; then
+			_cr=$(tr -d '\r\n ' < "${NET_DIR}/${_nif}/carrier" 2>/dev/null || true)
+			if [ "${_cr}" = "1" ]; then
+				_usb_up=1
+				break
+			fi
+		fi
+	done
+	if { { [ -r "${PROC_NET_TCP}" ] && grep -qi ':0016 ' "${PROC_NET_TCP}" 2>/dev/null; } \
+	     || { [ -r "${PROC_NET_TCP6}" ] && grep -qi ':0016 ' "${PROC_NET_TCP6}" 2>/dev/null; }; } \
+	   && [ "${_usb_up}" -eq 1 ]; then
+		rec_pass "USB-SSH (${_tag}): ncm0/usb0 healthy and port 22 listening"
 		return 0
 	fi
 	rec_info "USB-SSH (${_tag}): ncm0/sshd check skipped or not up in this environment"

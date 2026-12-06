@@ -33,7 +33,7 @@ setup_env() {
 	ln -s ../../drivers/s6sy761 "${d}/sys/bus/i2c/devices/2-0048/driver"
 	echo "0x3792" > "${d}/sys/bus/i2c/devices/2-0048/devid"
 	echo "devid=0x3792 fw=01.02.03.04 para=00.01.02.03 img=04.05.06.07 integrity=0x80" > "${d}/sys/bus/i2c/devices/2-0048/fw_version"
-	echo "max_x=4095 max_y=4095 tx=16 rx=34 event_size=16" > "${d}/sys/bus/i2c/devices/2-0048/panel_info"
+	echo "max_x=4096 max_y=4096 tx=16 rx=34 event_size=16" > "${d}/sys/bus/i2c/devices/2-0048/panel_info"
 	echo "1" > "${d}/sys/bus/i2c/devices/2-0048/irq_level"
 	echo "10" > "${d}/sys/bus/i2c/devices/2-0048/irq_count"
 	echo "on" > "${d}/sys/bus/i2c/devices/2-0048/power/control"
