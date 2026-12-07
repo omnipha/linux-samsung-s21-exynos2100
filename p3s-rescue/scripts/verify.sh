@@ -359,8 +359,9 @@ if grep -E '^\s*bootargs\s*=' "${OUTDIR}/verify-dtb.dts" >/dev/null \
 else
 	bad "DTB bootargs must omit both clk_ignore_unused and pd_ignore_unused"
 fi
-for node in 'clock-controller@1a330000' 'clock-controller@11000000' \
-	    'syscon@11020000' 'pinctrl@10730000' 'pinctrl@11040000' \
+for node in 'clock-controller@1a330000' 'clock-controller@10a00000' \
+	    'clock-controller@11000000' 'syscon@11020000' \
+	    'pinctrl@10730000' 'pinctrl@11040000' \
 	    'phy@13104000' 'ufs@13100000' 'regulator-ufs-vcc' \
 	    'samsung,exynos2100-ufs' 'samsung,exynos2100-ufs-phy' \
 	    'limit-hs-gear = <0x03>' 'dma-coherent'; do
@@ -437,7 +438,7 @@ fi
 if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys
 src = open(sys.argv[1]).read()
-for sym in ("CLK_GOUT_CMU_HSI0_BUS", "CLK_GOUT_CMU_HSI0_USB31DRD", "CLK_GOUT_CMU_HSI0_DPGTC",
+for sym in ("CLK_GOUT_CMU_HSI0_DPGTC",
             "CLK_GOUT_CMU_PERIC0_BUS", "CLK_GOUT_CMU_PERIC0_IP0", "CLK_GOUT_CMU_PERIC0_IP1",
             "CLK_GOUT_CMU_PERIC1_BUS",
             "CLK_GOUT_CMU_DPUB", "CLK_GOUT_CMU_DPUB_BUS",
@@ -447,9 +448,24 @@ for sym in ("CLK_GOUT_CMU_HSI0_BUS", "CLK_GOUT_CMU_HSI0_USB31DRD", "CLK_GOUT_CMU
             "CLK_GOUT_HSI1_UFS_EMBD_CLK_UNIPRO",
             "CLK_GOUT_HSI1_UFS_EMBD_FMP_CLK",
             "CLK_GOUT_HSI1_RSTNSYNC_UFS_EMBD",
+            "CLK_GOUT_HSI0_CMU_PCLK", "CLK_GOUT_HSI0_D_TZPC_PCLK",
+            "CLK_GOUT_HSI0_LHM_AXI_P", "CLK_GOUT_HSI0_LHS_ACEL_D",
+            "CLK_GOUT_HSI0_PPMU_BUS1_ACLK", "CLK_GOUT_HSI0_PPMU_BUS1_PCLK",
+            "CLK_GOUT_HSI0_RSTNSYNC_BUS", "CLK_GOUT_HSI0_SYSMMU_USB_CLK_S2",
+            "CLK_GOUT_HSI0_SYSREG_PCLK", "CLK_GOUT_HSI0_VGEN_LITE_CLK",
+            "CLK_GOUT_HSI0_XIU_D1_ACLK",
             "CLK_GOUT_PERIC0_BUSP"):
     m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
     if not m or "CLK_IS_CRITICAL" not in m.group(0):
+        sys.exit(1)
+for sym in ("CLK_GOUT_CMU_HSI0_BUS", "CLK_GOUT_CMU_HSI0_USB31DRD"):
+    m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
+    if not m or "CLK_IS_CRITICAL" in m.group(0):
+        sys.exit(1)
+for req in ("CLK_CON_DIV_DIV_CLK_HSI0_USB31DRD",
+            "CLK_MOUT_HSI0_USB20PHY_USER",
+            "CLK_DOUT_HSI0_USB31DRD"):
+    if req not in src:
         sys.exit(1)
 for sym in ("CLK_GOUT_PERIC0_RSTNSYNC_USI_I2C", "CLK_GOUT_PERIC0_RSTNSYNC_USI00",
             "CLK_GOUT_PERIC0_RSTNSYNC_USI01", "CLK_GOUT_PERIC0_RSTNSYNC_USI02",
@@ -460,9 +476,39 @@ for sym in ("CLK_GOUT_PERIC0_RSTNSYNC_USI_I2C", "CLK_GOUT_PERIC0_RSTNSYNC_USI00"
         sys.exit(1)
 PYEOF
 then
-	ok "CMU_TOP HSI0/PERIC0/PERIC1/DPU, CMU_PERIC0 BUSP/RSTNSYNC, and CMU_HSI1 UFS gates protected for clk_ignore_unused removal"
+	ok "CMU_TOP/HSI0/PERIC0/HSI1 critical flags, DIV_CLK_HSI0_USB31DRD, and consumer-held HSI0 top gates verified (#56)"
 else
-	bad "CMU_TOP/PERIC0/HSI1 critical or ignore-unused clock guards missing"
+	bad "CMU_TOP/HSI0/PERIC0/HSI1 clock guard or DIV_CLK_HSI0_USB31DRD check failed"
+fi
+if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+dts = open(sys.argv[1]).read()
+for old in ("clock-hsi0-26m", "clock-hsi0-bus"):
+    if old in dts:
+        sys.exit(1)
+osc = re.search(r"clock-oscclk\s*\{(.*?)\};", dts, re.S)
+hsi0 = re.search(r"clock-controller@10a00000\s*\{(.*?)\};", dts, re.S)
+if not osc or not hsi0 or 'samsung,exynos2100-cmu-hsi0' not in hsi0.group(1):
+    sys.exit(1)
+m_osc_ph = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", osc.group(1))
+m_hsi0_ph = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", hsi0.group(1))
+if not m_osc_ph or not m_hsi0_ph:
+    sys.exit(1)
+osc_ph = m_osc_ph.group(1)
+hsi0_ph = m_hsi0_ph.group(1)
+phy = re.search(r"phy@10c00000\s*\{(.*?)\n\t+\};", dts, re.S)
+usb = re.search(r"usb@10e00000\s*\{(.*?)\n\t+\};", dts, re.S)
+if not phy or not usb:
+    sys.exit(1)
+if f"clocks = <{hsi0_ph} 0x11 {osc_ph} {hsi0_ph} 0x11 {hsi0_ph} 0x15 {hsi0_ph} 0x14>;" not in phy.group(1):
+    sys.exit(1)
+if f"clocks = <{hsi0_ph} 0x12 {hsi0_ph} 0x13>;" not in usb.group(1):
+    sys.exit(1)
+PYEOF
+then
+	ok "DTB instantiates cmu_hsi0 (0x10a00000) and wires USB PHY + DWC3 without fixed-clock placeholders (#56)"
+else
+	bad "DTB cmu_hsi0 instantiation or USB PHY/DWC3 clock wiring check failed"
 fi
 if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
 import re, sys
