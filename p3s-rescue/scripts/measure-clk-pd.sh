@@ -123,6 +123,7 @@ for dev_name in \
 	10400000.clock-controller \
 	10700000.clock-controller \
 	11000000.clock-controller \
+	11d00000.clock-controller \
 	10a00000.clock-controller \
 	18400000.clock-controller \
 	19c00000.clock-controller \
@@ -130,11 +131,13 @@ for dev_name in \
 	105600c0.usi/10560000.i2c \
 	105700c0.usi/10570000.i2c \
 	105d00c0.usi/105d0000.i2c \
+	11f100c0.usi/11f10000.i2c \
 	18500000.gpu \
 	113b0000.pcie \
 	10430000.pinctrl \
 	10730000.pinctrl \
 	11040000.pinctrl \
+	11d30000.pinctrl \
 	15900000.mailbox \
 	15862000.power-domain \
 	15862080.power-domain \
@@ -491,14 +494,31 @@ mark(
     "3/3 (peric0, peric1, hsi1 drv=samsung-pinctrl dt_clks=yes)",
 )
 
-# 7. Per-CMU sorted list of hw=Y gates matches reference (allowing known post-v54 opt-in/BT consumer gates)
+# 7. Per-CMU sorted list of hw=Y gates matches reference (allowing known post-v54 opt-in/BT/PERIC2 consumer gates)
 allowed_extra_hw_y = {
-    "cmu": {"gout_cmu_peric1_ip0"},
+    "cmu": {
+        "gout_cmu_peric1_ip0",
+        "gout_cmu_peric2_bus",
+        "gout_cmu_peric2_ip0",
+        "gout_cmu_peric2_ip1",
+    },
     "g3d": {"gout_g3d_gpu_clk", "gout_g3d_gpu_clk_coregroup", "gout_g3d_gpu_clk_stacks"},
     "peric1": {
         "gout_peric1_rstnsync_uart_bt",
         "gout_peric1_uart_bt_ipclk",
         "gout_peric1_uart_bt_pclk",
+    },
+    "peric2": {
+        "gout_peric2_cmu_pclk",
+        "gout_peric2_rstnsync_oscclk",
+        "gout_peric2_d_tzpc_pclk",
+        "gout_peric2_gpio_pclk",
+        "gout_peric2_lhm_axi_p",
+        "gout_peric2_rstnsync_busp",
+        "gout_peric2_rstnsync_usi_i2c",
+        "gout_peric2_sysreg_pclk",
+        "gout_peric2_usi09_i2c_ipclk",
+        "gout_peric2_usi09_i2c_pclk",
     },
 }
 all_cmus = sorted(set(ref["cmu_hw_y"].keys()) | set(actual["cmu_hw_y"].keys()))

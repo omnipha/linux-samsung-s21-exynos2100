@@ -1926,6 +1926,46 @@ else
 	bad "vmlinux missing exynos_dsim_bl driver symbols"
 fi
 
+section "PERIC2 HSI2C19 & dual CS35L41 speaker amps (#60 Schritt 1)"
+for sym in CONFIG_SOUND CONFIG_SND CONFIG_SND_SOC CONFIG_SND_SOC_CS35L41_I2C; do
+	require_cfg "${sym#CONFIG_}" y
+done
+if grep -q 'pinctrl6 = "/soc@0/pinctrl@11d30000"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'clock-controller@11d00000' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'syscon@11d21000' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'pinctrl@11d30000' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'usi@11f100c0' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'i2c@11f10000' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'compatible = "cirrus,cs35l41"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'sound-name-prefix = "cs35l40-bot"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'sound-name-prefix = "cs35l40-rcv"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'regulator-vbat' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB wires CMU_PERIC2, pinctrl6 (11d30000), usi_19/hsi2c_19 (11f10000), VBAT, and dual cs35l41@40/@41"
+else
+	bad "DTB missing CMU_PERIC2, pinctrl_peric2, usi_19/hsi2c_19, VBAT, or cs35l41 nodes"
+fi
+if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1]).read()
+for sym in ("CLK_GOUT_CMU_PERIC2_IP0", "CLK_GOUT_CMU_PERIC2_IP1",
+            "CLK_GOUT_PERIC2_RSTNSYNC_USI_I2C",
+            "CLK_GOUT_PERIC2_USI09_I2C_IPCLK", "CLK_GOUT_PERIC2_USI09_I2C_PCLK"):
+    m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
+    if not m or "CLK_IS_CRITICAL" in m.group(0):
+        sys.exit(1)
+PYEOF
+then
+	ok "CMU_PERIC2 HSI2C19 clocks use dynamic consumer gating (no CLK_IS_CRITICAL)"
+else
+	bad "CMU_PERIC2 HSI2C19 clocks missing or marked CLK_IS_CRITICAL"
+fi
+if grep -q "cs35l41_i2c_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "cs35l41_probe" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes cs35l41_i2c_probe and cs35l41_probe"
+else
+	bad "vmlinux missing cs35l41 I2C codec driver symbols"
+fi
+
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"

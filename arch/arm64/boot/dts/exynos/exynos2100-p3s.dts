@@ -108,6 +108,15 @@
 		regulator-always-on;
 	};
 
+	vbat: regulator-vbat {
+		compatible = "regulator-fixed";
+		regulator-name = "VBAT";
+		regulator-min-microvolt = <4200000>;
+		regulator-max-microvolt = <4200000>;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
 	/*
 	 * 12 GiB DRAM map as populated by sboot on SM-G998B (mb011).
 	 * Low 2 GiB (0x80000000..0xffffffff) minus secure carveouts;
@@ -527,6 +536,18 @@
 		samsung,pin-pud = <0>;
 		samsung,pin-drv = <3>;
 	};
+
+	cs35l41_r_reset: cs35l41-r-reset-pins {
+		samsung,pins = "gpb1-0";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+	};
+
+	cs35l41_l_reset: cs35l41-l-reset-pins {
+		samsung,pins = "gpb1-3";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+	};
 };
 
 &pinctrl_peric0 {
@@ -542,6 +563,13 @@
 		samsung,pins = "gpm8-0";
 		samsung,pin-function = <1>;
 		samsung,pin-pud = <0>;
+	};
+
+	spk_amp_int: spk-amp-int-pins {
+		samsung,pins = "gpm16-0";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
 	};
 };
 
@@ -606,9 +634,68 @@
 	status = "okay";
 };
 
+/* Dual CS35L41 speaker amplifiers (cs35l40-bot @0x40, cs35l40-rcv @0x41) */
+&usi_19 {
+	status = "okay";
+};
+
+&hsi2c_19 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&hsi2c_19_bus &spk_amp_int>;
+	status = "okay";
+
+	speaker-amp@40 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x40>;
+		interrupt-parent = <&gpm16>;
+		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cs35l41_r_reset>;
+		reset-gpios = <&gpb1 0 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&amp_va_ldo2>;
+		VP-supply = <&vbat>;
+		sound-name-prefix = "cs35l40-bot";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+		#sound-dai-cells = <1>;
+	};
+
+	speaker-amp@41 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x41>;
+		interrupt-parent = <&gpm16>;
+		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cs35l41_l_reset>;
+		reset-gpios = <&gpb1 3 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&amp_va_ldo2>;
+		VP-supply = <&vbat>;
+		sound-name-prefix = "cs35l40-rcv";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+		#sound-dai-cells = <1>;
+	};
+};
+
 /* Voltages are kept as programmed by OTP / bootloader */
 &main_pmic {
 	regulators {
+		amp_va_ldo2: ldo2 {
+			regulator-name = "vdd_ldo2";
+			regulator-always-on;
+		};
+
 		usb_ldo10: ldo10 {
 			regulator-name = "vdd085_usb";
 		};
