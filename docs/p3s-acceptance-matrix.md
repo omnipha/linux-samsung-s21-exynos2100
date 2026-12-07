@@ -1,6 +1,6 @@
-# Samsung Galaxy S21 Ultra (`p3s` / `mb011`) — Acceptance Matrix (Issues #12, #13, #48–#52)
+# Samsung Galaxy S21 Ultra (`p3s` / `mb011`) — Acceptance Matrix (Issues #12, #13, #48–#52, #54)
 
-Base commit: `10e92736a` (Touch ancestry `4e88e3efa` preserved).
+Base commit: `41d979311` (Touch ancestry `4e88e3efa` preserved).
 No secrets, PSKs, or new firmware binaries are stored in this document or repository.
 
 ## Summary Acceptance Table
@@ -14,9 +14,11 @@ No secrets, PSKs, or new firmware binaries are stored in this document or reposi
 | **#50** | `switch_root`, 20s Rescue Fallback & 3-Way Boot Menu | **PASS** | `v20-64bit-count`, `v21-phosh-pixman` | `954403e26`, `2efa65be1`, `4f753c237`, `8b3f3cd17` | Not logged in `v20`/`v21` `RESULT.txt` (UTS `1796555571` `v20`) | `switch_root` to `/dev/sda34` (`PARTNAME=userdata`), `e2fsck`, `/dev/block/by-name/*` udev rules + `p3s-blockmap` in Debian, `p3s-reboot-recovery` Python `/dev/mem` fallback, 0 RCU stalls / ext4 errors. |
 | **#51** | Phosh Desktop (Pixman/Cairo Default on `simpledrm`) | **PASS** | `v21-phosh-pixman` (active across `v26`–`v46`) | `e02bbb802`, `8b3f3cd17` | Not logged in `v21` `RESULT.txt`; active on `d04aab62`, `90bbfc1d`, `0fae6dd0` | `greetd` + `phoc` + `phosh --unlocked` + `squeekboard` active on `/dev/dri/card0` (`1440x3200 @60`, scale 3, `fb0/blank=0`), `WLR_RENDERER=pixman`, `LIBGL_ALWAYS_SOFTWARE=1`, `GSK_RENDERER=cairo`, `dconf` no-lock/no-idle/no-dim, hostname `mb011`, Pixman default guarded by `/etc/p3s-gpu-force-pixman`. |
 | **#52** | PCIe0 / BCM4389 WLAN (`wlp1s0`) & Reboot Autoconnect | **PASS** | `v46-wlan-txpost-sfh-llc` | `f08daecc3` (`v46`), `10e92736a` (`p3s-pcie-wlan.service` in `build-rootfs.sh`) | `d6be62c3` (initial), `535f42ef` (manual), **`0fae6dd0`** (systemd autoconnect, 2026-12-07 01:30 & 01:55) | Stage 1..7 ok, `BCM4389/3 wl0 20.80.87.4 (host_sfhllc)`, `wlp1s0` permanent MAC `28:c2:1f:e7:f4:f2`, WPA2/CCMP association + DHCP `192.168.178.155/24`, key-only SSH over WLAN IP, `0` THREADX TRAP 4, automatic reconnect across reboot via `p3s-pcie-wlan.service` (`Before=NetworkManager.service`). |
+| **#54** | Clocks & PM-Domains (`clk_ignore_unused` & `pd_ignore_unused` retired) | **PASS** | `v49-clk-no-ignore-unused`, `v50-pd-no-ignore-unused` | `45d40f4c8` (`v49`), `41d979311` (`v50`, ancestor `4e88e3efa`) | `2ac586de` (`v49`), **`21f3ad25`** (`v50`, Supervisor 2026-12-07 04:53–04:59) | `/proc/cmdline` ohne `clk_ignore_unused` und ohne `pd_ignore_unused`; `dmesg` zeigt `"clk: Disabling unused clocks"` + `"PM: genpd: Disabling unused power domains"`; `pm_genpd_summary`: `pd_hsi0` (`power-domain@15862480`) `on` mit `10c00000.phy` + `10e00000.usb` `active` (`SW`); `clk_orphan_summary` leer; USB-NCM/SSH, `ttyACM0`, UFS `sda34` rw (`sdb..sde` ro), Phosh (`phoc` + `phosh --unlocked`, `greetd`), WLAN stage 7 (`wlp1s0` `192.168.178.155`, Autoconnect + SSH über WLAN), GPU stage 4 (`G78 0x9202`, `renderD128`), Touch `s6sy761` (`2-0048` `slsi_ts`) aktiv, kein Oops/Stall. **Ehrlich vermerkt:** `pd_dpub`/`pd_dpuf0`/`pd_dpuf1`/`pd_embedded_g3d` sind im DTS nicht modelliert (daher von `genpd` nicht abgeschaltet); Touch-Finger, Phosh-Screenshot und `glmark2` unter `v50` offen. |
 
 ## Host Verification Gate (`verify.sh`)
 
 - `v46` (`f08daecc3`): `308 passed, 0 failed`.
 - `v47` (`10e92736a` + `v47` `SHA256SUMS`): `309 passed, 0 failed`.
+- `v50` (`41d979311` + Doku-Abschluss): `312 passed, 0 failed`.
 - Partitions `recovery` (`sda15`), `vbmeta`, `dtbo`, and `vendor_boot` were never modified across the entire bring-up.

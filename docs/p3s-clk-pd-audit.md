@@ -134,3 +134,25 @@ Derived from `v49` live sysfs/debugfs measurements (`chosen:framebuffer`, `18500
 1. **Kernel/DTB cmdline**: Remove `pd_ignore_unused` from `CONFIG_CMDLINE` (`arch/arm64/configs/p3s_rescue_defconfig`) and `chosen/bootargs` (`arch/arm64/boot/dts/exynos/exynos2100-p3s.dts`); **both** `clk_ignore_unused` and `pd_ignore_unused` are now retired (`genpd: Disabling unused power domains` active).
 2. **`drivers/phy/samsung/phy-exynos5-usbdrd.c`**: Enable runtime PM (`devm_pm_runtime_set_active_enabled(dev)`) and call `pm_runtime_forbid(dev)` (with devres `pm_runtime_allow` cleanup) for `samsung,exynos2100-usb31drd-phy` before `devm_phy_create()`, so `10c00000.phy` and its child `phy-*` devices are active `genpd` consumers of `pd_hsi0` alongside `10e00000.usb` (`dwc3`), avoiding `GENPD_FLAG_ALWAYS_ON`.
 3. **`exynos2100.dtsi`**: Keep `pd_dpub`/`pd_dpuf0`/`pd_dpuf1`/`pd_embedded_g3d` out of DTS (Single-Variable vs `v49`) so `genpd_power_off_unused()` cannot shut down DECON0 or Mali-G78 without PMUCAL sequences.
+
+---
+
+## 5. Messung v50 (`21f3ad25-7173-4af2-87b6-2c5b553372ef`, PASS)
+
+Supervisor-Abnahme auf `mb011` (2026-12-07 04:53–04:59 Europe/Berlin, Image `v50-pd-no-ignore-unused`, Commit `41d979311` auf `feat/issue-54-clk-pd`, Vorfahre Touch `4e88e3efa`, Basis `v49` `45d40f4c8`):
+- **Ergebnis**: **PASS** (`~/phone-second-life-data/mb011/images/v50-pd-no-ignore-unused/RESULT.txt`, `verify.sh` `312 passed, 0 failed`).
+- **Image & Flash**: `boot.img` SHA-256 `87999e6303d026d6dcbba358df29c684e13e6babf7ee3bfb03ffbd695db0c438` auf `sda13` (`PARTNAME=boot`), Readback-SHA identisch, Fallback `/run/boot-backup.img` `358501ad...` (`v49`); `recovery`/`vbmeta`/`dtbo`/`vendor_boot` unberührt.
+- **Boot & Kernel**: `boot_id` `21f3ad25-7173-4af2-87b6-2c5b553372ef` (vorher `2ac586de-9bc8-4d28-8c63-f895b60d510b`), Kernel `7.3.0-p3s-rescue #1 SMP PREEMPT 1796613436 aarch64`.
+- **Cmdline & Clock/PM-Domain-Abschaltung**: `/proc/cmdline` **ohne** `clk_ignore_unused` und **ohne** `pd_ignore_unused`; `dmesg` zeigt `[0.414044] clk: Disabling unused clocks` und `[0.414144] PM: genpd: Disabling unused power domains`; `clk_orphan_summary` leer (0 Orphan-Clocks).
+- **Mess-Dump**: `~/phone-second-life-data/mb011/images/v50-pd-no-ignore-unused/measure-clk-pd-v50-20261207-0401.txt` (360 Zeilen, sha256 `cfd154d3e02c7f9bd9da6b74d019a8a3a2b6312074cc663bee1e938832d51750`):
+  - `pm_genpd_summary`: `power-domain@15862480` (`pd_hsi0`) `on` mit beiden Verbrauchern `10c00000.phy` (`active`, `rpm_ctrl=on`, `SW`) und `10e00000.usb` (`active`, `rpm_ctrl=on`, `SW`).
+  - **USB / SSH / TTY**: `ncm0` `172.16.42.2` Ping `0%` Verlust, `ttyACM0` am Host, key-only SSH (`root`), `sudo -n` ok.
+  - **UFS**: `sda34` ext4 `rw` als `/`, `sdb..sde` `ro`.
+  - **Phosh / Display**: `phoc` + `phosh --unlocked` laufen, `greetd` active (`chosen:framebuffer` `simple-framebuffer`).
+  - **WLAN / PCIe**: PCIe stage 7 (`link_up=1`), `wlp1s0` connected `mindstorms` (`192.168.178.155`, MAC `28:c2:1f:e7:f4:f2`), key-only SSH über WLAN-IP (gleiche `boot_id`) ok; bekanntes `p2p-dev add timeout` wie zuvor.
+  - **GPU**: stage 0 nach Boot (Design), `p3s-gpu-init --target 4` -> stage 4 ok (`G78 0x9202`, `card0`/`card1`/`renderD128`, `vdd_g3d` `800 mV`, `rpm_status=active`).
+  - **Touch**: Input `s6sy761` (`2-0048`, `slsi_ts`, `rpm_status=active`) vorhanden.
+  - **`dmesg`**: kein Oops/BUG/Stall/Hung/TRAP; nur bekannte UFS `dme-set` `"failed 0 retries"` und `ramoops -12`.
+- **Ehrliche Abgrenzung / offene Punkte unter `v50`**:
+  - `pd_dpub` (`0x15862000`), `pd_dpuf0` (`0x15862080`), `pd_dpuf1` (`0x15862100`) und `pd_embedded_g3d` (`0x15862300`) sind in `arch/arm64/boot/dts/exynos/exynos2100.dtsi` **nicht modelliert** (ebenso `CMU_HSI0` `0x10a00000`, `CMU_DPUB` `0x19e00000`, `CMU_DPUF0` `0x19c00000`, `CMU_G3D` `0x18400000`, sowie `pinctrl_peric1`/`pinctrl_peric0` `clocks`-Bindings), und wurden daher von `genpd_power_off_unused()` nicht abgeschaltet (`pd_hsi0` bleibt über `10c00000.phy` + `10e00000.usb` aktiv).
+  - Unter `v50` **nicht gemessen / offen**: Touch mit Finger, Phosh-Screenshot und `glmark2` (zuvor unter `v31`/`v46`/`v48` bestanden).
