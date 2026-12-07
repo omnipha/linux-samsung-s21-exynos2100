@@ -143,46 +143,12 @@
 		clock-output-names = "oscclk";
 	};
 
-	/* Fixed until there is a CMU_PERIC0 driver; enabled by the boot firmware. */
-	clk_usi_200m: clock-usi-200m {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <200000000>;
-		clock-output-names = "usi_200m";
-	};
-
 	/* Fixed until there is a CMU_APM driver; enabled by the boot firmware. */
 	clk_apm_mbox: clock-apm-mbox {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
 		clock-frequency = <100000000>;
 		clock-output-names = "apm_mbox_pclk";
-	};
-
-	/* HSI0 clocks as left on by the boot firmware; no CMU_HSI0 driver yet. */
-	clk_hsi0_26m: clock-hsi0-26m {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <26000000>;
-		clock-output-names = "hsi0_usb_ref";
-	};
-
-	clk_hsi0_bus: clock-hsi0-bus {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <177000000>;
-		clock-output-names = "hsi0_bus";
-	};
-
-	/*
-	 * G3D clock as left on by the boot firmware (PLL_G3D on, PD_EMBEDDED_G3D on;
-	 * stock gpu_dvfs_bl_config_clock = 0x35f48 = 221000 kHz).
-	 */
-	clk_g3d: clock-g3d {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <221000000>;
-		clock-output-names = "g3d";
 	};
 
 	firmware {
@@ -270,6 +236,8 @@
 		pinctrl_peric0: pinctrl@10430000 {
 			compatible = "samsung,exynos2100-pinctrl";
 			reg = <0x10430000 0x1000>;
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_GPIO_PCLK>;
+			clock-names = "pclk";
 			interrupts = <GIC_SPI 509 IRQ_TYPE_LEVEL_HIGH>;
 
 			gpp0: gpp0-gpio-bank {
@@ -456,9 +424,20 @@
 			};
 		};
 
+		cmu_peric1: clock-controller@10700000 {
+			compatible = "samsung,exynos2100-cmu-peric1";
+			reg = <0x10700000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&cmu_top CLK_DOUT_CMU_PERIC1_BUS>,
+				 <&oscclk>;
+			clock-names = "bus", "oscclk";
+		};
+
 		pinctrl_peric1: pinctrl@10730000 {
 			compatible = "samsung,exynos2100-pinctrl";
 			reg = <0x10730000 0x1000>;
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_GPIO_PCLK>;
+			clock-names = "pclk";
 			interrupts = <GIC_SPI 534 IRQ_TYPE_LEVEL_HIGH>;
 
 			gpb3: gpb3-gpio-bank {
@@ -570,6 +549,8 @@
 		pinctrl_hsi1: pinctrl@11040000 {
 			compatible = "samsung,exynos2100-pinctrl";
 			reg = <0x11040000 0x1000>;
+			clocks = <&cmu_hsi1 CLK_GOUT_HSI1_GPIO_PCLK>;
+			clock-names = "pclk";
 			interrupts = <GIC_SPI 356 IRQ_TYPE_LEVEL_HIGH>;
 
 			gpf0: gpf0-gpio-bank {
@@ -822,10 +803,48 @@
 			};
 		};
 
+		pd_dpub: power-domain@15862000 {
+			compatible = "samsung,exynos2100-pd";
+			reg = <0x15862000 0x20>;
+			#power-domain-cells = <0>;
+			power-domains = <&pd_hsi0>;
+		};
+
+		pd_dpuf0: power-domain@15862080 {
+			compatible = "samsung,exynos2100-pd";
+			reg = <0x15862080 0x20>;
+			#power-domain-cells = <0>;
+			power-domains = <&pd_dpub>;
+		};
+
+		pd_dpuf1: power-domain@15862100 {
+			compatible = "samsung,exynos2100-pd";
+			reg = <0x15862100 0x20>;
+			#power-domain-cells = <0>;
+			power-domains = <&pd_dpub>;
+		};
+
+		pd_embedded_g3d: power-domain@15862300 {
+			compatible = "samsung,exynos2100-pd";
+			reg = <0x15862300 0x20>;
+			#power-domain-cells = <0>;
+		};
+
 		pd_hsi0: power-domain@15862480 {
 			compatible = "samsung,exynos2100-pd";
 			reg = <0x15862480 0x20>;
 			#power-domain-cells = <0>;
+		};
+
+		cmu_hsi0: clock-controller@10a00000 {
+			compatible = "samsung,exynos2100-cmu-hsi0";
+			reg = <0x10a00000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&cmu_top CLK_DOUT_CMU_HSI0_BUS>,
+				 <&cmu_top CLK_DOUT_CMU_HSI0_DPGTC>,
+				 <&cmu_top CLK_DOUT_CMU_HSI0_USB31DRD>,
+				 <&oscclk>;
+			clock-names = "bus", "dpgtc", "usb31drd", "oscclk";
 		};
 
 		usbdrd_phy: phy@10c00000 {
@@ -834,8 +853,11 @@
 			      <0x10af0000 0x800>,
 			      <0x10ae0000 0x2800>;
 			reg-names = "phy", "pcs", "pma";
-			clocks = <&clk_hsi0_bus>, <&clk_hsi0_26m>, <&clk_hsi0_bus>,
-				 <&clk_hsi0_bus>, <&clk_hsi0_bus>;
+			clocks = <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_ACLK_PHYCTRL>,
+				 <&oscclk>,
+				 <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_ACLK_PHYCTRL>,
+				 <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_USBPCS_APB_CLK>,
+				 <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_USBDPPHY_SCL_APB>;
 			clock-names = "phy", "ref", "ctrl_aclk", "ctrl_pclk", "scl_pclk";
 			#phy-cells = <1>;
 			power-domains = <&pd_hsi0>;
@@ -847,6 +869,9 @@
 			compatible = "snps,dwc3";
 			reg = <0x10e00000 0x10000>;
 			interrupts = <GIC_SPI 352 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_BUS_CLK_EARLY>,
+				 <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_REF_CLK_40>;
+			clock-names = "bus_early", "ref";
 			phys = <&usbdrd_phy 0>;
 			phy-names = "usb2-phy";
 			power-domains = <&pd_hsi0>;
@@ -857,6 +882,16 @@
 			status = "disabled";
 		};
 
+		cmu_g3d: clock-controller@18400000 {
+			compatible = "samsung,exynos2100-cmu-g3d";
+			reg = <0x18400000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&cmu_top CLK_DOUT_CMU_G3D_BUS>,
+				 <&cmu_top CLK_MOUT_CMU_G3D_SHADER>,
+				 <&oscclk>;
+			clock-names = "bus", "shader", "oscclk";
+		};
+
 		/* Mali-G78 MP14 (Valhall JM); PD_EMBEDDED_G3D is left on by boot firmware. */
 		gpu: gpu@18500000 {
 			compatible = "samsung,exynos2100-mali", "arm,mali-valhall-jm";
@@ -865,10 +900,32 @@
 				     <GIC_SPI 340 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 338 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "job", "mmu", "gpu";
-			clocks = <&clk_g3d>;
+			clocks = <&cmu_g3d CLK_GOUT_G3D_GPU_CLK_STACKS>,
+				 <&cmu_g3d CLK_GOUT_G3D_GPU_CLK>,
+				 <&cmu_g3d CLK_GOUT_G3D_GPU_CLK_COREGROUP>;
+			clock-names = "gpu", "bus", "bus_ace";
+			power-domains = <&pd_embedded_g3d>;
 			/* vendor: system-coherency = <0> (ACE-Lite) */
 			dma-coherent;
 			status = "disabled";
+		};
+
+		cmu_dpuf0: clock-controller@19c00000 {
+			compatible = "samsung,exynos2100-cmu-dpuf0";
+			reg = <0x19c00000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&cmu_top CLK_MOUT_CMU_DPUF0_BUS>,
+				 <&oscclk>;
+			clock-names = "bus", "oscclk";
+		};
+
+		cmu_dpub: clock-controller@19e00000 {
+			compatible = "samsung,exynos2100-cmu-dpub";
+			reg = <0x19e00000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&cmu_top CLK_MOUT_CMU_DPUB_BUS>,
+				 <&oscclk>;
+			clock-names = "bus", "oscclk";
 		};
 	};
 };

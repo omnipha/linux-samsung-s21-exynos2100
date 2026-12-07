@@ -458,7 +458,12 @@ static int brcmf_p2p_set_firmware(struct brcmf_if *ifp, u8 *p2p_mac)
 	s32 ret = 0;
 
 	brcmf_fil_cmd_int_set(ifp, BRCMF_C_DOWN, 1);
-	brcmf_fil_iovar_int_set(ifp, "apsta", 1);
+	ret = brcmf_fil_iovar_int_set(ifp, "apsta", 1);
+	if (ret) {
+		bphy_err(drvr, "failed to set apsta ret %d\n", ret);
+		brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);
+		return ret;
+	}
 	brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);
 
 	/* In case of COB type, firmware has default mac address
@@ -2200,7 +2205,11 @@ static struct wireless_dev *brcmf_p2p_create_p2pdev(struct brcmf_p2p_info *p2p,
 	}
 
 	brcmf_p2p_generate_bss_mac(p2p, addr);
-	brcmf_p2p_set_firmware(pri_ifp, p2p->dev_addr);
+	err = brcmf_p2p_set_firmware(pri_ifp, p2p->dev_addr);
+	if (err) {
+		err = -EOPNOTSUPP;
+		goto fail;
+	}
 
 	brcmf_cfg80211_arm_vif_event(p2p->cfg, p2p_vif);
 	brcmf_fweh_p2pdev_setup(pri_ifp, true);
@@ -2221,6 +2230,7 @@ static struct wireless_dev *brcmf_p2p_create_p2pdev(struct brcmf_p2p_info *p2p,
 	brcmf_fweh_p2pdev_setup(pri_ifp, false);
 	if (!err) {
 		bphy_err(drvr, "timeout occurred\n");
+		(void)brcmf_fil_iovar_int_set(pri_ifp, "p2p_disc", 0);
 		err = -EIO;
 		goto fail;
 	}
@@ -2294,6 +2304,9 @@ struct wireless_dev *brcmf_p2p_add_vif(struct wiphy *wiphy, const char *name,
 	int err = 0;
 	int connidx;
 	u8 *p2p_intf_addr;
+
+	if (!brcmf_feat_is_enabled(ifp, BRCMF_FEAT_P2P))
+		return ERR_PTR(-EOPNOTSUPP);
 
 	if (brcmf_cfg80211_vif_event_armed(cfg))
 		return ERR_PTR(-EBUSY);
@@ -2537,7 +2550,7 @@ s32 brcmf_p2p_attach(struct brcmf_cfg80211_info *cfg, bool p2pdev_forced)
 
 	init_completion(&p2p->send_af_done);
 
-	if (p2pdev_forced) {
+	if (p2pdev_forced && brcmf_feat_is_enabled(pri_ifp, BRCMF_FEAT_P2P)) {
 		err_ptr = brcmf_p2p_create_p2pdev(p2p, NULL, NULL);
 		if (IS_ERR(err_ptr)) {
 			bphy_err(drvr, "P2P device creation failed.\n");

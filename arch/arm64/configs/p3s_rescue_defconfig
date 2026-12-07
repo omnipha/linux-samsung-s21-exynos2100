@@ -31,7 +31,7 @@ CONFIG_ARCH_EXYNOS=y
 CONFIG_ARM64_VA_BITS_48=y
 CONFIG_ARM64_TEXT_OFFSET=0x80000
 CONFIG_P3S_DIAG=y
-CONFIG_CMDLINE="console=ttyGS0 loglevel=8 ignore_loglevel panic=10 panic_on_oops=1 fbcon=font:TER16x32 console=tty0 printk.devkmsg=on ramoops.mem_address=0x8f000000 ramoops.mem_size=0x40000 ramoops.record_size=0x20000 ramoops.pmsg_size=0x20000 clk_ignore_unused pd_ignore_unused"
+CONFIG_CMDLINE="console=ttyGS0 loglevel=8 ignore_loglevel panic=10 panic_on_oops=1 fbcon=font:TER16x32 console=tty0 printk.devkmsg=on ramoops.mem_address=0x8f000000 ramoops.mem_size=0x40000 ramoops.record_size=0x20000 ramoops.pmsg_size=0x20000"
 CONFIG_CMDLINE_FORCE=y
 CONFIG_BUILTIN_DTB=y
 CONFIG_BUILTIN_DTB_NAME="exynos/exynos2100-p3s"

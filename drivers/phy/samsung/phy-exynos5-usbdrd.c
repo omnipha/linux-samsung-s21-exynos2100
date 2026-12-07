@@ -18,6 +18,7 @@
 #include <linux/iopoll.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 #include <linux/mutex.h>
 #include <linux/mfd/syscon.h>
 #include <linux/regmap.h>
@@ -3001,6 +3002,11 @@ static const struct of_device_id exynos5_usbdrd_phy_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, exynos5_usbdrd_phy_of_match);
 
+static void exynos5_usbdrd_pm_runtime_allow(void *data)
+{
+	pm_runtime_allow(data);
+}
+
 static int exynos5_usbdrd_phy_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -3101,6 +3107,24 @@ static int exynos5_usbdrd_phy_probe(struct platform_device *pdev)
 	ret = exynos5_usbdrd_setup_notifiers(phy_drd);
 	if (ret)
 		return ret;
+
+	ret = devm_pm_runtime_set_active_enabled(dev);
+	if (ret)
+		return ret;
+
+	/*
+	 * Exynos 2100 exynos-pd lacks PMUCAL HSI0 save/off/SMC sequences and
+	 * links pd_dpub (DECON0) to pd_hsi0 in vendor DT; keep the PHY active
+	 * so pd_hsi0 stays held in genpd across probe ordering and USB idle.
+	 */
+	if (of_device_is_compatible(node, "samsung,exynos2100-usb31drd-phy")) {
+		pm_runtime_forbid(dev);
+		ret = devm_add_action_or_reset(dev,
+					       exynos5_usbdrd_pm_runtime_allow,
+					       dev);
+		if (ret)
+			return ret;
+	}
 
 	dev_vdbg(dev, "Creating usbdrd_phy phy\n");
 

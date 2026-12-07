@@ -348,14 +348,21 @@ done
 for sym in CONFIG_SCSI_UFS_CRYPTO CONFIG_SWIOTLB; do
 	require_cfg "${sym#CONFIG_}" y
 done
-if grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -q 'clk_ignore_unused' \
-   && grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -q 'pd_ignore_unused'; then
-	ok "CONFIG_CMDLINE preserves clk_ignore_unused and pd_ignore_unused (USB/DECON safe)"
+if ! grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -qE 'clk_ignore_unused|pd_ignore_unused'; then
+	ok "CONFIG_CMDLINE retires both clk_ignore_unused and pd_ignore_unused (#54 Stage 2)"
 else
-	bad "CONFIG_CMDLINE missing clk_ignore_unused or pd_ignore_unused"
+	bad "CONFIG_CMDLINE must omit both clk_ignore_unused and pd_ignore_unused"
 fi
-for node in 'clock-controller@1a330000' 'clock-controller@11000000' \
-	    'syscon@11020000' 'pinctrl@10730000' 'pinctrl@11040000' \
+if grep -E '^\s*bootargs\s*=' "${OUTDIR}/verify-dtb.dts" >/dev/null \
+   && ! grep -E '^\s*bootargs\s*=' "${OUTDIR}/verify-dtb.dts" | grep -qE 'clk_ignore_unused|pd_ignore_unused'; then
+	ok "DTB bootargs retires both clk_ignore_unused and pd_ignore_unused (#54 Stage 2)"
+else
+	bad "DTB bootargs must omit both clk_ignore_unused and pd_ignore_unused"
+fi
+for node in 'clock-controller@1a330000' 'clock-controller@10400000' \
+	    'clock-controller@10700000' 'clock-controller@10a00000' \
+	    'clock-controller@11000000' 'syscon@11020000' \
+	    'pinctrl@10430000' 'pinctrl@10730000' 'pinctrl@11040000' \
 	    'phy@13104000' 'ufs@13100000' 'regulator-ufs-vcc' \
 	    'samsung,exynos2100-ufs' 'samsung,exynos2100-ufs-phy' \
 	    'limit-hs-gear = <0x03>' 'dma-coherent'; do
@@ -432,20 +439,279 @@ fi
 if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys
 src = open(sys.argv[1]).read()
-for sym in ("CLK_GOUT_CMU_HSI0_USB31DRD", "CLK_GOUT_CMU_HSI0_DPGTC",
+for sym in ("CLK_GOUT_CMU_HSI0_DPGTC",
             "CLK_GOUT_CMU_PERIC0_IP0", "CLK_GOUT_CMU_PERIC0_IP1",
             "CLK_GOUT_CMU_HSI1_UFS_EMBD",
             "CLK_GOUT_HSI1_UFS_EMBD_ACLK",
             "CLK_GOUT_HSI1_UFS_EMBD_CLK_UNIPRO",
-            "CLK_GOUT_HSI1_UFS_EMBD_FMP_CLK"):
+            "CLK_GOUT_HSI1_UFS_EMBD_FMP_CLK",
+            "CLK_GOUT_HSI1_RSTNSYNC_UFS_EMBD",
+            "CLK_GOUT_HSI0_CMU_PCLK", "CLK_GOUT_HSI0_D_TZPC_PCLK",
+            "CLK_GOUT_HSI0_LHM_AXI_P", "CLK_GOUT_HSI0_LHS_ACEL_D",
+            "CLK_GOUT_HSI0_PPMU_BUS1_ACLK", "CLK_GOUT_HSI0_PPMU_BUS1_PCLK",
+            "CLK_GOUT_HSI0_RSTNSYNC_BUS", "CLK_GOUT_HSI0_SYSMMU_USB_CLK_S2",
+            "CLK_GOUT_HSI0_SYSREG_PCLK", "CLK_GOUT_HSI0_VGEN_LITE_CLK",
+            "CLK_GOUT_HSI0_XIU_D1_ACLK",
+            "CLK_GOUT_G3D_CMU_PCLK", "CLK_GOUT_G3D_RSTNSYNC_OSCCLK",
+            "CLK_GOUT_G3D_D_TZPC_PCLK", "CLK_GOUT_G3D_GRAY2BIN_CLK",
+            "CLK_GOUT_G3D_LHM_AXI_P_I_CLK", "CLK_GOUT_G3D_LHM_AXI_P_INT_I_CLK",
+            "CLK_GOUT_G3D_LHS_AXI_P_INT_I_CLK", "CLK_GOUT_G3D_RSTNSYNC_BUSD",
+            "CLK_GOUT_G3D_RSTNSYNC_BUSP", "CLK_GOUT_G3D_SYSREG_PCLK",
+            "CLK_GOUT_G3D_VGEN_LITE_CLK",
+            "CLK_GOUT_DPUB_CMU_PCLK", "CLK_GOUT_DPUB_D_TZPC_PCLK",
+            "CLK_GOUT_DPUB_LHM_AXI_P_I_CLK", "CLK_GOUT_DPUB_RSTNSYNC_BUSD",
+            "CLK_GOUT_DPUB_RSTNSYNC_BUSP", "CLK_GOUT_DPUB_SYSREG_PCLK",
+            "CLK_GOUT_DPUF0_CMU_PCLK", "CLK_GOUT_DPUF0_LHM_AXI_D_DPUF1DPUF0",
+            "CLK_GOUT_DPUF0_D_TZPC_PCLK", "CLK_GOUT_DPUF0_LHM_AXI_P_I_CLK",
+            "CLK_GOUT_DPUF0_LHS_AXI_D0_I_CLK", "CLK_GOUT_DPUF0_LHS_AXI_D1_I_CLK",
+            "CLK_GOUT_DPUF0_PPMU_D0_ACLK", "CLK_GOUT_DPUF0_PPMU_D0_PCLK",
+            "CLK_GOUT_DPUF0_PPMU_D1_ACLK", "CLK_GOUT_DPUF0_PPMU_D1_PCLK",
+            "CLK_GOUT_DPUF0_RSTNSYNC_BUSD", "CLK_GOUT_DPUF0_RSTNSYNC_BUSP",
+            "CLK_GOUT_DPUF0_SYSMMU_D0_CLK_S1", "CLK_GOUT_DPUF0_SYSMMU_D0_CLK_S2",
+            "CLK_GOUT_DPUF0_SYSMMU_D1_CLK_S1", "CLK_GOUT_DPUF0_SYSMMU_D1_CLK_S2",
+            "CLK_GOUT_DPUF0_SYSREG_PCLK",
+            "CLK_GOUT_PERIC0_BUSP", "CLK_GOUT_PERIC0_CMU_PCLK",
+            "CLK_GOUT_PERIC0_LHM_AXI_P", "CLK_GOUT_PERIC0_SYSREG_PCLK",
+            "CLK_GOUT_PERIC1_CMU_PCLK", "CLK_GOUT_PERIC1_D_TZPC_PCLK",
+            "CLK_GOUT_PERIC1_LHM_AXI_P_CSISPERIC1", "CLK_GOUT_PERIC1_LHM_AXI_P",
+            "CLK_GOUT_PERIC1_RSTNSYNC_BUSP", "CLK_GOUT_PERIC1_RSTNSYNC_OSCCLK",
+            "CLK_GOUT_PERIC1_SYSREG_PCLK", "CLK_GOUT_PERIC1_XIU_P_ACLK"):
     m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
     if not m or "CLK_IS_CRITICAL" not in m.group(0):
         sys.exit(1)
+for sym in ("CLK_GOUT_CMU_HSI0_BUS", "CLK_GOUT_CMU_HSI0_USB31DRD",
+            "CLK_GOUT_CMU_HSI1_BUS", "CLK_GOUT_HSI1_GPIO_PCLK",
+            "CLK_GOUT_CMU_PERIC0_BUS", "CLK_GOUT_PERIC0_GPIO_PCLK",
+            "CLK_GOUT_CMU_PERIC1_BUS", "CLK_GOUT_PERIC1_GPIO_PCLK",
+            "CLK_GOUT_CMU_G3D_BUS", "CLK_GOUT_G3D_GPU_CLK",
+            "CLK_GOUT_G3D_GPU_CLK_COREGROUP", "CLK_GOUT_G3D_GPU_CLK_STACKS",
+            "CLK_GOUT_CMU_DPUB", "CLK_GOUT_CMU_DPUB_BUS",
+            "CLK_GOUT_CMU_DPUF0", "CLK_GOUT_CMU_DPUF0_BUS",
+            "CLK_GOUT_DPUB_AD_APB_DECON_MAIN_PCLKM", "CLK_GOUT_DPUB_ACLK_DECON",
+            "CLK_GOUT_DPUF0_AD_APB_DMA_PCLKM", "CLK_GOUT_DPUF0_ACLK_DMA",
+            "CLK_GOUT_DPUF0_ACLK_DPP", "CLK_GOUT_DPUF0_ACLK_C2SERV"):
+    m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
+    if not m or "CLK_IS_CRITICAL" in m.group(0):
+        sys.exit(1)
+for req in ("CLK_CON_DIV_DIV_CLK_HSI0_USB31DRD",
+            "CLK_MOUT_HSI0_USB20PHY_USER",
+            "CLK_DOUT_HSI0_USB31DRD",
+            "CLK_FOUT_G3D_PLL",
+            "g3d_cmu_info",
+            "samsung,exynos2100-cmu-g3d",
+            "dpub_cmu_info",
+            "dpuf0_cmu_info",
+            "samsung,exynos2100-cmu-dpub",
+            "samsung,exynos2100-cmu-dpuf0",
+            "peric1_cmu_info",
+            "samsung,exynos2100-cmu-peric1"):
+    if req not in src:
+        sys.exit(1)
+for sym in ("CLK_GOUT_PERIC0_RSTNSYNC_USI_I2C", "CLK_GOUT_PERIC0_RSTNSYNC_USI00",
+            "CLK_GOUT_PERIC0_RSTNSYNC_USI01", "CLK_GOUT_PERIC0_RSTNSYNC_USI02",
+            "CLK_GOUT_PERIC0_RSTNSYNC_USI03", "CLK_GOUT_PERIC0_RSTNSYNC_USI04",
+            "CLK_GOUT_PERIC0_RSTNSYNC_USI05",
+            "CLK_GOUT_CMU_G3D_SWITCH",
+            "CLK_GOUT_CMU_DPUB_BUS",
+            "CLK_GOUT_CMU_DPUF0_BUS"):
+    m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
+    if not m or "CLK_IGNORE_UNUSED" not in m.group(0):
+        sys.exit(1)
 PYEOF
 then
-	ok "CMU_TOP USB/PERIC0 and CMU_HSI1 UFS gates marked CLK_IS_CRITICAL"
+	ok "CMU_TOP/HSI0/G3D/DPUB/DPUF0/PERIC0/PERIC1/HSI1 critical flags and consumer-held gates verified (#56)"
 else
-	bad "CMU_TOP USB/PERIC0 or CMU_HSI1 UFS gates missing CLK_IS_CRITICAL"
+	bad "CMU_TOP/HSI0/G3D/DPUB/DPUF0/PERIC0/PERIC1/HSI1 clock guard check failed"
+fi
+if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+dts = open(sys.argv[1]).read()
+if "clock-usi-200m" in dts:
+    sys.exit(1)
+def get_node_props(pat):
+    m = re.search(rf"{pat}\s*\{{([^{{}}]*)", dts, re.S)
+    return m.group(1) if m else None
+def get_ph(props):
+    m = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", props)
+    return int(m.group(1), 0) if m else None
+def get_prop_vals(props, prop):
+    m = re.search(rf"{prop}\s*=\s*<([^>]+)>", props)
+    return [int(x, 0) for x in m.group(1).split()] if m else None
+osc = get_node_props(r"clock-oscclk")
+top = get_node_props(r"clock-controller@1a330000")
+peric0 = get_node_props(r"clock-controller@10400000")
+peric1 = get_node_props(r"clock-controller@10700000")
+hsi1 = get_node_props(r"clock-controller@11000000")
+p_peric0 = get_node_props(r"pinctrl@10430000")
+p_peric1 = get_node_props(r"pinctrl@10730000")
+p_hsi1 = get_node_props(r"pinctrl@11040000")
+if not all((osc, top, peric0, peric1, hsi1, p_peric0, p_peric1, p_hsi1)):
+    sys.exit(1)
+if 'samsung,exynos2100-cmu-peric1' not in peric1:
+    sys.exit(1)
+osc_ph, top_ph = get_ph(osc), get_ph(top)
+peric0_ph, peric1_ph, hsi1_ph = get_ph(peric0), get_ph(peric1), get_ph(hsi1)
+if not all((osc_ph, top_ph, peric0_ph, peric1_ph, hsi1_ph)):
+    sys.exit(1)
+if get_prop_vals(peric1, "clocks") != [top_ph, 42, osc_ph] or 'clock-names = "bus", "oscclk";' not in peric1:
+    sys.exit(1)
+if get_prop_vals(p_peric0, "clocks") != [peric0_ph, 49] or 'clock-names = "pclk";' not in p_peric0:
+    sys.exit(1)
+if get_prop_vals(p_peric1, "clocks") != [peric1_ph, 4] or 'clock-names = "pclk";' not in p_peric1:
+    sys.exit(1)
+if get_prop_vals(p_hsi1, "clocks") != [hsi1_ph, 4] or 'clock-names = "pclk";' not in p_hsi1:
+    sys.exit(1)
+PYEOF
+then
+	ok "DTB instantiates cmu_peric1 (0x10700000), drops clock-usi-200m, and wires pinctrl_peric0/peric1/hsi1 (#56 Etappe 4)"
+else
+	bad "DTB cmu_peric1, clock-usi-200m removal, or pinctrl clock wiring check failed"
+fi
+if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+dts = open(sys.argv[1]).read()
+for old in ("clock-hsi0-26m", "clock-hsi0-bus"):
+    if old in dts:
+        sys.exit(1)
+osc = re.search(r"clock-oscclk\s*\{(.*?)\};", dts, re.S)
+hsi0 = re.search(r"clock-controller@10a00000\s*\{(.*?)\};", dts, re.S)
+if not osc or not hsi0 or 'samsung,exynos2100-cmu-hsi0' not in hsi0.group(1):
+    sys.exit(1)
+m_osc_ph = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", osc.group(1))
+m_hsi0_ph = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", hsi0.group(1))
+if not m_osc_ph or not m_hsi0_ph:
+    sys.exit(1)
+osc_ph = m_osc_ph.group(1)
+hsi0_ph = m_hsi0_ph.group(1)
+phy = re.search(r"phy@10c00000\s*\{(.*?)\n\t+\};", dts, re.S)
+usb = re.search(r"usb@10e00000\s*\{(.*?)\n\t+\};", dts, re.S)
+if not phy or not usb:
+    sys.exit(1)
+if f"clocks = <{hsi0_ph} 0x11 {osc_ph} {hsi0_ph} 0x11 {hsi0_ph} 0x15 {hsi0_ph} 0x14>;" not in phy.group(1):
+    sys.exit(1)
+if f"clocks = <{hsi0_ph} 0x12 {hsi0_ph} 0x13>;" not in usb.group(1):
+    sys.exit(1)
+PYEOF
+then
+	ok "DTB instantiates cmu_hsi0 (0x10a00000) and wires USB PHY + DWC3 without fixed-clock placeholders (#56)"
+else
+	bad "DTB cmu_hsi0 instantiation or USB PHY/DWC3 clock wiring check failed"
+fi
+if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+dts = open(sys.argv[1]).read()
+pd = re.search(r"power-domain@15862480\s*\{(.*?)\};", dts, re.S)
+if not pd or 'samsung,exynos2100-pd' not in pd.group(1):
+    sys.exit(1)
+m_ph = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", pd.group(1))
+if not m_ph:
+    sys.exit(1)
+ph = m_ph.group(1)
+for node in (r"phy@10c00000", r"usb@10e00000"):
+    m = re.search(rf"{node}\s*\{{(.*?)\n\t+\}};", dts, re.S)
+    if not m or f"power-domains = <{ph}>" not in m.group(1):
+        sys.exit(1)
+PYEOF
+then
+	ok "DTB wires pd_hsi0 (0x15862480) to USB PHY + DWC3 (#54/#56)"
+else
+	bad "DTB pd_hsi0 consumer wiring check failed"
+fi
+if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+dts = open(sys.argv[1]).read()
+osc = re.search(r"clock-oscclk\s*\{(.*?)\};", dts, re.S)
+top = re.search(r"clock-controller@1a330000\s*\{(.*?)\};", dts, re.S)
+dpuf0 = re.search(r"clock-controller@19c00000\s*\{(.*?)\};", dts, re.S)
+dpub = re.search(r"clock-controller@19e00000\s*\{(.*?)\};", dts, re.S)
+pd_hsi0 = re.search(r"power-domain@15862480\s*\{(.*?)\};", dts, re.S)
+pd_dpub = re.search(r"power-domain@15862000\s*\{(.*?)\};", dts, re.S)
+pd_dpuf0 = re.search(r"power-domain@15862080\s*\{(.*?)\};", dts, re.S)
+pd_dpuf1 = re.search(r"power-domain@15862100\s*\{(.*?)\};", dts, re.S)
+fb = re.search(r"framebuffer\s*\{(.*?)\};", dts, re.S)
+if not all((osc, top, dpuf0, dpub, pd_hsi0, pd_dpub, pd_dpuf0, pd_dpuf1, fb)):
+    sys.exit(1)
+if 'samsung,exynos2100-cmu-dpuf0' not in dpuf0.group(1) or 'samsung,exynos2100-cmu-dpub' not in dpub.group(1):
+    sys.exit(1)
+for pd_node in (pd_dpub, pd_dpuf0, pd_dpuf1):
+    if 'samsung,exynos2100-pd' not in pd_node.group(1):
+        sys.exit(1)
+def get_ph(node):
+    m = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", node.group(1))
+    return int(m.group(1), 0) if m else None
+osc_ph, top_ph = get_ph(osc), get_ph(top)
+dpuf0_ph, dpub_ph = get_ph(dpuf0), get_ph(dpub)
+hsi0_pd_ph, dpub_pd_ph, dpuf0_pd_ph, dpuf1_pd_ph = get_ph(pd_hsi0), get_ph(pd_dpub), get_ph(pd_dpuf0), get_ph(pd_dpuf1)
+if not all((osc_ph, top_ph, dpuf0_ph, dpub_ph, hsi0_pd_ph, dpub_pd_ph, dpuf0_pd_ph, dpuf1_pd_ph)):
+    sys.exit(1)
+def get_prop_vals(node, prop):
+    m = re.search(rf"{prop}\s*=\s*<([^>]+)>", node.group(1))
+    return [int(x, 0) for x in m.group(1).split()] if m else None
+if get_prop_vals(pd_dpub, "power-domains") != [hsi0_pd_ph]:
+    sys.exit(1)
+if get_prop_vals(pd_dpuf0, "power-domains") != [dpub_pd_ph]:
+    sys.exit(1)
+if get_prop_vals(pd_dpuf1, "power-domains") != [dpub_pd_ph]:
+    sys.exit(1)
+if get_prop_vals(dpuf0, "clocks") != [top_ph, 25, osc_ph] or 'clock-names = "bus", "oscclk";' not in dpuf0.group(1):
+    sys.exit(1)
+if get_prop_vals(dpub, "clocks") != [top_ph, 22, osc_ph] or 'clock-names = "bus", "oscclk";' not in dpub.group(1):
+    sys.exit(1)
+if get_prop_vals(fb, "clocks") != [dpub_ph, 5, dpub_ph, 4, dpuf0_ph, 6, dpuf0_ph, 7, dpuf0_ph, 22, dpuf0_ph, 4]:
+    sys.exit(1)
+if get_prop_vals(fb, "power-domains") != [dpub_pd_ph, dpuf0_pd_ph, dpuf1_pd_ph]:
+    sys.exit(1)
+PYEOF
+then
+	ok "DTB instantiates cmu_dpuf0/dpub and pd_dpub/dpuf0/dpuf1 and wires simple-framebuffer (#56 Etappe 3)"
+else
+	bad "DTB cmu_dpuf0/dpub, DPU PDs, or simple-framebuffer wiring check failed"
+fi
+if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+dts = open(sys.argv[1]).read()
+if "clock-g3d" in dts:
+    sys.exit(1)
+osc = re.search(r"clock-oscclk\s*\{(.*?)\};", dts, re.S)
+top = re.search(r"clock-controller@1a330000\s*\{(.*?)\};", dts, re.S)
+g3d = re.search(r"clock-controller@18400000\s*\{(.*?)\};", dts, re.S)
+pd = re.search(r"power-domain@15862300\s*\{(.*?)\};", dts, re.S)
+gpu = re.search(r"gpu@18500000\s*\{(.*?)\n\t+\};", dts, re.S)
+if not osc or not top or not g3d or not pd or not gpu:
+    sys.exit(1)
+if 'samsung,exynos2100-cmu-g3d' not in g3d.group(1) or 'samsung,exynos2100-pd' not in pd.group(1):
+    sys.exit(1)
+m_osc = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", osc.group(1))
+m_top = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", top.group(1))
+m_g3d = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", g3d.group(1))
+m_pd = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", pd.group(1))
+if not m_osc or not m_top or not m_g3d or not m_pd:
+    sys.exit(1)
+osc_ph, top_ph, g3d_ph, pd_ph = m_osc.group(1), m_top.group(1), m_g3d.group(1), m_pd.group(1)
+if f"clocks = <{top_ph} 0x40 {top_ph} 0x3c {osc_ph}>;" not in g3d.group(1):
+    sys.exit(1)
+if 'clock-names = "bus", "shader", "oscclk";' not in g3d.group(1):
+    sys.exit(1)
+if f"clocks = <{g3d_ph} 0x18 {g3d_ph} 0x16 {g3d_ph} 0x17>;" not in gpu.group(1):
+    sys.exit(1)
+if 'clock-names = "gpu", "bus", "bus_ace";' not in gpu.group(1):
+    sys.exit(1)
+if f"power-domains = <{pd_ph}>;" not in gpu.group(1):
+    sys.exit(1)
+PYEOF
+then
+	ok "DTB instantiates cmu_g3d (0x18400000) + pd_embedded_g3d (0x15862300) and wires gpu@18500000 without clock-g3d (#56 Etappe 2)"
+else
+	bad "DTB cmu_g3d / pd_embedded_g3d instantiation or gpu@18500000 wiring check failed"
+fi
+if grep -q "exynos_pd_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "exynos5_usbdrd_phy_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "exynos5_usbdrd_pm_runtime_allow" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "devm_pm_runtime_set_active_enabled" "${REPO_DIR}/drivers/phy/samsung/phy-exynos5-usbdrd.c" \
+   && grep -q "pm_runtime_forbid" "${REPO_DIR}/drivers/phy/samsung/phy-exynos5-usbdrd.c"; then
+	ok "USB31DRD PHY runtime PM + exynos-pd active in vmlinux for pd_hsi0 hold (#54 Stage 2)"
+else
+	bad "USB31DRD PHY runtime PM or exynos-pd guard missing"
 fi
 SH_BIN=$(command -v busybox >/dev/null 2>&1 && echo "busybox sh" || echo "sh")
 UFS_SIM=$(mktemp -d)
@@ -1291,7 +1557,7 @@ for sym in CONFIG_DRM_PANFROST CONFIG_DRM_SCHED CONFIG_IOMMU_SUPPORT \
 	   CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND; do
 	require_cfg "${sym#CONFIG_}" y
 done
-for pat in 'clock-g3d' 'regulator-vdd-g3d' 'vdd_g3d' 'gpu@18500000' 'samsung,exynos2100-mali'; do
+for pat in 'clock-controller@18400000' 'power-domain@15862300' 'samsung,exynos2100-cmu-g3d' 'regulator-vdd-g3d' 'vdd_g3d' 'gpu@18500000' 'samsung,exynos2100-mali'; do
 	if grep -q "${pat}" "${OUTDIR}/verify-dtb.dts"; then
 		ok "DTB has ${pat}"
 	else
@@ -1386,6 +1652,169 @@ else
 	bad "build-rootfs.sh Pixman-default negative control failed"
 fi
 rm -f "${_neg_pix_rootfs}"
+
+section "measure-clk-pd.sh --report/--compare and v54 reference (#54)"
+MEASURE_CLK="${SCRIPT_DIR}/measure-clk-pd.sh"
+CLK_REF="${SCRIPT_DIR}/reference/measure-clk-pd-v54.txt"
+if [ -x "${MEASURE_CLK}" ] && bash -n "${MEASURE_CLK}" \
+   && "${MEASURE_CLK}" --help | grep -q -- '--report' \
+   && "${MEASURE_CLK}" --help | grep -q -- '--compare'; then
+	ok "measure-clk-pd.sh is executable, valid bash, and documents --report/--compare"
+else
+	bad "measure-clk-pd.sh syntax or --report/--compare help check failed"
+fi
+if [ -s "${CLK_REF}" ] \
+   && grep -q '^boot_id: 3a0583a0-a19d-4c1c-8a4d-1c68f45cbed6$' "${CLK_REF}" \
+   && ! grep -qiE '(wpa_passphrase|psk=|passphrase=|BEGIN .*PRIVATE KEY)' "${CLK_REF}"; then
+	ok "v54 reference report exists, matches boot_id 3a0583a0, and contains no WLAN-PSK/keys"
+else
+	bad "v54 reference report missing, mismatched, or failed secret scan"
+fi
+if grep -q 'printf .kernel: ' "${MEASURE_CLK}" \
+   && grep -q 'printf .timestamp_utc: ' "${MEASURE_CLK}" \
+   && grep -q 'printf .hostname: ' "${MEASURE_CLK}" \
+   && grep -q 'printf .boot_id: ' "${MEASURE_CLK}" \
+   && grep -q 'printf .proc_cmdline: ' "${MEASURE_CLK}" \
+   && grep -q 'printf .dt_bootargs: ' "${MEASURE_CLK}"; then
+	ok "measure-clk-pd.sh remote collector emits all required header fields"
+else
+	bad "measure-clk-pd.sh missing one or more required header fields"
+fi
+CLK_SIM=$(mktemp -d)
+mkdir -p "${CLK_SIM}/bin"
+CLK_REF_SHA=$(sha256sum "${CLK_REF}" | cut -d' ' -f1)
+cat <<EOF > "${CLK_SIM}/bin/ssh"
+#!/bin/sh
+cat "${CLK_REF}"
+EOF
+chmod 0755 "${CLK_SIM}/bin/ssh"
+CLK_POS_OUT=$(PATH="${CLK_SIM}/bin:${PATH}" "${MEASURE_CLK}" --report "${CLK_SIM}/cold-report.txt" --compare "${CLK_REF}" 2>&1)
+CLK_POS_RC=$?
+if [ "${CLK_POS_RC}" -eq 0 ] \
+   && printf '%s\n' "${CLK_POS_OUT}" | grep -q '^RESULT: PASS ' \
+   && [ -s "${CLK_SIM}/cold-report.txt" ] \
+   && [ "$(stat -c %a "${CLK_SIM}/cold-report.txt")" = "600" ] \
+   && [ "$(sha256sum "${CLK_REF}" | cut -d' ' -f1)" = "${CLK_REF_SHA}" ]; then
+	ok "measure-clk-pd.sh --report creates chmod 600 file and --compare passes read-only against v54 reference"
+else
+	bad "measure-clk-pd.sh --report/--compare positive simulation failed (rc=${CLK_POS_RC})"
+fi
+if python3 - "${CLK_REF}" "${CLK_SIM}" <<'PYEOF'
+import os, sys
+ref = open(sys.argv[1]).read()
+d = sys.argv[2]
+
+cases = {
+    "neg_cmdline.txt": ref.replace("proc_cmdline: ", "proc_cmdline: clk_ignore_unused "),
+    "neg_bootargs.txt": ref.replace("dt_bootargs: ", "dt_bootargs: pd_ignore_unused "),
+    "neg_orphan.txt": ref.replace(
+        "### debugfs /sys/kernel/debug/clk/clk_orphan_summary\n"
+        "                                 enable  prepare  protect                                duty  hardware                            connection\n"
+        "   clock                          count    count    count        rate   accuracy phase  cycle    enable   consumer                         id\n"
+        "---------------------------------------------------------------------------------------------------------------------------------------------\n",
+        "### debugfs /sys/kernel/debug/clk/clk_orphan_summary\n"
+        "                                 enable  prepare  protect                                duty  hardware                            connection\n"
+        "   clock                          count    count    count        rate   accuracy phase  cycle    enable   consumer                         id\n"
+        "---------------------------------------------------------------------------------------------------------------------------------------------\n"
+        " orphan_test_clk                     0        0        0    26000000          0     0  50000      N   deviceless                      no_connection_id\n",
+    ),
+    "neg_cmu.txt": ref.replace("10700000.clock-controller: drv=exynos2100-cmu", "10700000.clock-controller: drv=<unbound>"),
+    "neg_pd.txt": ref.replace("power-domain@15862300           on", "power-domain@15862300           off-0"),
+    "neg_pinctrl.txt": ref.replace("10730000.pinctrl: drv=samsung-pinctrl rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes",
+                                   "10730000.pinctrl: drv=samsung-pinctrl rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=no"),
+    "neg_gate.txt": ref.replace("gout_peric1_cmu_pclk 1       1        0        66666667    0          0     50000      Y",
+                                "gout_peric1_cmu_pclk 1       1        0        66666667    0          0     50000      N"),
+}
+for name, content in cases.items():
+    assert content != ref, f"mutation had no effect for {name}"
+    open(os.path.join(d, name), "w").write(content)
+PYEOF
+then
+	_clk_neg_ok=1
+	for _neg_spec in \
+		"neg_cmdline.txt:FAIL: proc_cmdline_no_ignore_unused" \
+		"neg_bootargs.txt:FAIL: dt_bootargs_no_ignore_unused" \
+		"neg_orphan.txt:FAIL: clk_orphan_summary_empty" \
+		"neg_cmu.txt:FAIL: cmus_bound" \
+		"neg_pd.txt:FAIL: pm_domains_on" \
+		"neg_pinctrl.txt:FAIL: pinctrl_clks" \
+		"neg_gate.txt:FAIL: cmu_hw_y_gates_peric1"; do
+		_neg_file="${CLK_SIM}/${_neg_spec%%:*}"
+		_neg_pat="${_neg_spec#*:}"
+		_neg_out=$("${MEASURE_CLK}" --input "${_neg_file}" --compare "${CLK_REF}" 2>&1)
+		_neg_rc=$?
+		if [ "${_neg_rc}" -ne 1 ] || ! printf '%s\n' "${_neg_out}" | grep -q "${_neg_pat}" \
+		   || ! printf '%s\n' "${_neg_out}" | grep -q '^RESULT: FAIL '; then
+			_clk_neg_ok=0
+			bad "measure-clk-pd.sh negative control failed for ${_neg_spec} (rc=${_neg_rc})"
+		fi
+	done
+	if [ "${_clk_neg_ok}" -eq 1 ]; then
+		ok "measure-clk-pd.sh --compare negative controls reject cmdline/bootargs/orphan/CMU/PD/pinctrl/gate regressions (rc=1)"
+	fi
+else
+	bad "failed to generate measure-clk-pd.sh negative control fixtures"
+fi
+rm -rf "${CLK_SIM}"
+
+section "#47 soak acceptance & brcmfmac P2P skip-p2pdev patch (v55)"
+ACCEPT_DOC="${REPO_DIR}/docs/p3s-acceptance-matrix.md"
+P2P_DOC="${REPO_DIR}/docs/p3s-brcmfmac-p2p-analysis.md"
+P2P_PATCH="${REPO_DIR}/docs/brcmfmac-bcm4389-skip-p2pdev.patch"
+BRCM_FEAT_C="${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.c"
+BRCM_P2P_C="${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c"
+if [ -s "${ACCEPT_DOC}" ] \
+   && grep -q '3a0583a0-a19d-4c1c-8a4d-1c68f45cbed6' "${ACCEPT_DOC}" \
+   && grep -q 'stalls=0' "${ACCEPT_DOC}" \
+   && grep -q 'pstore.*leer' "${ACCEPT_DOC}" \
+   && grep -q 'v55-brcmfmac-skip-p2pdev' "${ACCEPT_DOC}" \
+   && ! grep -qiE '(wpa_passphrase|psk=|passphrase=|BEGIN .*PRIVATE KEY)' "${ACCEPT_DOC}"; then
+	ok "p3s-acceptance-matrix.md records #47 v54 soak (3a0583a0) and v55-brcmfmac-skip-p2pdev without secrets"
+else
+	bad "p3s-acceptance-matrix.md missing #47 v54 soak / v55 record or failed secret scan"
+fi
+if [ -s "${P2P_DOC}" ] && [ -s "${P2P_PATCH}" ] \
+   && grep -q 'brcmf_p2p_create_p2pdev' "${P2P_DOC}" \
+   && grep -q 'brcmf_cfg80211_add_iface' "${P2P_DOC}" \
+   && git -C "${REPO_DIR}" apply --reverse --check "${P2P_PATCH}" >/dev/null 2>&1; then
+	ok "brcmfmac P2P analysis doc exists and skip-p2pdev patch is cleanly applied (reverse check ok)"
+else
+	bad "brcmfmac P2P analysis doc missing or skip-p2pdev patch not cleanly applied"
+fi
+if python3 - "${BRCM_FEAT_C}" "${BRCM_P2P_C}" <<'PYEOF'
+import re, sys
+feat = open(sys.argv[1]).read()
+p2p = open(sys.argv[2]).read()
+m_feat = re.search(
+    r"if\s*\(drvr->bus_if->chip\s*!=\s*BRCM_CC_4389_CHIP_ID\).*?else\s+ifp->drvr->feat_flags\s*&=\s*~BIT\(BRCMF_FEAT_P2P\);",
+    feat,
+    re.S,
+)
+if not m_feat:
+    sys.exit(1)
+for pat in (
+    r'ret\s*=\s*brcmf_fil_iovar_int_set\(ifp,\s*"apsta",\s*1\)',
+    r'err\s*=\s*brcmf_p2p_set_firmware\(pri_ifp,\s*p2p->dev_addr\)',
+    r'brcmf_fil_iovar_int_set\(pri_ifp,\s*"p2p_disc",\s*0\)',
+    r'if\s*\(!brcmf_feat_is_enabled\(ifp,\s*BRCMF_FEAT_P2P\)\)\s*return\s+ERR_PTR\(-EOPNOTSUPP\)',
+    r'if\s*\(p2pdev_forced\s*&&\s*brcmf_feat_is_enabled\(pri_ifp,\s*BRCMF_FEAT_P2P\)\)',
+):
+    if not re.search(pat, p2p):
+        sys.exit(1)
+PYEOF
+then
+	ok "brcmfmac feature.c clears BRCMF_FEAT_P2P on BCM4389 and p2p.c checks apsta/p2p_set_firmware/BRCMF_FEAT_P2P"
+else
+	bad "brcmfmac feature.c or p2p.c missing BCM4389 BRCMF_FEAT_P2P / error handling guards"
+fi
+if grep -q "brcmf_feat_attach" "${OUTDIR}/verify-brcmfmac.syms" \
+   && grep -q "brcmf_p2p_add_vif" "${OUTDIR}/verify-brcmfmac.syms" \
+   && grep -q "brcmf_p2p_create_p2pdev" "${OUTDIR}/verify-brcmfmac.syms" \
+   && grep -q "brcmf_p2p_attach" "${OUTDIR}/verify-brcmfmac.syms"; then
+	ok "brcmfmac.ko contains brcmf_feat_attach and guarded P2P symbols"
+else
+	bad "brcmfmac.ko missing expected feat/p2p symbols"
+fi
 
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"

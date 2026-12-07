@@ -1,0 +1,509 @@
+timestamp_utc: 2026-12-07T06:13:32Z
+hostname: mb011
+
+### kernel / cmdline / boot_id
+Linux mb011 7.3.0-p3s-rescue #1 SMP PREEMPT 1796622794 aarch64 GNU/Linux
+boot_id: 3a0583a0-a19d-4c1c-8a4d-1c68f45cbed6
+proc_cmdline: console=ttyGS0 loglevel=8 ignore_loglevel panic=10 panic_on_oops=1 fbcon=font:TER16x32 console=tty0 printk.devkmsg=on ramoops.mem_address=0x8f000000 ramoops.mem_size=0x40000 ramoops.record_size=0x20000 ramoops.pmsg_size=0x20000
+dt_bootargs: console=tty0 loglevel=8 ignore_loglevel panic=10 
+
+### debugfs /sys/kernel/debug/clk/clk_summary
+                                 enable  prepare  protect                                duty  hardware                            connection
+   clock                          count    count    count        rate   accuracy phase  cycle    enable   consumer                         id
+---------------------------------------------------------------------------------------------------------------------------------------------
+ usb20phy_clk                        0       0        0        60000000    0          0     50000      Y   deviceless                      no_connection_id         
+ apm_mbox_pclk                       1       1        0        100000000   0          0     50000      Y   15900000.mailbox                pclk                     
+                                                                                                           deviceless                      no_connection_id         
+ oscclk                              8       8        0        26000000    0          0     50000      Y   13104000.phy                    ref_clk                  
+                                                                                                           10c00000.phy                    ref                      
+                                                                                                           deviceless                      no_connection_id         
+    dout_g3d_add_ch_clk              0       0        0        2166666     0          0     50000      Y      deviceless                      no_connection_id         
+    gout_g3d_rstnsync_oscclk         1       1        0        26000000    0          0     50000      Y      deviceless                      no_connection_id         
+    mout_hsi0_usb20phy_user          0       0        0        26000000    0          0     50000      Y      deviceless                      no_connection_id         
+       dout_hsi0_usb31drd            0       0        0        8666666     0          0     50000      Y         deviceless                      no_connection_id         
+    gout_hsi1_rstnsync_oscclk        1       1        0        26000000    0          0     50000      Y      deviceless                      no_connection_id         
+    gout_peric1_rstnsync_oscclk      1       1        0        26000000    0          0     50000      Y      deviceless                      no_connection_id         
+    fout_shared_mif_pll              0       0        0        99937500    0          0     50000      Y      deviceless                      no_connection_id         
+       fout_shared_mif_div2          0       0        0        49968750    0          0     50000      Y         deviceless                      no_connection_id         
+    fout_shared4_pll                 2       2        0        663000000   0          0     50000      Y      deviceless                      no_connection_id         
+       fout_shared4_div2             0       0        0        331500000   0          0     50000      Y         deviceless                      no_connection_id         
+       mout_cmu_g3d_switch           0       0        0        663000000   0          0     50000      Y         deviceless                      no_connection_id         
+          gout_cmu_g3d_switch        0       0        0        663000000   0          0     50000      Y            deviceless                      no_connection_id         
+             dout_cmu_g3d_switch     0       0        0        132600000   0          0     50000      Y               deviceless                      no_connection_id         
+       mout_cmu_dpuf0                1       1        0        663000000   0          0     50000      Y         deviceless                      no_connection_id         
+          gout_cmu_dpuf0             1       1        0        663000000   0          0     50000      Y            deviceless                      no_connection_id         
+             dout_cmu_dpuf0          1       1        0        663000000   0          0     50000      Y               deviceless                      no_connection_id         
+                mout_cmu_dpuf0_bus   2       2        0        663000000   0          0     50000      Y                  19c00000.clock-controller       bus                      
+                                                                                                                          deviceless                      no_connection_id         
+                   mout_dpuf0_bus_user 15      15       0        663000000   0          0     50000      Y                     deviceless                      no_connection_id         
+                      gout_dpuf0_aclk_c2serv 1       1        0        663000000   0          0     50000      Y                        framebuffer                     no_connection_id         
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_dpuf0_aclk_dpp 1       1        0        663000000   0          0     50000      Y                        framebuffer                     no_connection_id         
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_dpuf0_aclk_dma 1       1        0        663000000   0          0     50000      Y                        framebuffer                     no_connection_id         
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_dpuf0_ad_apb_dma_pclkm 1       1        0        663000000   0          0     50000      Y                        framebuffer                     no_connection_id         
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_dpuf0_sysmmu_d1_clk_s2 1       1        0        663000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_dpuf0_sysmmu_d1_clk_s1 1       1        0        663000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_dpuf0_sysmmu_d0_clk_s2 1       1        0        663000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_dpuf0_sysmmu_d0_clk_s1 1       1        0        663000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_dpuf0_rstnsync_busd 1       1        0        663000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_dpuf0_ppmu_d1_aclk 1       1        0        663000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_dpuf0_ppmu_d0_aclk 1       1        0        663000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_dpuf0_lhs_axi_d1_i_clk 1       1        0        663000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_dpuf0_lhs_axi_d0_i_clk 1       1        0        663000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_dpuf0_lhm_axi_d_dpuf1dpuf0 1       1        0        663000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      dout_dpuf0_busp 7       7        0        331500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         gout_dpuf0_sysreg_pclk 1       1        0        331500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_dpuf0_rstnsync_busp 1       1        0        331500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_dpuf0_ppmu_d1_pclk 1       1        0        331500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_dpuf0_ppmu_d0_pclk 1       1        0        331500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_dpuf0_lhm_axi_p_i_clk 1       1        0        331500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_dpuf0_d_tzpc_pclk 1       1        0        331500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_dpuf0_cmu_pclk 1       1        0        331500000   0          0     50000      Y                           deviceless                      no_connection_id         
+       mout_cmu_dpub                 1       1        0        663000000   0          0     50000      Y         deviceless                      no_connection_id         
+          gout_cmu_dpub              1       1        0        663000000   0          0     50000      Y            deviceless                      no_connection_id         
+             dout_cmu_dpub           1       1        0        663000000   0          0     50000      Y               deviceless                      no_connection_id         
+                mout_cmu_dpub_bus    2       2        0        663000000   0          0     50000      Y                  19e00000.clock-controller       bus                      
+                                                                                                                          deviceless                      no_connection_id         
+                   mout_dpub_bus_user 4       4        0        663000000   0          0     50000      Y                     deviceless                      no_connection_id         
+                      gout_dpub_aclk_decon 1       1        0        663000000   0          0     50000      Y                        framebuffer                     no_connection_id         
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_dpub_ad_apb_decon_main_pclkm 1       1        0        663000000   0          0     50000      Y                        framebuffer                     no_connection_id         
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_dpub_rstnsync_busd 1       1        0        663000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      dout_dpub_busp 5       5        0        331500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         gout_dpub_sysreg_pclk 1       1        0        331500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_dpub_rstnsync_busp 1       1        0        331500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_dpub_lhm_axi_p_i_clk 1       1        0        331500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_dpub_d_tzpc_pclk 1       1        0        331500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_dpub_cmu_pclk 1       1        0        331500000   0          0     50000      Y                           deviceless                      no_connection_id         
+    fout_shared3_pll                 0       0        0        715000000   0          0     50000      Y      deviceless                      no_connection_id         
+    fout_shared2_pll                 3       3        0        800000000   0          0     50000      Y      deviceless                      no_connection_id         
+       fout_shared2_div2             5       5        0        400000000   0          0     50000      Y         deviceless                      no_connection_id         
+          mout_cmu_peric0_bus        1       1        0        400000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_peric0_bus     1       1        0        400000000   0          0     50000      Y               deviceless                      no_connection_id         
+                dout_cmu_peric0_bus  2       2        0        66666667    0          0     50000      Y                  10400000.clock-controller       bus                      
+                                                                                                                          deviceless                      no_connection_id         
+                   mout_peric0_bus_user 5       8        0        66666667    0          0     50000      Y                     deviceless                      no_connection_id         
+                      gout_peric0_sysreg_pclk 1       1        0        66666667    0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_peric0_lhm_axi_p 1       1        0        66666667    0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_peric0_gpio_pclk 0       1        0        66666667    0          0     50000      N                        10430000.pinctrl                pclk                     
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_peric0_cmu_pclk 1       1        0        66666667    0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_peric0_usi05_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi04_i2c_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi04_pclk 0       1        0        66666667    0          0     50000      N                        105d0000.i2c                    hsi2c_pclk               
+                                                                                                                                105d00c0.usi                    pclk                     
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_peric0_usi03_i2c_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi03_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi02_i2c_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi02_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi01_i2c_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi01_pclk 1       2        0        66666667    0          0     50000      Y                        10570000.i2c                    hsi2c_pclk               
+                                                                                                                                105700c0.usi                    pclk                     
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_peric0_usi00_i2c_pclk 0       1        0        66666667    0          0     50000      N                        10560000.i2c                    hsi2c_pclk               
+                                                                                                                                105600c0.usi                    pclk                     
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_peric0_usi00_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_busp 1       1        0        66666667    0          0     50000      Y                        deviceless                      no_connection_id         
+          mout_cmu_peric0_ip0        1       1        0        400000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_peric0_ip0     2       2        0        400000000   0          0     50000      Y               deviceless                      no_connection_id         
+                dout_cmu_peric0_ip0  1       1        0        400000000   0          0     50000      Y                  deviceless                      no_connection_id         
+                   mout_peric0_ip0_user 1       3        0        400000000   0          0     50000      Y                     deviceless                      no_connection_id         
+                      mout_peric0_usi05 0       0        0        400000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         dout_peric0_usi05 0       0        0        400000000   0          0     50000      Y                           deviceless                      no_connection_id         
+                            gout_peric0_rstnsync_usi05 0       0        0        400000000   0          0     50000      Y                              deviceless                      no_connection_id         
+                               gout_peric0_usi05_ipclk 0       0        0        400000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                      mout_peric0_usi04 0       1        0        400000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         dout_peric0_usi04 0       1        0        400000000   0          0     50000      Y                           deviceless                      no_connection_id         
+                            gout_peric0_rstnsync_usi04 0       1        0        400000000   0          0     50000      N                              deviceless                      no_connection_id         
+                               gout_peric0_usi04_ipclk 0       1        0        400000000   0          0     50000      N                                 105d0000.i2c                    hsi2c                    
+                                                                                                                                         105d00c0.usi                    ipclk                    
+                                                                                                                                         deviceless                      no_connection_id         
+                      mout_peric0_usi03 0       0        0        400000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         dout_peric0_usi03 0       0        0        400000000   0          0     50000      Y                           deviceless                      no_connection_id         
+                            gout_peric0_rstnsync_usi03 0       0        0        400000000   0          0     50000      Y                              deviceless                      no_connection_id         
+                               gout_peric0_usi03_ipclk 0       0        0        400000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                      mout_peric0_usi02 0       0        0        400000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         dout_peric0_usi02 0       0        0        400000000   0          0     50000      Y                           deviceless                      no_connection_id         
+                            gout_peric0_rstnsync_usi02 0       0        0        400000000   0          0     50000      Y                              deviceless                      no_connection_id         
+                               gout_peric0_usi02_ipclk 0       0        0        400000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                      mout_peric0_usi01 1       1        0        400000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         dout_peric0_usi01 1       1        0        400000000   0          0     50000      Y                           deviceless                      no_connection_id         
+                            gout_peric0_rstnsync_usi01 1       1        0        400000000   0          0     50000      Y                              deviceless                      no_connection_id         
+                               gout_peric0_usi01_ipclk 1       2        0        400000000   0          0     50000      Y                                 10570000.i2c                    hsi2c                    
+                                                                                                                                         105700c0.usi                    ipclk                    
+                                                                                                                                         deviceless                      no_connection_id         
+                      mout_peric0_usi00 0       0        0        400000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         dout_peric0_usi00 0       0        0        400000000   0          0     50000      Y                           deviceless                      no_connection_id         
+                            gout_peric0_rstnsync_usi00 0       0        0        400000000   0          0     50000      Y                              deviceless                      no_connection_id         
+                               gout_peric0_usi00_ipclk 0       0        0        400000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                      mout_peric0_usi_i2c 0       1        0        400000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         dout_peric0_usi_i2c 0       1        0        200000000   0          0     50000      Y                           deviceless                      no_connection_id         
+                            gout_peric0_rstnsync_usi_i2c 0       1        0        200000000   0          0     50000      N                              deviceless                      no_connection_id         
+                               gout_peric0_usi04_i2c_ipclk 0       0        0        200000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                               gout_peric0_usi03_i2c_ipclk 0       0        0        200000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                               gout_peric0_usi02_i2c_ipclk 0       0        0        200000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                               gout_peric0_usi01_i2c_ipclk 0       0        0        200000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                               gout_peric0_usi00_i2c_ipclk 0       1        0        200000000   0          0     50000      N                                 10560000.i2c                    hsi2c                    
+                                                                                                                                         105600c0.usi                    ipclk                    
+                                                                                                                                         deviceless                      no_connection_id         
+          mout_cmu_peric0_ip1        1       1        0        400000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_peric0_ip1     1       1        0        400000000   0          0     50000      Y               deviceless                      no_connection_id         
+                dout_cmu_peric0_ip1  0       0        0        200000000   0          0     50000      Y                  deviceless                      no_connection_id         
+                   mout_peric0_ip1_user 0       0        0        200000000   0          0     50000      Y                     deviceless                      no_connection_id         
+          mout_cmu_peric1_bus        1       1        0        400000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_peric1_bus     1       1        0        400000000   0          0     50000      Y               deviceless                      no_connection_id         
+                dout_cmu_peric1_bus  2       2        0        66666667    0          0     50000      Y                  10700000.clock-controller       bus                      
+                                                                                                                          deviceless                      no_connection_id         
+                   mout_peric1_bus_user 7       8        0        66666667    0          0     50000      Y                     deviceless                      no_connection_id         
+                      gout_peric1_xiu_p_aclk 1       1        0        66666667    0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_peric1_sysreg_pclk 1       1        0        66666667    0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_peric1_rstnsync_busp 1       1        0        66666667    0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_peric1_lhm_axi_p 1       1        0        66666667    0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_peric1_lhm_axi_p_csisperic1 1       1        0        66666667    0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_peric1_gpio_pclk 0       1        0        66666667    0          0     50000      N                        10730000.pinctrl                pclk                     
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_peric1_d_tzpc_pclk 1       1        0        66666667    0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_peric1_cmu_pclk 1       1        0        66666667    0          0     50000      Y                        deviceless                      no_connection_id         
+          mout_cmu_hsi0_usb31drd     1       1        0        400000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_hsi0_usb31drd  1       1        0        400000000   0          0     50000      Y               deviceless                      no_connection_id         
+                dout_cmu_hsi0_usb31drd 1       1        0        20000000    0          0     50000      Y                  deviceless                      no_connection_id         
+                   mout_hsi0_usb31drd_user 1       1        0        20000000    0          0     50000      Y                     deviceless                      no_connection_id         
+                      mout_hsi0_usb31drd 1       1        0        20000000    0          0     50000      Y                        deviceless                      no_connection_id         
+                         gout_hsi0_usb31drd_ref_clk_40 1       1        0        20000000    0          0     50000      Y                           10e00000.usb                    ref                      
+                                                                                                                                   deviceless                      no_connection_id         
+       mout_cmu_g3d_bus              1       1        0        800000000   0          0     50000      Y         deviceless                      no_connection_id         
+          gout_cmu_g3d_bus           1       1        0        800000000   0          0     50000      Y            deviceless                      no_connection_id         
+             dout_cmu_g3d_bus        1       1        0        800000000   0          0     50000      Y               18400000.clock-controller       bus                      
+                                                                                                                       deviceless                      no_connection_id         
+                mout_g3d_bus_user    0       0        0        800000000   0          0     50000      Y                  deviceless                      no_connection_id         
+       mout_cmu_hsi1_pcie            1       1        0        800000000   0          0     50000      Y         deviceless                      no_connection_id         
+          gout_cmu_hsi1_pcie         1       1        0        800000000   0          0     50000      Y            pcie@113b0000                   no_connection_id         
+                                                                                                                    deviceless                      no_connection_id         
+             dout_cmu_hsi1_pcie      0       0        0        100000000   0          0     50000      Y               deviceless                      no_connection_id         
+    fout_shared1_pll                 0       0        0        936000000   0          0     50000      Y      deviceless                      no_connection_id         
+       fout_shared1_div2             0       0        0        468000000   0          0     50000      Y         deviceless                      no_connection_id         
+    fout_shared0_pll                 1       1        0        1066000000  0          0     50000      Y      deviceless                      no_connection_id         
+       fout_shared0_div2             4       4        0        533000000   0          0     50000      Y         deviceless                      no_connection_id         
+          mout_cmu_hsi0_bus          1       1        0        533000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_hsi0_bus       1       1        0        533000000   0          0     50000      Y               deviceless                      no_connection_id         
+                dout_cmu_hsi0_bus    2       2        0        266500000   0          0     50000      Y                  10a00000.clock-controller       bus                      
+                                                                                                                          deviceless                      no_connection_id         
+                   mout_hsi0_bus_user 1       1        0        266500000   0          0     50000      Y                     deviceless                      no_connection_id         
+                      mout_hsi0_bus  12      12       0        266500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         gout_hsi0_usb31drd_usbpcs_apb_clk 0       0        0        266500000   0          0     50000      N                           10c00000.phy                    ctrl_pclk                
+                                                                                                                                   deviceless                      no_connection_id         
+                         gout_hsi0_usb31drd_usbdpphy_scl_apb 0       0        0        266500000   0          0     50000      N                           10c00000.phy                    scl_pclk                 
+                                                                                                                                   deviceless                      no_connection_id         
+                         gout_hsi0_usb31drd_bus_clk_early 1       1        0        266500000   0          0     50000      Y                           10e00000.usb                    bus_early                
+                                                                                                                                   deviceless                      no_connection_id         
+                         gout_hsi0_usb31drd_aclk_phyctrl 0       0        0        266500000   0          0     50000      N                           10c00000.phy                    ctrl_aclk                
+                                                                                                                                   10c00000.phy                    phy                      
+                                                                                                                                   deviceless                      no_connection_id         
+                         gout_hsi0_xiu_d1_aclk 1       1        0        266500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_hsi0_vgen_lite_clk 1       1        0        266500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_hsi0_sysreg_pclk 1       1        0        266500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_hsi0_sysmmu_usb_clk_s2 1       1        0        266500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_hsi0_rstnsync_bus 1       1        0        266500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_hsi0_ppmu_bus1_pclk 1       1        0        266500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_hsi0_ppmu_bus1_aclk 1       1        0        266500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_hsi0_lhs_acel_d 1       1        0        266500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_hsi0_lhm_axi_p 1       1        0        266500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_hsi0_d_tzpc_pclk 1       1        0        266500000   0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_hsi0_cmu_pclk 1       1        0        266500000   0          0     50000      Y                           deviceless                      no_connection_id         
+          mout_cmu_hsi0_dpgtc        1       1        0        533000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_hsi0_dpgtc     1       1        0        533000000   0          0     50000      Y               deviceless                      no_connection_id         
+                dout_cmu_hsi0_dpgtc  0       0        0        133250000   0          0     50000      Y                  deviceless                      no_connection_id         
+                   mout_hsi0_dpgtc_user 0       0        0        133250000   0          0     50000      Y                     deviceless                      no_connection_id         
+          mout_cmu_hsi1_bus          1       1        0        533000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_hsi1_bus       2       2        0        533000000   0          0     50000      Y               pcie@113b0000                   no_connection_id         
+                                                                                                                       deviceless                      no_connection_id         
+                dout_cmu_hsi1_bus    2       2        0        266500000   0          0     50000      Y                  11000000.clock-controller       bus                      
+                                                                                                                          deviceless                      no_connection_id         
+                   mout_hsi1_bus_user 12      13       0        266500000   0          0     50000      Y                     deviceless                      no_connection_id         
+                      gout_hsi1_xiu_p_aclk 1       1        0        266500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_hsi1_xiu_d_aclk 1       1        0        266500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_hsi1_vgen_lite_clk 1       1        0        266500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_hsi1_ufs_embd_fmp_clk 1       1        0        266500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_hsi1_ufs_embd_aclk 2       2        0        266500000   0          0     50000      Y                        13100000.ufs                    core_clk                 
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_hsi1_sysreg_pclk 1       1        0        266500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_hsi1_rstnsync_bus 1       1        0        266500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_hsi1_ppmu_pclk 1       1        0        266500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_hsi1_ppmu_aclk 1       1        0        266500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_hsi1_lhs_acel_d 1       1        0        266500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_hsi1_lhm_axi_p 1       1        0        266500000   0          0     50000      Y                        deviceless                      no_connection_id         
+                      gout_hsi1_gpio_pclk 0       1        0        266500000   0          0     50000      N                        11040000.pinctrl                pclk                     
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_hsi1_d_tzpc_pclk 1       1        0        266500000   0          0     50000      Y                        deviceless                      no_connection_id         
+          mout_cmu_hsi1_ufs_embd     1       1        0        533000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_hsi1_ufs_embd  2       2        0        533000000   0          0     50000      Y               deviceless                      no_connection_id         
+                dout_cmu_hsi1_ufs_embd 1       1        0        177666667   0          0     50000      Y                  deviceless                      no_connection_id         
+                   mout_hsi1_ufs_embd_user 2       2        0        177666667   0          0     50000      Y                     deviceless                      no_connection_id         
+                      gout_hsi1_ufs_embd_clk_unipro 2       2        0        177666667   0          0     50000      Y                        13100000.ufs                    sclk_unipro_main         
+                                                                                                                                deviceless                      no_connection_id         
+                      gout_hsi1_rstnsync_ufs_embd 1       1        0        177666667   0          0     50000      Y                        deviceless                      no_connection_id         
+          mout_cmu_dpub_alt          0       0        0        533000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_dpub_bus       0       0        0        533000000   0          0     50000      Y               deviceless                      no_connection_id         
+                dout_cmu_dpub_alt    0       0        0        533000000   0          0     50000      Y                  deviceless                      no_connection_id         
+          mout_cmu_dpuf0_alt         0       0        0        533000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_dpuf0_bus      0       0        0        533000000   0          0     50000      Y               deviceless                      no_connection_id         
+                dout_cmu_dpuf0_alt   0       0        0        533000000   0          0     50000      Y                  deviceless                      no_connection_id         
+    fout_g3d_pll                     1       1        0        130000000   0          0     50000      Y      deviceless                      no_connection_id         
+       mout_pll_g3d                  1       1        0        130000000   0          0     50000      Y         deviceless                      no_connection_id         
+          mout_cmu_g3d_shader        1       1        0        130000000   0          0     50000      Y            deviceless                      no_connection_id         
+             mout_g3d_shader_user    1       1        0        130000000   0          0     50000      Y               deviceless                      no_connection_id         
+                mout_g3d_shader_str  1       1        0        130000000   0          0     50000      Y                  deviceless                      no_connection_id         
+                   dout_g3d_shader   0       0        0        130000000   0          0     50000      Y                     deviceless                      no_connection_id         
+                      mout_embedded_g3d_shader_user 0       0        0        130000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         gout_g3d_gpu_clk_stacks 0       0        0        130000000   0          0     50000      N                           deviceless                      no_connection_id         
+                   mout_g3d_bus      2       2        0        130000000   0          0     50000      Y                     deviceless                      no_connection_id         
+                      dout_g3d_busd  1       1        0        130000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         mout_embedded_g3d_busd_user 3       3        0        130000000   0          0     50000      Y                           deviceless                      no_connection_id         
+                            gout_g3d_gpu_clk_coregroup 0       0        0        130000000   0          0     50000      N                              deviceless                      no_connection_id         
+                            gout_g3d_gpu_clk 0       0        0        130000000   0          0     50000      N                              deviceless                      no_connection_id         
+                            gout_g3d_rstnsync_busd 1       1        0        130000000   0          0     50000      Y                              deviceless                      no_connection_id         
+                            gout_g3d_lhm_axi_p_int_i_clk 1       1        0        130000000   0          0     50000      Y                              deviceless                      no_connection_id         
+                            gout_g3d_gray2bin_clk 1       1        0        130000000   0          0     50000      Y                              deviceless                      no_connection_id         
+                      dout_g3d_busp  7       7        0        32500000    0          0     50000      Y                        deviceless                      no_connection_id         
+                         gout_g3d_vgen_lite_clk 1       1        0        32500000    0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_g3d_sysreg_pclk 1       1        0        32500000    0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_g3d_rstnsync_busp 1       1        0        32500000    0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_g3d_lhs_axi_p_int_i_clk 1       1        0        32500000    0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_g3d_lhm_axi_p_i_clk 1       1        0        32500000    0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_g3d_d_tzpc_pclk 1       1        0        32500000    0          0     50000      Y                           deviceless                      no_connection_id         
+                         gout_g3d_cmu_pclk 1       1        0        32500000    0          0     50000      Y                           deviceless                      no_connection_id         
+
+### clk_summary unused candidates (enable_cnt=0 prepare_cnt=0)
+                                 enable  prepare  protect                                duty  hardware                            connection
+   clock                          count    count    count        rate   accuracy phase  cycle    enable   consumer                         id
+---------------------------------------------------------------------------------------------------------------------------------------------
+ usb20phy_clk                        0       0        0        60000000    0          0     50000      Y   deviceless                      no_connection_id         
+    dout_g3d_add_ch_clk              0       0        0        2166666     0          0     50000      Y      deviceless                      no_connection_id         
+    mout_hsi0_usb20phy_user          0       0        0        26000000    0          0     50000      Y      deviceless                      no_connection_id         
+       dout_hsi0_usb31drd            0       0        0        8666666     0          0     50000      Y         deviceless                      no_connection_id         
+    fout_shared_mif_pll              0       0        0        99937500    0          0     50000      Y      deviceless                      no_connection_id         
+       fout_shared_mif_div2          0       0        0        49968750    0          0     50000      Y         deviceless                      no_connection_id         
+       fout_shared4_div2             0       0        0        331500000   0          0     50000      Y         deviceless                      no_connection_id         
+       mout_cmu_g3d_switch           0       0        0        663000000   0          0     50000      Y         deviceless                      no_connection_id         
+          gout_cmu_g3d_switch        0       0        0        663000000   0          0     50000      Y            deviceless                      no_connection_id         
+             dout_cmu_g3d_switch     0       0        0        132600000   0          0     50000      Y               deviceless                      no_connection_id         
+    fout_shared3_pll                 0       0        0        715000000   0          0     50000      Y      deviceless                      no_connection_id         
+                      gout_peric0_usi05_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi04_i2c_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi03_i2c_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi03_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi02_i2c_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi02_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi01_i2c_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      gout_peric0_usi00_pclk 0       0        0        66666667    0          0     50000      N                        deviceless                      no_connection_id         
+                      mout_peric0_usi05 0       0        0        400000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         dout_peric0_usi05 0       0        0        400000000   0          0     50000      Y                           deviceless                      no_connection_id         
+                            gout_peric0_rstnsync_usi05 0       0        0        400000000   0          0     50000      Y                              deviceless                      no_connection_id         
+                               gout_peric0_usi05_ipclk 0       0        0        400000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                      mout_peric0_usi03 0       0        0        400000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         dout_peric0_usi03 0       0        0        400000000   0          0     50000      Y                           deviceless                      no_connection_id         
+                            gout_peric0_rstnsync_usi03 0       0        0        400000000   0          0     50000      Y                              deviceless                      no_connection_id         
+                               gout_peric0_usi03_ipclk 0       0        0        400000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                      mout_peric0_usi02 0       0        0        400000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         dout_peric0_usi02 0       0        0        400000000   0          0     50000      Y                           deviceless                      no_connection_id         
+                            gout_peric0_rstnsync_usi02 0       0        0        400000000   0          0     50000      Y                              deviceless                      no_connection_id         
+                               gout_peric0_usi02_ipclk 0       0        0        400000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                      mout_peric0_usi00 0       0        0        400000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         dout_peric0_usi00 0       0        0        400000000   0          0     50000      Y                           deviceless                      no_connection_id         
+                            gout_peric0_rstnsync_usi00 0       0        0        400000000   0          0     50000      Y                              deviceless                      no_connection_id         
+                               gout_peric0_usi00_ipclk 0       0        0        400000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                               gout_peric0_usi04_i2c_ipclk 0       0        0        200000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                               gout_peric0_usi03_i2c_ipclk 0       0        0        200000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                               gout_peric0_usi02_i2c_ipclk 0       0        0        200000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                               gout_peric0_usi01_i2c_ipclk 0       0        0        200000000   0          0     50000      N                                 deviceless                      no_connection_id         
+                dout_cmu_peric0_ip1  0       0        0        200000000   0          0     50000      Y                  deviceless                      no_connection_id         
+                   mout_peric0_ip1_user 0       0        0        200000000   0          0     50000      Y                     deviceless                      no_connection_id         
+                mout_g3d_bus_user    0       0        0        800000000   0          0     50000      Y                  deviceless                      no_connection_id         
+             dout_cmu_hsi1_pcie      0       0        0        100000000   0          0     50000      Y               deviceless                      no_connection_id         
+    fout_shared1_pll                 0       0        0        936000000   0          0     50000      Y      deviceless                      no_connection_id         
+       fout_shared1_div2             0       0        0        468000000   0          0     50000      Y         deviceless                      no_connection_id         
+                         gout_hsi0_usb31drd_usbpcs_apb_clk 0       0        0        266500000   0          0     50000      N                           10c00000.phy                    ctrl_pclk                
+                         gout_hsi0_usb31drd_usbdpphy_scl_apb 0       0        0        266500000   0          0     50000      N                           10c00000.phy                    scl_pclk                 
+                         gout_hsi0_usb31drd_aclk_phyctrl 0       0        0        266500000   0          0     50000      N                           10c00000.phy                    ctrl_aclk                
+                dout_cmu_hsi0_dpgtc  0       0        0        133250000   0          0     50000      Y                  deviceless                      no_connection_id         
+                   mout_hsi0_dpgtc_user 0       0        0        133250000   0          0     50000      Y                     deviceless                      no_connection_id         
+          mout_cmu_dpub_alt          0       0        0        533000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_dpub_bus       0       0        0        533000000   0          0     50000      Y               deviceless                      no_connection_id         
+                dout_cmu_dpub_alt    0       0        0        533000000   0          0     50000      Y                  deviceless                      no_connection_id         
+          mout_cmu_dpuf0_alt         0       0        0        533000000   0          0     50000      Y            deviceless                      no_connection_id         
+             gout_cmu_dpuf0_bus      0       0        0        533000000   0          0     50000      Y               deviceless                      no_connection_id         
+                dout_cmu_dpuf0_alt   0       0        0        533000000   0          0     50000      Y                  deviceless                      no_connection_id         
+                   dout_g3d_shader   0       0        0        130000000   0          0     50000      Y                     deviceless                      no_connection_id         
+                      mout_embedded_g3d_shader_user 0       0        0        130000000   0          0     50000      Y                        deviceless                      no_connection_id         
+                         gout_g3d_gpu_clk_stacks 0       0        0        130000000   0          0     50000      N                           deviceless                      no_connection_id         
+                            gout_g3d_gpu_clk_coregroup 0       0        0        130000000   0          0     50000      N                              deviceless                      no_connection_id         
+                            gout_g3d_gpu_clk 0       0        0        130000000   0          0     50000      N                              deviceless                      no_connection_id         
+
+### debugfs /sys/kernel/debug/clk/clk_orphan_summary
+                                 enable  prepare  protect                                duty  hardware                            connection
+   clock                          count    count    count        rate   accuracy phase  cycle    enable   consumer                         id
+---------------------------------------------------------------------------------------------------------------------------------------------
+
+### debugfs /sys/kernel/debug/pm_genpd/pm_genpd_summary
+domain                          status          children        performance
+    /device                         runtime status                  managed by
+------------------------------------------------------------------------------
+power-domain@15862100           on                              0
+    genpd:2:chosen:framebuffer      active                      0           SW
+power-domain@15862080           on                              0
+    genpd:1:chosen:framebuffer      active                      0           SW
+power-domain@15862000           on                              0
+                                                power-domain@15862080, power-domain@15862100
+    15862080.power-domain           suspended                   0           SW
+    15862100.power-domain           suspended                   0           SW
+    genpd:0:chosen:framebuffer      active                      0           SW
+power-domain@15862480           on                              0
+                                                power-domain@15862000
+    15862000.power-domain           suspended                   0           SW
+    10c00000.phy                    active                      0           SW
+    10e00000.usb                    active                      0           SW
+power-domain@15862300           on                              0
+    18500000.gpu                    unsupported                 0           SW
+
+### debugfs /sys/kernel/debug/regulator/regulator_summary
+ regulator                      use open bypass  opmode voltage current     min     max
+---------------------------------------------------------------------------------------
+ regulator-dummy                  4    3      0 unknown     0mV     0mA     0mV     0mV 
+    10c00000.phy-vddh-usbdp       1                                 0mA     0mV     0mV
+    10c00000.phy-vdda-usbdp       1                                 0mA     0mV     0mV
+    10c00000.phy-pll              1                                 0mA     0mV     0mV
+ wlan-enable                      1    1      0 unknown     0mV     0mA     0mV     0mV 
+    113b0000.pcie-vpcie           1                                 0mA     0mV     0mV
+ ufs-vcc                          1    1      0 unknown     0mV     0mA     0mV     0mV 
+    13100000.ufs-vcc              1                                 0mA     0mV     0mV
+ vdd_g3d                          1    0      0 unknown   800mV     0mA   800mV   800mV 
+ vdd2                             1    0      0 unknown  1800mV     0mA  1500mV  2000mV 
+ tsp_io                           2    1      0 unknown  1800mV     0mA  1800mV  1800mV 
+    2-0048-vdd                    1                                 0mA     0mV     0mV
+ tsp_avdd                         2    1      0 unknown  3000mV     0mA  3000mV  3000mV 
+    2-0048-avdd                   1                                 0mA     0mV     0mV
+ vdd5                             1    0      0 unknown  3000mV     0mA  2700mV  3775mV 
+ vdd1                             1    0      0 unknown  1800mV     0mA   850mV  2100mV 
+ usb-otg-vbus                     0    1      0 unknown  5000mV     0mA     0mV     0mV 
+    1-0066-vbus                   0                                 0mA     0mV     0mV
+ ldo1                             0    0      0 unknown  1050mV     0mA     0mV     0mV 
+ ldo2                             0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo3                             0    0      0 unknown   600mV     0mA     0mV     0mV 
+ ldo4                             0    0      0 unknown   850mV     0mA     0mV     0mV 
+ ldo5                             0    0      0 unknown   800mV     0mA     0mV     0mV 
+ ldo6                             0    0      0 unknown   700mV     0mA     0mV     0mV 
+ ldo7                             0    0      0 unknown   900mV     0mA     0mV     0mV 
+ ldo8                             0    0      0 unknown  1050mV     0mA     0mV     0mV 
+ ldo9                             0    0      0 unknown   850mV     0mA     0mV     0mV 
+ vdd085_usb                       1    1      0 unknown   850mV     0mA     0mV     0mV 
+    10c00000.phy-dvdd-usb20       1                                 0mA     0mV     0mV
+ ldo11                            0    0      0 unknown  1700mV     0mA     0mV     0mV 
+ vdd18_usb                        1    1      0 unknown  1700mV     0mA     0mV     0mV 
+    10c00000.phy-vddh-usb20       1                                 0mA     0mV     0mV
+ ldo13                            0    0      0 unknown   800mV     0mA     0mV     0mV 
+ ldo14                            0    0      0 unknown   800mV     0mA     0mV     0mV 
+ ldo15                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo16                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo17                            0    0      0 unknown   800mV     0mA     0mV     0mV 
+ ldo18                            0    0      0 unknown   800mV     0mA     0mV     0mV 
+ ldo19                            0    0      0 unknown  1700mV     0mA     0mV     0mV 
+ ldo20                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo21                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo22                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo23                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo24                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo25                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo26                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo27                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo28                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo29                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo30                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo31                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo1s                            0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo32                            0    0      0 unknown  1800mV     0mA     0mV     0mV 
+ ldo2s                            0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo33                            0    0      0 unknown   700mV     0mA     0mV     0mV 
+ ldo3s                            0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo4s                            0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo5s                            0    0      0 unknown     0mV     0mA     0mV     0mV 
+ vdd33_usb                        1    1      0 unknown     0mV     0mA     0mV     0mV 
+    10c00000.phy-vdd33-usb20      1                                 0mA     0mV     0mV
+ ldo7s                            0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo8s                            0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo9s                            0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo10s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo11s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo12s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo13s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo14s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo15s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo16s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo17s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo18s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo19s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo20s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo21s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo22s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+ ldo23s                           0    0      0 unknown     0mV     0mA     0mV     0mV 
+
+### consumer platform devices (driver / runtime_pm / dt clocks & pds)
+10e00000.usb: drv=dwc3 rpm_status=active rpm_ctrl=on rpm_usage=n/a dt_clks=yes dt_pds=yes
+10c00000.phy: drv=exynos5_usb3drd_phy rpm_status=active rpm_ctrl=on rpm_usage=n/a dt_clks=yes dt_pds=yes
+13100000.ufs: drv=exynos-ufshc rpm_status=active rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+13104000.phy: drv=samsung-ufs-phy rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+chosen:framebuffer: drv=simple-framebuffer rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=yes
+10400000.clock-controller: drv=exynos2100-cmu rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+10700000.clock-controller: drv=exynos2100-cmu rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+11000000.clock-controller: drv=exynos2100-cmu rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+10a00000.clock-controller: drv=exynos2100-cmu rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+18400000.clock-controller: drv=exynos2100-cmu rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+19c00000.clock-controller: drv=exynos2100-cmu rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+19e00000.clock-controller: drv=exynos2100-cmu rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+105600c0.usi/10560000.i2c: drv=exynos5-hsi2c rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+105700c0.usi/10570000.i2c: drv=exynos5-hsi2c rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+105d00c0.usi/105d0000.i2c: drv=exynos5-hsi2c rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+18500000.gpu: drv=panfrost rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=yes
+113b0000.pcie: drv=exynos-pcie rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+10430000.pinctrl: drv=samsung-pinctrl rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+10730000.pinctrl: drv=samsung-pinctrl rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+11040000.pinctrl: drv=samsung-pinctrl rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+15900000.mailbox: drv=exynos-acpm-mbox rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes dt_pds=no
+15862000.power-domain: drv=exynos-pd rpm_status=suspended rpm_ctrl=auto rpm_usage=n/a dt_clks=no dt_pds=yes
+15862080.power-domain: drv=exynos-pd rpm_status=suspended rpm_ctrl=auto rpm_usage=n/a dt_clks=no dt_pds=yes
+15862100.power-domain: drv=exynos-pd rpm_status=suspended rpm_ctrl=auto rpm_usage=n/a dt_clks=no dt_pds=yes
+15862300.power-domain: drv=exynos-pd rpm_status=suspended rpm_ctrl=auto rpm_usage=n/a dt_clks=no dt_pds=no
+15862480.power-domain: drv=exynos-pd rpm_status=active rpm_ctrl=auto rpm_usage=n/a dt_clks=no dt_pds=no
+
+### i2c touchscreen / pmic / typec & stageable consumers
+0-0060: name=s2dos05 drv=sec-pmic-i2c rpm_status=unsupported
+1-0025: name=dummy drv=dummy rpm_status=unsupported
+1-0066: name=max77705-typec drv=max77705-typec rpm_status=unsupported
+1-0069: name=max77705-charger drv=max77705-charger rpm_status=unsupported
+2-0048: name=slsi_ts drv=s6sy761 rpm_status=active
+i2c-0: name=exynos5-i2c drv=driver rpm_status=n/a
+i2c-1: name=exynos5-i2c drv=driver rpm_status=n/a
+i2c-2: name=exynos5-i2c drv=driver rpm_status=n/a
+18500000.gpu: stage=0 status=(stage=0 iomem=0 gpu_id=n/a rev=n/a shader=n/a l2=n/a coherency=n/a drm=0)
+113b0000.pcie: stage=7 status=(stage=7 vpcie=1 clks=1 irq=1 host_attempted=1 host_init=1 bus_scanned=1 link_up=1 elbi_linkup=0x03c85711)
+wlp1s0: operstate=up carrier=1
+
+### phy class devices & dmesg clk/genpd status
+phy-10c00000.phy.0: rpm_status=n/a rpm_ctrl=n/a
+phy-10c00000.phy.1: rpm_status=n/a rpm_ctrl=n/a
+phy-13104000.phy.2: rpm_status=unsupported rpm_ctrl=auto
+[    0.075276] panfrost 18500000.gpu: Exynos2100 Mali-G78 bound (stage 0: inert, post-SSH opt-in)
+[    0.286358] simple-framebuffer chosen:framebuffer: DECON0 TE trigger unmasked (GLOBAL_CON=0x00000133 TRIG=0x00003070 -> 0x00003061)
+[    0.286591] [drm] Initialized simpledrm 1.0.0 for chosen:framebuffer on minor 1
+[    0.319267] simple-framebuffer chosen:framebuffer: [drm] fb0: simpledrmdrmfb frame buffer device
+[    0.327521] exynos5_usb3drd_phy 10c00000.phy: supply pll not found, using dummy regulator
+[    0.327731] exynos5_usb3drd_phy 10c00000.phy: supply vdda-usbdp not found, using dummy regulator
+[    0.327806] exynos5_usb3drd_phy 10c00000.phy: supply vddh-usbdp not found, using dummy regulator
+[    0.415584] clk: Disabling unused clocks
+[    0.415720] PM: genpd: Disabling unused power domains
+[    0.565148] p3s-rescue: gadget branch=configfs stage=0:bound udc=10e00000.usb state=not attached linked=[acm.usb2 ncm.usb0 rndis.usb1]

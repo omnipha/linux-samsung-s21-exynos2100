@@ -344,9 +344,16 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
 	/* Samsung stock bcmdhd_101_18 on BCM4389 does not enable
 	 * BCMSUP_4WAY_HANDSHAKE; leave 4-way handshake and RSN IE construction
 	 * to userspace wpa_supplicant instead of triggering FWSUP/wsec_pmk_le.
+	 *
+	 * Likewise, bcmdhd_sta firmware advertises "p2p" in cap, but p2p_disc=1
+	 * does not emit BRCMF_E_IF_ADD for P2P_DEVICE (1500 ms timeout, err=-5).
+	 * Clear BRCMF_FEAT_P2P on BCM4389 so wiphy exposes STA/AP without
+	 * triggering a failing p2p-dev-wlp1s0 creation or C_DOWN/C_UP bounce.
 	 */
 	if (drvr->bus_if->chip != BRCM_CC_4389_CHIP_ID)
 		brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_FWSUP, "sup_wpa");
+	else
+		ifp->drvr->feat_flags &= ~BIT(BRCMF_FEAT_P2P);
 	brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_SCAN_V2, "scan_ver");
 
 	brcmf_feat_wlc_version_overrides(drvr);
