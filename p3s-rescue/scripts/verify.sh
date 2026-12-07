@@ -1926,7 +1926,7 @@ else
 	bad "vmlinux missing exynos_dsim_bl driver symbols"
 fi
 
-section "PERIC2 HSI2C19 + CS35L41 no-boost-at-probe (#60 Schritt 4 / v64)"
+section "PERIC2 HSI2C19 + SND + gpb1/ldo2 isolation (#60 Kandidat 1 / v65)"
 for sym in CONFIG_SOUND CONFIG_SND CONFIG_SND_SOC CONFIG_SND_SOC_CS35L41_I2C; do
 	require_cfg "${sym#CONFIG_}" y
 done
@@ -1936,35 +1936,19 @@ if grep -q 'pinctrl6 = "/soc@0/pinctrl@11d30000"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'pinctrl@11d30000' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'usi@11f100c0' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'i2c@11f10000' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'compatible = "cirrus,cs35l41"' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'sound-name-prefix = "cs35l40-bot"' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'sound-name-prefix = "cs35l40-rcv"' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'regulator-vbat' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'regulator-amp-r-reset' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'regulator-amp-l-reset' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'regulator-name = "vdd_ldo2"' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'spk-amp-int-pins' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'cs35l41-.-reset-pins' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'cirrus,gpio2-src-select' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'cirrus,boost-type' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'cirrus,boost-ind-nanohenry' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'cirrus,boost-cap-microfarad' "${OUTDIR}/verify-dtb.dts"; then
-	ok "DTB wires CS35L41@40/@41 matching vendor boost-less DT, gpb1 reset-gpios, ldo2 (no always-on), and no IRQ"
+   && ! grep -q 'cirrus,cs35l41' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'speaker-amp@' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB isolates gpb1-0/3 reset HIGH + vdd_ldo2 without cs35l41 DT nodes"
 else
-	bad "DTB CS35L41 Schritt 4 state mismatch"
+	bad "DTB Kandidat 1 (gpb1/ldo2 isolation) state mismatch"
 fi
-if python3 - "${REPO_DIR}/sound/soc/codecs/cs35l41-lib.c" "${REPO_DIR}/sound/soc/codecs/cs35l41.c" <<'PYEOF'
-import re, sys
-lib = open(sys.argv[1]).read()
-drv = open(sys.argv[2]).read()
-m = re.search(r"cs35l41_boost_config\(.*?^\}", lib, re.S | re.M)
-if not m or "CS35L41_BST_DIS_FET_OFF" not in m.group(0) or "CS35L41_BST_EN_DEFAULT" in m.group(0):
-    sys.exit(1)
-if "cs35l41_boost_enable(cs35l41, 1)" not in drv or "cs35l41->irq > 0" not in drv:
-    sys.exit(1)
-PYEOF
-then
-	ok "cs35l41 keeps BST_EN off during probe, enables boost in DAPM PMU, and guards optional IRQ"
+if git -C "${REPO_DIR}" diff --quiet 2f5a02e60 -- sound/soc/codecs/cs35l41.c sound/soc/codecs/cs35l41-lib.c; then
+	ok "cs35l41 driver matches unmodified v62 baseline"
 else
-	bad "cs35l41 no-boost-at-probe or optional-IRQ guard missing"
+	bad "cs35l41 driver differs from v62 baseline"
 fi
 if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys

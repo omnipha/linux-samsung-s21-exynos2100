@@ -518,16 +518,12 @@ static int cs35l41_main_amp_event(struct snd_soc_dapm_widget *w,
 						cs35l41_pup_patch,
 						ARRAY_SIZE(cs35l41_pup_patch));
 
-		cs35l41_boost_enable(cs35l41, 1);
-
 		ret = cs35l41_global_enable(cs35l41->dev, cs35l41->regmap, cs35l41->hw_cfg.bst_type,
 					    1, &cs35l41->dsp.cs_dsp);
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		ret = cs35l41_global_enable(cs35l41->dev, cs35l41->regmap, cs35l41->hw_cfg.bst_type,
 					    0, &cs35l41->dsp.cs_dsp);
-
-		cs35l41_boost_enable(cs35l41, 0);
 
 		regmap_multi_reg_write_bypassed(cs35l41->regmap,
 						cs35l41_pdn_patch,
@@ -1311,26 +1307,20 @@ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *
 
 	irq_pol = cs35l41_gpio_config(cs35l41->regmap, &cs35l41->hw_cfg);
 
-	if (cs35l41->irq > 0) {
-		/* Set interrupt masks for critical errors */
-		regmap_write(cs35l41->regmap, CS35L41_IRQ1_MASK1,
-			     CS35L41_INT1_MASK_DEFAULT);
-		if (cs35l41->hw_cfg.bst_type == CS35L41_SHD_BOOST_PASS ||
-		    cs35l41->hw_cfg.bst_type == CS35L41_SHD_BOOST_ACTV)
-			regmap_update_bits(cs35l41->regmap, CS35L41_IRQ1_MASK3,
-					   CS35L41_INT3_PLL_LOCK_MASK,
-					   0 << CS35L41_INT3_PLL_LOCK_SHIFT);
+	/* Set interrupt masks for critical errors */
+	regmap_write(cs35l41->regmap, CS35L41_IRQ1_MASK1,
+		     CS35L41_INT1_MASK_DEFAULT);
+	if (cs35l41->hw_cfg.bst_type == CS35L41_SHD_BOOST_PASS ||
+	    cs35l41->hw_cfg.bst_type == CS35L41_SHD_BOOST_ACTV)
+		regmap_update_bits(cs35l41->regmap, CS35L41_IRQ1_MASK3, CS35L41_INT3_PLL_LOCK_MASK,
+				   0 << CS35L41_INT3_PLL_LOCK_SHIFT);
 
-		ret = devm_request_threaded_irq(cs35l41->dev, cs35l41->irq, NULL,
-						cs35l41_irq,
-						IRQF_ONESHOT | IRQF_SHARED | irq_pol,
-						"cs35l41", cs35l41);
-		if (ret != 0) {
-			dev_err_probe(cs35l41->dev, ret, "Failed to request IRQ\n");
-			goto err;
-		}
-	} else {
-		dev_info(cs35l41->dev, "No IRQ configured, probing without interrupt\n");
+	ret = devm_request_threaded_irq(cs35l41->dev, cs35l41->irq, NULL, cs35l41_irq,
+					IRQF_ONESHOT | IRQF_SHARED | irq_pol,
+					"cs35l41", cs35l41);
+	if (ret != 0) {
+		dev_err_probe(cs35l41->dev, ret, "Failed to request IRQ\n");
+		goto err;
 	}
 
 	ret = cs35l41_set_pdata(cs35l41);
@@ -1460,10 +1450,8 @@ static int cs35l41_sys_suspend(struct device *dev)
 {
 	struct cs35l41_private *cs35l41 = dev_get_drvdata(dev);
 
-	if (cs35l41->irq > 0) {
-		dev_dbg(cs35l41->dev, "System suspend, disabling IRQ\n");
-		disable_irq(cs35l41->irq);
-	}
+	dev_dbg(cs35l41->dev, "System suspend, disabling IRQ\n");
+	disable_irq(cs35l41->irq);
 
 	return 0;
 }
@@ -1472,10 +1460,8 @@ static int cs35l41_sys_suspend_noirq(struct device *dev)
 {
 	struct cs35l41_private *cs35l41 = dev_get_drvdata(dev);
 
-	if (cs35l41->irq > 0) {
-		dev_dbg(cs35l41->dev, "Late system suspend, reenabling IRQ\n");
-		enable_irq(cs35l41->irq);
-	}
+	dev_dbg(cs35l41->dev, "Late system suspend, reenabling IRQ\n");
+	enable_irq(cs35l41->irq);
 
 	return 0;
 }
@@ -1484,10 +1470,8 @@ static int cs35l41_sys_resume_noirq(struct device *dev)
 {
 	struct cs35l41_private *cs35l41 = dev_get_drvdata(dev);
 
-	if (cs35l41->irq > 0) {
-		dev_dbg(cs35l41->dev, "Early system resume, disabling IRQ\n");
-		disable_irq(cs35l41->irq);
-	}
+	dev_dbg(cs35l41->dev, "Early system resume, disabling IRQ\n");
+	disable_irq(cs35l41->irq);
 
 	return 0;
 }
@@ -1496,10 +1480,8 @@ static int cs35l41_sys_resume(struct device *dev)
 {
 	struct cs35l41_private *cs35l41 = dev_get_drvdata(dev);
 
-	if (cs35l41->irq > 0) {
-		dev_dbg(cs35l41->dev, "System resume, reenabling IRQ\n");
-		enable_irq(cs35l41->irq);
-	}
+	dev_dbg(cs35l41->dev, "System resume, reenabling IRQ\n");
+	enable_irq(cs35l41->irq);
 
 	return 0;
 }
