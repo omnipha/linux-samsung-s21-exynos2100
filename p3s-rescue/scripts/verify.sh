@@ -1926,13 +1926,9 @@ else
 	bad "vmlinux missing exynos_dsim_bl driver symbols"
 fi
 
-section "PERIC2 HSI2C19 isolation (#60 Schritt 1a)"
+section "PERIC2 HSI2C19 + SND subsystem (#60 Schritt 2 / v62)"
 for sym in CONFIG_SOUND CONFIG_SND CONFIG_SND_SOC CONFIG_SND_SOC_CS35L41_I2C; do
-	if grep -qE "^${sym}=[ym]" "${CONFIG}" 2>/dev/null; then
-		bad "${sym} is enabled (must be unset for v61 isolation)"
-	else
-		ok "${sym} is not set"
-	fi
+	require_cfg "${sym#CONFIG_}" y
 done
 if grep -q 'pinctrl6 = "/soc@0/pinctrl@11d30000"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'clock-controller@11d00000' "${OUTDIR}/verify-dtb.dts" \
@@ -1961,10 +1957,11 @@ then
 else
 	bad "CMU_PERIC2 HSI2C19 clocks missing or marked CLK_IS_CRITICAL"
 fi
-if ! grep -qE "cs35l41_i2c_probe|cs35l41_probe" "${OUTDIR}/verify-vmlinux.syms"; then
-	ok "vmlinux excludes cs35l41/ALSA symbols for v61 regression isolation"
+if grep -q "cs35l41_i2c_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "cs35l41_probe" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes cs35l41_i2c_probe and cs35l41_probe (DT nodes disabled in v62)"
 else
-	bad "vmlinux unexpectedly includes cs35l41 symbols"
+	bad "vmlinux missing cs35l41 I2C codec driver symbols"
 fi
 
 section "packaged boot.img (if present)"
