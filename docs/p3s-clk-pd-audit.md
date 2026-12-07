@@ -426,6 +426,38 @@ Supervisor-Abnahme auf `mb011` (`2026-12-07 07:10–07:15 Europe/Berlin`, Image 
 - **Regressionstest**: USB NCM (`172.16.42.2`), `ttyACM0`, key-only SSH (`root`/`rescue`), `sudo -n`, UFS `sda34` `rw` (`sda` `ro=0`, `sdb..sde` `ro=1`), Phosh (`greetd`/`phoc`/`phosh`, `simpledrm`/`fb0`), I2C (`s2dos05`, `max77705-typec`, `max77705-charger`), Touch `s6sy761` (`2-0048`), WLAN PCIe Stage 7 (`wlp1s0` UP `mindstorms` `192.168.178.155`, Autoconnect nach 17 s + SSH über WLAN-IP), GPU Stage 4 (`p3s-gpu-init --target 4`, `p3s-gpu-accept --pm-wait-ms 50` PASS `9/9`, `0x9202`), kein `dmesg`-Fehler (`failed to enable clock` abwesend).
 - **Ehrlich offen (nicht unter `v54` getestet)**: visuelle Display-Prüfung (Screenshot/Sichtprüfung), Kaltstart (`#54` Akzeptanz 3 offen — `systemctl reboot` war ein Warmstart), Touch mit Finger.
 
+### 9.6 Kaltstart-Abnahme #54 (Messung nur durch Supervisor)
+
+**Wichtig:** Alle Messungen und das physische Power-On auf `mb011` werden **ausschließlich durch den Supervisor (Gregor)** durchgeführt (kein Gerätezugriff durch Worker; kein Flash/Partitionsschreibvorgang nötig, da `v54-cmu-peric1-pinctrl` bereits verifiziert auf `sda13` liegt; Fallback `v53` `ecb8cc0f...` und TWRP `R3CR30N3HGA` bleiben griffbereit).
+
+1. **Vorab-Check & `poweroff` (Basis-`boot_id` sichern, kein Warmstart):**
+   - Über SSH (`root@172.16.42.2`) aktuelle Warmstart-`boot_id` vor dem Ausschalten dokumentieren (erwartet `3a0583a0-a19d-4c1c-8a4d-1c68f45cbed6` auf `v54`) und `boot`-Readback-SHA prüfen (`21211b029b131e078781a9b4e95c8dbe1759201bf0ecd23266a0811875fa45da`).
+   - Gerät sauber herunterfahren (`sync && sudo -n poweroff` — **ausdrücklich kein** `systemctl reboot`), warten bis USB `18d1:4ee2` am Host vollständig verschwunden ist und `mb011` stromlos ist.
+2. **Physisches Power-On (echter Kaltstart):**
+   - Physisch per Power-Taste am Gerät einschalten (Default-Bootmenü 20 s -> `switch_root` nach Debian 13 `trixie` / Phosh).
+   - Host-seitigen Zeitpunkt (UTC) und Zeit bis `18d1:4ee2` / Ping `172.16.42.2` / `ttyACM0` festhalten.
+3. **`boot_id`-Vergleich & Kaltstart-`dmesg`:**
+   - Neue `/proc/sys/kernel/random/boot_id` erfassen und explizit gegen die Pre-Poweroff-`boot_id` (`3a0583a0-...`) abgleichen (muss neue UUID sein).
+   - `/proc/cmdline`, `/proc/device-tree/chosen/bootargs` und `dmesg` prüfen: weder `clk_ignore_unused` noch `pd_ignore_unused`, `clk: Disabling unused clocks` und `PM: genpd: Disabling unused power domains` ohne `exynos2100-cmu`-, `samsung-pinctrl`- (`failed to enable clock`), `exynos-pd`- oder `simpledrm`-Fehler.
+4. **Automatisierte Clock-/PD-Messung & Referenzvergleich (`measure-clk-pd.sh --report/--compare`):**
+   - Direkt im Post-Boot-Grundzustand (PCIe Stage 7 aktiv, GPU noch Stage 0 — identisch zur Referenz `v54`) ausführen:
+     ```bash
+     p3s-rescue/scripts/measure-clk-pd.sh \
+       --report ~/phone-second-life-data/mb011/images/v54-cmu-peric1-pinctrl/measure-clk-pd-v54-coldboot.txt \
+       --compare p3s-rescue/scripts/reference/measure-clk-pd-v54.txt
+     ```
+   - Erwartung: Report-Datei mit Modus `0600` inkl. vollständigem Header (`timestamp_utc`, `hostname`, `kernel`, `boot_id`, `proc_cmdline`, `dt_bootargs`), alle Einzelmarker `PASS` (`cmdline`/`dt_bootargs` ohne `ignore_unused`, `clk_orphan_summary` leer, 8 CMUs inkl. 7 Plattform-CMUs `drv=exynos2100-cmu dt_clks=yes` + `CMU_TOP`, 5 PDs `on`, `pinctrl_{peric0,peric1,hsi1}` `drv=samsung-pinctrl dt_clks=yes`, sortierte `hw=Y`-Gates pro CMU identisch zur Referenz), `RESULT: PASS`, Exit-Code `0`.
+5. **Vollständige Funktions-Regression auf kalter Hardware:**
+   - **USB / SSH / TTY**: `18d1:4ee2`, `ttyACM0` (Host) / `ttyGS0`, `ncm0` `172.16.42.2` Ping `0%` Verlust, key-only SSH (`root` + `rescue`), `sudo -n id`.
+   - **UFS**: `/dev/sda34` (`ext4`) `rw` als `/`, `sda` `ro=0`, `sdb..sde` `ro=1`, `/dev/block/by-name/{boot,userdata}` vorhanden, kein `ufshcd`/I/O-Fehler.
+   - **Phosh / Display (DECON0 / `simpledrm`)**: `greetd`, `phoc`, `phosh --unlocked`, `/dev/dri/card0` (`simpledrmdrmfb`, `fb0/blank=0`) **inkl. visueller Display-Prüfung** (Sichtprüfung / Foto / Screenshot vor Ort).
+   - **Touch (`s6sy761` `2-0048`)**: `slsi_ts` gebunden (`rpm_status=active`), `p3s-touch-probe` / `p3s-touch-selftest` sowie **manueller Fingertest** (IRQ-/Event-Delta in `/proc/interrupts` und sichtbare UI-Reaktion in Phosh).
+   - **WLAN (`wlp1s0` / PCIe0)**: automatischer Stage-7-Bring-up über `p3s-pcie-wlan.service`, `wlp1s0` UP mit fester MAC `28:c2:1f:e7:f4:f2`, DHCP + key-only SSH über WLAN-IP (gleiche `boot_id`), `0` `THREADX TRAP 4`.
+   - **GPU (`18500000.gpu` / Mali-G78)**: erst nach `--compare` (`stage=0`) aktivieren: `p3s-gpu-init --target 4` und `p3s-gpu-accept --pm-wait-ms 50` (PASS `9/9`, `0x9202`, `dmesg`-Fault-Delta `0`, USB-SSH und `greetd`/`phoc` ungestört).
+6. **`ramoops` / `pstore` & Abschlusskriterium:**
+   - `/sys/fs/pstore/` auf unerwartete `dmesg-ramoops-*` Crash-Dumps prüfen (soll leer von Crash-Dumps sein; `ramoops@8f000000` sauber, kein RCU-Stall, Oops, BUG oder Hung-Task in `dmesg`).
+   - **Issue `#54` bleibt offen**, bis alle Punkte 1–6 (Kaltstart `poweroff -> power-on`, `--report/--compare` PASS, visuelle Display-Prüfung, Touch-Fingertest und Regression) vom Supervisor protokolliert sind.
+
 
 
 

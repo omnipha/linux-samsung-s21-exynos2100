@@ -1653,6 +1653,110 @@ else
 fi
 rm -f "${_neg_pix_rootfs}"
 
+section "measure-clk-pd.sh --report/--compare and v54 reference (#54)"
+MEASURE_CLK="${SCRIPT_DIR}/measure-clk-pd.sh"
+CLK_REF="${SCRIPT_DIR}/reference/measure-clk-pd-v54.txt"
+if [ -x "${MEASURE_CLK}" ] && bash -n "${MEASURE_CLK}" \
+   && "${MEASURE_CLK}" --help | grep -q -- '--report' \
+   && "${MEASURE_CLK}" --help | grep -q -- '--compare'; then
+	ok "measure-clk-pd.sh is executable, valid bash, and documents --report/--compare"
+else
+	bad "measure-clk-pd.sh syntax or --report/--compare help check failed"
+fi
+if [ -s "${CLK_REF}" ] \
+   && grep -q '^boot_id: 3a0583a0-a19d-4c1c-8a4d-1c68f45cbed6$' "${CLK_REF}" \
+   && ! grep -qiE '(wpa_passphrase|psk=|passphrase=|BEGIN .*PRIVATE KEY)' "${CLK_REF}"; then
+	ok "v54 reference report exists, matches boot_id 3a0583a0, and contains no WLAN-PSK/keys"
+else
+	bad "v54 reference report missing, mismatched, or failed secret scan"
+fi
+if grep -q 'printf .kernel: ' "${MEASURE_CLK}" \
+   && grep -q 'printf .timestamp_utc: ' "${MEASURE_CLK}" \
+   && grep -q 'printf .hostname: ' "${MEASURE_CLK}" \
+   && grep -q 'printf .boot_id: ' "${MEASURE_CLK}" \
+   && grep -q 'printf .proc_cmdline: ' "${MEASURE_CLK}" \
+   && grep -q 'printf .dt_bootargs: ' "${MEASURE_CLK}"; then
+	ok "measure-clk-pd.sh remote collector emits all required header fields"
+else
+	bad "measure-clk-pd.sh missing one or more required header fields"
+fi
+CLK_SIM=$(mktemp -d)
+mkdir -p "${CLK_SIM}/bin"
+CLK_REF_SHA=$(sha256sum "${CLK_REF}" | cut -d' ' -f1)
+cat <<EOF > "${CLK_SIM}/bin/ssh"
+#!/bin/sh
+cat "${CLK_REF}"
+EOF
+chmod 0755 "${CLK_SIM}/bin/ssh"
+CLK_POS_OUT=$(PATH="${CLK_SIM}/bin:${PATH}" "${MEASURE_CLK}" --report "${CLK_SIM}/cold-report.txt" --compare "${CLK_REF}" 2>&1)
+CLK_POS_RC=$?
+if [ "${CLK_POS_RC}" -eq 0 ] \
+   && printf '%s\n' "${CLK_POS_OUT}" | grep -q '^RESULT: PASS ' \
+   && [ -s "${CLK_SIM}/cold-report.txt" ] \
+   && [ "$(stat -c %a "${CLK_SIM}/cold-report.txt")" = "600" ] \
+   && [ "$(sha256sum "${CLK_REF}" | cut -d' ' -f1)" = "${CLK_REF_SHA}" ]; then
+	ok "measure-clk-pd.sh --report creates chmod 600 file and --compare passes read-only against v54 reference"
+else
+	bad "measure-clk-pd.sh --report/--compare positive simulation failed (rc=${CLK_POS_RC})"
+fi
+if python3 - "${CLK_REF}" "${CLK_SIM}" <<'PYEOF'
+import os, sys
+ref = open(sys.argv[1]).read()
+d = sys.argv[2]
+
+cases = {
+    "neg_cmdline.txt": ref.replace("proc_cmdline: ", "proc_cmdline: clk_ignore_unused "),
+    "neg_bootargs.txt": ref.replace("dt_bootargs: ", "dt_bootargs: pd_ignore_unused "),
+    "neg_orphan.txt": ref.replace(
+        "### debugfs /sys/kernel/debug/clk/clk_orphan_summary\n"
+        "                                 enable  prepare  protect                                duty  hardware                            connection\n"
+        "   clock                          count    count    count        rate   accuracy phase  cycle    enable   consumer                         id\n"
+        "---------------------------------------------------------------------------------------------------------------------------------------------\n",
+        "### debugfs /sys/kernel/debug/clk/clk_orphan_summary\n"
+        "                                 enable  prepare  protect                                duty  hardware                            connection\n"
+        "   clock                          count    count    count        rate   accuracy phase  cycle    enable   consumer                         id\n"
+        "---------------------------------------------------------------------------------------------------------------------------------------------\n"
+        " orphan_test_clk                     0        0        0    26000000          0     0  50000      N   deviceless                      no_connection_id\n",
+    ),
+    "neg_cmu.txt": ref.replace("10700000.clock-controller: drv=exynos2100-cmu", "10700000.clock-controller: drv=<unbound>"),
+    "neg_pd.txt": ref.replace("power-domain@15862300           on", "power-domain@15862300           off-0"),
+    "neg_pinctrl.txt": ref.replace("10730000.pinctrl: drv=samsung-pinctrl rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=yes",
+                                   "10730000.pinctrl: drv=samsung-pinctrl rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=no"),
+    "neg_gate.txt": ref.replace("gout_peric1_cmu_pclk 1       1        0        66666667    0          0     50000      Y",
+                                "gout_peric1_cmu_pclk 1       1        0        66666667    0          0     50000      N"),
+}
+for name, content in cases.items():
+    assert content != ref, f"mutation had no effect for {name}"
+    open(os.path.join(d, name), "w").write(content)
+PYEOF
+then
+	_clk_neg_ok=1
+	for _neg_spec in \
+		"neg_cmdline.txt:FAIL: proc_cmdline_no_ignore_unused" \
+		"neg_bootargs.txt:FAIL: dt_bootargs_no_ignore_unused" \
+		"neg_orphan.txt:FAIL: clk_orphan_summary_empty" \
+		"neg_cmu.txt:FAIL: cmus_bound" \
+		"neg_pd.txt:FAIL: pm_domains_on" \
+		"neg_pinctrl.txt:FAIL: pinctrl_clks" \
+		"neg_gate.txt:FAIL: cmu_hw_y_gates_peric1"; do
+		_neg_file="${CLK_SIM}/${_neg_spec%%:*}"
+		_neg_pat="${_neg_spec#*:}"
+		_neg_out=$("${MEASURE_CLK}" --input "${_neg_file}" --compare "${CLK_REF}" 2>&1)
+		_neg_rc=$?
+		if [ "${_neg_rc}" -ne 1 ] || ! printf '%s\n' "${_neg_out}" | grep -q "${_neg_pat}" \
+		   || ! printf '%s\n' "${_neg_out}" | grep -q '^RESULT: FAIL '; then
+			_clk_neg_ok=0
+			bad "measure-clk-pd.sh negative control failed for ${_neg_spec} (rc=${_neg_rc})"
+		fi
+	done
+	if [ "${_clk_neg_ok}" -eq 1 ]; then
+		ok "measure-clk-pd.sh --compare negative controls reject cmdline/bootargs/orphan/CMU/PD/pinctrl/gate regressions (rc=1)"
+	fi
+else
+	bad "failed to generate measure-clk-pd.sh negative control fixtures"
+fi
+rm -rf "${CLK_SIM}"
+
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"
