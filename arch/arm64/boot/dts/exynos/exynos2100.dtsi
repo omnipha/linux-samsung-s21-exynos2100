@@ -796,6 +796,27 @@
 			};
 		};
 
+		pd_dpub: power-domain@15862000 {
+			compatible = "samsung,exynos2100-pd";
+			reg = <0x15862000 0x20>;
+			#power-domain-cells = <0>;
+			power-domains = <&pd_hsi0>;
+		};
+
+		pd_dpuf0: power-domain@15862080 {
+			compatible = "samsung,exynos2100-pd";
+			reg = <0x15862080 0x20>;
+			#power-domain-cells = <0>;
+			power-domains = <&pd_dpub>;
+		};
+
+		pd_dpuf1: power-domain@15862100 {
+			compatible = "samsung,exynos2100-pd";
+			reg = <0x15862100 0x20>;
+			#power-domain-cells = <0>;
+			power-domains = <&pd_dpub>;
+		};
+
 		pd_embedded_g3d: power-domain@15862300 {
 			compatible = "samsung,exynos2100-pd";
 			reg = <0x15862300 0x20>;
@@ -880,6 +901,24 @@
 			/* vendor: system-coherency = <0> (ACE-Lite) */
 			dma-coherent;
 			status = "disabled";
+		};
+
+		cmu_dpuf0: clock-controller@19c00000 {
+			compatible = "samsung,exynos2100-cmu-dpuf0";
+			reg = <0x19c00000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&cmu_top CLK_MOUT_CMU_DPUF0_BUS>,
+				 <&oscclk>;
+			clock-names = "bus", "oscclk";
+		};
+
+		cmu_dpub: clock-controller@19e00000 {
+			compatible = "samsung,exynos2100-cmu-dpub";
+			reg = <0x19e00000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&cmu_top CLK_MOUT_CMU_DPUB_BUS>,
+				 <&oscclk>;
+			clock-names = "bus", "oscclk";
 		};
 	};
 };

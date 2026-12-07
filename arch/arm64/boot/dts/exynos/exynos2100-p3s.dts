@@ -28,6 +28,13 @@
 			compatible = "simple-framebuffer";
 			memory-region = <&cont_splash_mem>;
 			samsung,decon-trig = <0x00 0x19f00000 0x0030>;
+			clocks = <&cmu_dpub CLK_GOUT_DPUB_ACLK_DECON>,
+				 <&cmu_dpub CLK_GOUT_DPUB_AD_APB_DECON_MAIN_PCLKM>,
+				 <&cmu_dpuf0 CLK_GOUT_DPUF0_ACLK_DMA>,
+				 <&cmu_dpuf0 CLK_GOUT_DPUF0_ACLK_DPP>,
+				 <&cmu_dpuf0 CLK_GOUT_DPUF0_ACLK_C2SERV>,
+				 <&cmu_dpuf0 CLK_GOUT_DPUF0_AD_APB_DMA_PCLKM>;
+			power-domains = <&pd_dpub>, <&pd_dpuf0>, <&pd_dpuf1>;
 			width = <1440>;
 			height = <3200>;
 			stride = <(1440 * 4)>;
