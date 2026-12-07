@@ -90,3 +90,11 @@ Quellenvergleich zwischen `android_kernel_samsung_universal2100` (`drivers/regul
    - Im Gegentest blieben sowohl `0xec` (`0b11`, Always-ON auf `v62`/`v67`/`v68`) als auch `0x2c` (`0b00`, OFF nach `echo 3-0040/3-0041 > unbind` -> `cs35l41_remove()` -> `regulator_bulk_disable()` in `v63`/`v64`) stabil.
    - *(Inferenz zur Reset-Verzoegerung ~6–20 s, da S2MPS23-Datenblatt/pstore fehlt:)* Im Mode `0x01` (`SEC_OPMODE_SUSPEND`) haengt `LDO2` am `PWREN`/`CONTROL_SEL`-Gating (`pmic-main` `0xa6..0xba` ist auf `mb011` identisch zur Vendor-DT gesetzt), wodurch ein Power-/Idle-Uebergang nach Rescue-Start das `LDO2`-Pin-Signal umschaltet bzw. eine Rail-/Fault-Reaktion ausloest.
    - **Sollloesung (nur Befund, noch kein Kernel-Patch/Build):** In `s2mps2x-acpm-regulator.c` muss fuer S2MPS23 `[7:6]` als 2-Bit-Opmode behandelt werden (`SEC_OPMODE_ON = 0x3 << 6 = 0xC0` statt `BIT(6)`, `is_enabled` als `(val & 0xC0) != 0` wie im Vendor-Treiber, sowie `of_map_mode`/`set_mode` entsprechend Vendor). Solange das nicht geaendert und separat verifiziert ist, bleibt `ldo2` in DT ausgeschaltet.
+
+## 8. Einzelschritt-Fix (`v69-s2mps23-opmode`, 2026-12-07 21:08 CET)
+
+- **Aenderung in [s2mps2x-acpm-regulator.c](../drivers/regulator/s2mps2x-acpm-regulator.c):**
+  - 2-Bit-Opmode-Konstanten analog Vendor `s2mps23` eingefuehrt: `S2MPS2X_OPMODE_OFF = 0x0`, `S2MPS2X_OPMODE_SUSPEND = 0x1`, `S2MPS2X_OPMODE_LOWPOWER = 0x2`, `S2MPS2X_OPMODE_ON = 0x3`.
+  - `S2MPS2X_ENABLE_ON` von `BIT(6)` (`0x40`, Mode `0x01`) auf `FIELD_PREP(S2MPS2X_ENABLE_MASK, S2MPS2X_OPMODE_ON)` (`0xC0`, Mode `0x03`, Always-ON) geaendert. Damit schreiben und pruefen `regulator_enable_regmap()` / `regulator_is_enabled_regmap()` konsistent Mode `0x03` (`0xC0`).
+  - Bestehende LDO-Maske (`GENMASK(7, 6)` / `GENMASK(5, 0)`), Spannungsgruppen (`[1..4]`), DT (`exynos2100-p3s.dts`: weiterhin ohne `vdd_ldo2`/`cs35l41`/`gpb1`/`ldo2`) und SSH-Geraetestand bleiben unveraendert.
+- **Paket:** `v69-s2mps23-opmode` (`BOOT-READY`, `boot` ONLY, Fallback `v62` `3a1f09a0`). Erwartung nach Flash: `/sys/class/regulator/regulator.12/state` (`ldo2`) wechselt durch Auslesen von `0x44 = 0xec` von `disabled` auf `enabled`, und USB-LDOs (`usb_ldo10`, `usb_ldo12`, `usb_ldo6s`) laufen auf Mode `0x03` (`0xC0`).

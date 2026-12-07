@@ -8,7 +8,7 @@
  * 1 = S2MPS24), block type (1 = PMIC registers) and register.
  *
  * Every LDOx_CTRL register is laid out as
- *   [7:6] enable mode (00 = off, 01 = on, 10 = follows PWREN, 11 = ...)
+ *   [7:6] enable opmode (00 = OFF, 01 = SUSPEND/PWREN, 10 = LOWPOWER/MIF, 11 = ON)
  *   [5:0] voltage selector
  *
  * Only on/off is offered for now: the voltage tables of the sub PMIC are not
@@ -18,6 +18,7 @@
  * Register map and voltage groups from Samsung's s2mps23/s2mps24 drivers.
  */
 
+#include <linux/bitfield.h>
 #include <linux/firmware/samsung/exynos-acpm-protocol.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
@@ -30,7 +31,11 @@
 
 #define S2MPS2X_ACPM_TYPE_PMIC	1
 #define S2MPS2X_ENABLE_MASK	GENMASK(7, 6)
-#define S2MPS2X_ENABLE_ON	BIT(6)
+#define S2MPS2X_OPMODE_OFF	0x0
+#define S2MPS2X_OPMODE_SUSPEND	0x1
+#define S2MPS2X_OPMODE_LOWPOWER	0x2
+#define S2MPS2X_OPMODE_ON	0x3
+#define S2MPS2X_ENABLE_ON	FIELD_PREP(S2MPS2X_ENABLE_MASK, S2MPS2X_OPMODE_ON)
 #define S2MPS2X_VSEL_MASK	GENMASK(5, 0)
 
 struct s2mps2x_ldo {

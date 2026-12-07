@@ -1977,6 +1977,21 @@ if grep -q "cs35l41_i2c_probe" "${OUTDIR}/verify-vmlinux.syms" \
 else
 	bad "vmlinux missing cs35l41 I2C codec driver symbols"
 fi
+if python3 - "${REPO_DIR}/drivers/regulator/s2mps2x-acpm-regulator.c" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1]).read()
+assert re.search(r"#define\s+S2MPS2X_OPMODE_OFF\s+0x0\b", src)
+assert re.search(r"#define\s+S2MPS2X_OPMODE_SUSPEND\s+0x1\b", src)
+assert re.search(r"#define\s+S2MPS2X_OPMODE_LOWPOWER\s+0x2\b", src)
+assert re.search(r"#define\s+S2MPS2X_OPMODE_ON\s+0x3\b", src)
+assert re.search(r"#define\s+S2MPS2X_ENABLE_ON\s+FIELD_PREP\(S2MPS2X_ENABLE_MASK,\s*S2MPS2X_OPMODE_ON\)", src)
+assert "BIT(6)" not in src
+PYEOF
+then
+	ok "s2mps2x-acpm-regulator enforces 2-bit opmode 0x03 (0xC0) for enable/is_enabled"
+else
+	bad "s2mps2x-acpm-regulator opmode 0x03 check failed"
+fi
 
 section "S2MPS23 PMIC power key via ACPM + VGPIO (#62)"
 require_cfg KEYBOARD_S2MPS23_ACPM y
