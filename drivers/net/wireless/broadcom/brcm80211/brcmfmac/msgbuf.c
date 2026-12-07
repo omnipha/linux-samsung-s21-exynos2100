@@ -22,6 +22,7 @@
 #include "commonring.h"
 #include "flowring.h"
 #include "bus.h"
+#include "feature.h"
 #include "tracepoint.h"
 
 
@@ -61,8 +62,10 @@
 
 #define BRCMF_MSGBUF_PKT_FLAGS_FRAME_802_3	0x01
 #define BRCMF_MSGBUF_PKT_FLAGS_FRAME_802_11	0x02
+#define BRCMF_MSGBUF_PKT_FLAGS_HOST_SFH_LLC	0x10
 #define BRCMF_MSGBUF_PKT_FLAGS_FRAME_MASK	0x07
 #define BRCMF_MSGBUF_PKT_FLAGS_PRIO_SHIFT	5
+#define BRCMF_DOT11_LLC_SNAP_HDR_LEN		8
 
 #define BRCMF_MSGBUF_TX_FLUSH_CNT1		32
 #define BRCMF_MSGBUF_TX_FLUSH_CNT2		96
@@ -729,6 +732,83 @@ static u32 brcmf_msgbuf_flowring_create(struct brcmf_msgbuf *msgbuf, int ifidx,
 }
 
 
+struct brcmf_llc_snap_hdr {
+	u8 dsap;
+	u8 ssap;
+	u8 ctl;
+	u8 oui[3];
+	__be16 ethertype;
+} __packed;
+
+static bool brcmf_msgbuf_host_sfh_llc_enabled(struct brcmf_pub *drvr, u8 ifidx)
+{
+	struct brcmf_if *ifp = brcmf_get_ifp(drvr, ifidx);
+
+	if (!ifp)
+		ifp = brcmf_get_ifp(drvr, 0);
+
+	return ifp && brcmf_feat_is_enabled(ifp, BRCMF_FEAT_HOST_SFH_LLC);
+}
+
+/*
+ * Convert an Ethernet II frame in-place to an 802.3 + LLC/SNAP frame so
+ * firmware with host_sfhllc skips Ethernet->802.3 headroom expansion
+ * (lowering wlc_tx minimum headroom from 78 B to the PCIE-configured 70 B).
+ */
+static int brcmf_msgbuf_ether_to_8023(struct sk_buff *skb)
+{
+	struct ethhdr orig_eh;
+	struct ethhdr *neh;
+	struct brcmf_llc_snap_hdr *lsh;
+	u16 ether_type;
+	int err;
+
+	err = skb_cow_head(skb, BRCMF_DOT11_LLC_SNAP_HDR_LEN);
+	if (err)
+		return err;
+
+	memcpy(&orig_eh, skb->data, ETH_HLEN);
+	ether_type = ntohs(orig_eh.h_proto);
+
+	neh = (struct ethhdr *)skb_push(skb, BRCMF_DOT11_LLC_SNAP_HDR_LEN);
+	ether_addr_copy(neh->h_dest, orig_eh.h_dest);
+	ether_addr_copy(neh->h_source, orig_eh.h_source);
+	neh->h_proto = htons(skb->len - ETH_HLEN);
+
+	lsh = (struct brcmf_llc_snap_hdr *)(neh + 1);
+	lsh->dsap = 0xaa;
+	lsh->ssap = 0xaa;
+	lsh->ctl = 0x03;
+	lsh->oui[0] = 0x00;
+	lsh->oui[1] = 0x00;
+	lsh->oui[2] = (ether_type == ETH_P_AARP || ether_type == ETH_P_IPX) ?
+		      0xf8 : 0x00;
+	lsh->ethertype = orig_eh.h_proto;
+
+	return 0;
+}
+
+static void brcmf_msgbuf_8023_to_ether(struct sk_buff *skb)
+{
+	struct ethhdr eh8023;
+	struct brcmf_llc_snap_hdr *lsh;
+
+	if (skb->len < ETH_HLEN + BRCMF_DOT11_LLC_SNAP_HDR_LEN)
+		return;
+
+	if (!pskb_may_pull(skb, ETH_HLEN + BRCMF_DOT11_LLC_SNAP_HDR_LEN))
+		return;
+
+	memcpy(&eh8023, skb->data, ETH_HLEN);
+	if (ntohs(eh8023.h_proto) >= ETH_P_802_3_MIN)
+		return;
+
+	lsh = (struct brcmf_llc_snap_hdr *)(skb->data + ETH_HLEN);
+	eh8023.h_proto = lsh->ethertype;
+	skb_pull(skb, BRCMF_DOT11_LLC_SNAP_HDR_LEN);
+	memcpy(skb->data, &eh8023, ETH_HLEN);
+}
+
 static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 {
 	struct brcmf_flowring *flow = msgbuf->flow;
@@ -750,6 +830,11 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 
 	count = BRCMF_MSGBUF_TX_FLUSH_CNT2 - BRCMF_MSGBUF_TX_FLUSH_CNT1;
 	while (brcmf_flowring_qlen(flow, flowid)) {
+		u8 txhdr[ETH_HLEN];
+		u16 ifidx = brcmf_flowring_ifidx_get(flow, flowid);
+		bool sfh_llc = brcmf_msgbuf_host_sfh_llc_enabled(drvr, ifidx);
+		u16 data_offset = ETH_HLEN;
+
 		skb = brcmf_flowring_dequeue(flow, flowid);
 		if (skb == NULL) {
 			bphy_err(drvr, "No SKB, but qlen %d\n",
@@ -757,9 +842,25 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 			break;
 		}
 		skb_orphan(skb);
+		if (skb->len < ETH_HLEN || !pskb_may_pull(skb, ETH_HLEN)) {
+			brcmf_txfinalize(brcmf_get_ifp(drvr, ifidx), skb,
+					 false);
+			continue;
+		}
+		memcpy(txhdr, skb->data, ETH_HLEN);
+		if (sfh_llc) {
+			if (brcmf_msgbuf_ether_to_8023(skb)) {
+				brcmf_txfinalize(brcmf_get_ifp(drvr, ifidx),
+						 skb, false);
+				continue;
+			}
+			data_offset = 0;
+		}
 		if (brcmf_msgbuf_alloc_pktid(msgbuf->drvr->bus_if->dev,
-					     msgbuf->tx_pktids, skb, ETH_HLEN,
-					     &physaddr, &pktid)) {
+					     msgbuf->tx_pktids, skb,
+					     data_offset, &physaddr, &pktid)) {
+			if (sfh_llc)
+				brcmf_msgbuf_8023_to_ether(skb);
 			brcmf_flowring_reinsert(flow, flowid, skb);
 			bphy_err(drvr, "No PKTID available !!\n");
 			break;
@@ -768,6 +869,8 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 		if (!ret_ptr) {
 			brcmf_msgbuf_get_pktid(msgbuf->drvr->bus_if->dev,
 					       msgbuf->tx_pktids, pktid);
+			if (sfh_llc)
+				brcmf_msgbuf_8023_to_ether(skb);
 			brcmf_flowring_reinsert(flow, flowid, skb);
 			break;
 		}
@@ -776,16 +879,16 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 		tx_msghdr = (struct msgbuf_tx_msghdr *)ret_ptr;
 
 		brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &tx_msghdr->msg,
-					     MSGBUF_TYPE_TX_POST,
-					     brcmf_flowring_ifidx_get(flow,
-								      flowid),
+					     MSGBUF_TYPE_TX_POST, ifidx,
 					     pktid + 1);
 		tx_msghdr->flags = BRCMF_MSGBUF_PKT_FLAGS_FRAME_802_3;
+		if (sfh_llc)
+			tx_msghdr->flags |= BRCMF_MSGBUF_PKT_FLAGS_HOST_SFH_LLC;
 		tx_msghdr->flags |= (skb->priority & 0x07) <<
 				    BRCMF_MSGBUF_PKT_FLAGS_PRIO_SHIFT;
 		tx_msghdr->seg_cnt = 1;
-		memcpy(tx_msghdr->txhdr, skb->data, ETH_HLEN);
-		tx_msghdr->data_len = cpu_to_le16(skb->len - ETH_HLEN);
+		memcpy(tx_msghdr->txhdr, txhdr, ETH_HLEN);
+		tx_msghdr->data_len = cpu_to_le16(skb->len - data_offset);
 		address = (u64)physaddr;
 		tx_msghdr->data_buf_addr.high_addr = cpu_to_le32(address >> 32);
 		tx_msghdr->data_buf_addr.low_addr =
@@ -793,6 +896,7 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 		tx_msghdr->metadata_buf_len = 0;
 		tx_msghdr->metadata_buf_addr.high_addr = 0;
 		tx_msghdr->metadata_buf_addr.low_addr = 0;
+		tx_msghdr->rsvd0 = 0;
 		atomic_inc(&commonring->outstanding_tx);
 		if (count >= BRCMF_MSGBUF_TX_FLUSH_CNT2) {
 			brcmf_commonring_write_complete(commonring);
@@ -916,6 +1020,7 @@ brcmf_msgbuf_process_txstatus(struct brcmf_msgbuf *msgbuf, void *buf)
 	struct msgbuf_tx_status *tx_status;
 	u32 idx;
 	struct sk_buff *skb;
+	struct brcmf_if *ifp;
 	u16 flow_ring_id;
 	u16 flowid;
 
@@ -927,9 +1032,13 @@ brcmf_msgbuf_process_txstatus(struct brcmf_msgbuf *msgbuf, void *buf)
 	if (!skb)
 		return;
 
+	ifp = brcmf_get_ifp(msgbuf->drvr, tx_status->msg.ifidx);
+	if (brcmf_msgbuf_host_sfh_llc_enabled(msgbuf->drvr,
+					      tx_status->msg.ifidx))
+		brcmf_msgbuf_8023_to_ether(skb);
+
 	if (!brcmf_msgbuf_get_flowid(msgbuf, flow_ring_id, &flowid)) {
-		brcmf_txfinalize(brcmf_get_ifp(msgbuf->drvr, tx_status->msg.ifidx),
-				 skb, false);
+		brcmf_txfinalize(ifp, skb, false);
 		return;
 	}
 
@@ -937,8 +1046,7 @@ brcmf_msgbuf_process_txstatus(struct brcmf_msgbuf *msgbuf, void *buf)
 	commonring = msgbuf->flowrings[flowid];
 	atomic_dec(&commonring->outstanding_tx);
 
-	brcmf_txfinalize(brcmf_get_ifp(msgbuf->drvr, tx_status->msg.ifidx),
-			 skb, true);
+	brcmf_txfinalize(ifp, skb, true);
 }
 
 
