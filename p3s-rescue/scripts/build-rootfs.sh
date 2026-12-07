@@ -701,17 +701,32 @@ EOF
 sudo -n mkdir -p "${MNT}/etc/systemd/system/multi-user.target.wants"
 sudo -n ln -sf /etc/systemd/system/p3s-charge.service "${MNT}/etc/systemd/system/multi-user.target.wants/p3s-charge.service"
 
-# Optional runtime-only BCM4375 firmware & NM connection provisioning (never committed to git)
-if [ -n "${P3S_WLAN_FW_DIR:-}" ] && [ -d "${P3S_WLAN_FW_DIR}" ]; then
-    sudo -n mkdir -p "${MNT}/lib/firmware/brcm"
-    for fw_name in brcmfmac4375b1-pcie.bin brcmfmac4375b1-pcie.clm_blob brcmfmac4375b1-pcie.txt BCM4362A2.hcd BCM4375B1.hcd; do
-        fw_src="${P3S_WLAN_FW_DIR}/${fw_name}"
-        if [ -s "${fw_src}" ]; then
-            sudo -n cp "${fw_src}" "${MNT}/lib/firmware/brcm/${fw_name}"
-            sudo -n chmod 0644 "${MNT}/lib/firmware/brcm/${fw_name}"
-            sudo -n chown 0:0 "${MNT}/lib/firmware/brcm/${fw_name}"
-        fi
+# Optional runtime-only BCM4389 firmware & NM connection provisioning (never committed to git)
+WLAN_FW_DIR="${P3S_WLAN_FW_DIR:-${RESCUE_DIR}/firmware/p3s}"
+WLAN_FW_MISSING=0
+sudo -n mkdir -p "${MNT}/lib/firmware/brcm" "${MNT}/lib/firmware/brcm-p3s"
+for fw_name in brcmfmac4389-pcie.bin brcmfmac4389-pcie.clm_blob brcmfmac4389-pcie.txt; do
+    fw_src="${WLAN_FW_DIR}/${fw_name}"
+    if [ -s "${fw_src}" ]; then
+        sudo -n cp "${fw_src}" "${MNT}/lib/firmware/brcm/${fw_name}"
+        sudo -n chmod 0644 "${MNT}/lib/firmware/brcm/${fw_name}"
+        sudo -n chown 0:0 "${MNT}/lib/firmware/brcm/${fw_name}"
+    else
+        WLAN_FW_MISSING=1
+    fi
+done
+if [ -d "${WLAN_FW_DIR}/alt" ]; then
+    for fw_src in "${WLAN_FW_DIR}/alt/"*; do
+        [ -s "${fw_src}" ] || continue
+        fw_name="${fw_src##*/}"
+        sudo -n cp "${fw_src}" "${MNT}/lib/firmware/brcm-p3s/${fw_name}"
+        sudo -n chmod 0644 "${MNT}/lib/firmware/brcm-p3s/${fw_name}"
+        sudo -n chown 0:0 "${MNT}/lib/firmware/brcm-p3s/${fw_name}"
     done
+fi
+if [ "${P3S_REQUIRE_WLAN_FW:-0}" = "1" ] && [ "${WLAN_FW_MISSING}" -ne 0 ]; then
+    echo "ERROR: P3S_REQUIRE_WLAN_FW=1 and required BCM4389 firmware input(s) missing in ${WLAN_FW_DIR}" >&2
+    exit 1
 fi
 
 if [ -e "${MNT}/lib/firmware/regulatory.db-upstream" ]; then
@@ -753,9 +768,15 @@ WantedBy=multi-user.target
 EOF
 sudo -n ln -sf /etc/systemd/system/p3s-pcie-wlan.service "${MNT}/etc/systemd/system/multi-user.target.wants/p3s-pcie-wlan.service"
 
+sudo -n mkdir -p "${MNT}/etc/NetworkManager/system-connections"
+sudo -n chmod 0755 "${MNT}/etc/NetworkManager/system-connections"
+sudo -n tee "${MNT}/etc/NetworkManager/system-connections/.p3s-wlan-placeholder" > /dev/null <<'EOF'
+# Placeholder: operator WLAN .nmconnection profile is provisioned out-of-band
+# via ~/.config/sprintcx/shift/s21/apply-network.sh or P3S_NM_CONNECTION_FILE (never committed to git).
+EOF
+sudo -n chmod 0644 "${MNT}/etc/NetworkManager/system-connections/.p3s-wlan-placeholder"
+sudo -n chown 0:0 "${MNT}/etc/NetworkManager/system-connections/.p3s-wlan-placeholder"
 if [ -n "${P3S_NM_CONNECTION_FILE:-}" ] && [ -r "${P3S_NM_CONNECTION_FILE}" ]; then
-    sudo -n mkdir -p "${MNT}/etc/NetworkManager/system-connections"
-    sudo -n chmod 0755 "${MNT}/etc/NetworkManager/system-connections"
     NM_CONN_DST="${MNT}/etc/NetworkManager/system-connections/$(basename "${P3S_NM_CONNECTION_FILE}")"
     sudo -n cp "${P3S_NM_CONNECTION_FILE}" "${NM_CONN_DST}"
     sudo -n chmod 0600 "${NM_CONN_DST}"

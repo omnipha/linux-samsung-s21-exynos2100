@@ -1639,10 +1639,14 @@ fi
 if grep -q 'p3s-pcie-wlan.service' "${ROOTFS_BUILDER}" \
    && grep -q 'ExecStart=/usr/sbin/p3s-pcie-init --target 7' "${ROOTFS_BUILDER}" \
    && grep -q 'Before=NetworkManager.service' "${ROOTFS_BUILDER}" \
-   && grep -q 'p3s-pcie.sh' "${ROOTFS_BUILDER}"; then
-	ok "build-rootfs.sh provisions enabled p3s-pcie-wlan.service before NetworkManager (#52)"
+   && grep -q 'p3s-pcie.sh' "${ROOTFS_BUILDER}" \
+   && grep -q 'dconf-cli' "${ROOTFS_BUILDER}" \
+   && grep -q 'brcmfmac4389-pcie.bin' "${ROOTFS_BUILDER}" \
+   && grep -q '\.p3s-wlan-placeholder' "${ROOTFS_BUILDER}" \
+   && ! grep -qE 'psk=[A-Za-z0-9]{4,}|mindstorms' "${ROOTFS_BUILDER}"; then
+	ok "build-rootfs.sh provisions p3s-pcie-wlan.service, BCM4389 FW staging, NM placeholder, dconf-cli, and zero PSKs (#52)"
 else
-	bad "build-rootfs.sh missing p3s-pcie-wlan.service or p3s-pcie.sh persistence"
+	bad "build-rootfs.sh missing p3s-pcie-wlan.service, BCM4389 FW staging, NM placeholder, dconf-cli, or contains PSK"
 fi
 _neg_pix_rootfs=$(mktemp)
 grep -v 'p3s-gpu-force-pixman' "${ROOTFS_BUILDER}" > "${_neg_pix_rootfs}"

@@ -107,10 +107,11 @@ else
     bad "hostname, hosts, or fstab mismatch"
 fi
 if [ -x "${MNT}/usr/bin/nmcli" ] \
-   && [ ! -e "${MNT}/etc/NetworkManager/system-connections/mindstorms.nmconnection" ]; then
-    ok "NetworkManager installed with zero baked-in WLAN profiles/PSKs"
+   && [ -f "${MNT}/etc/NetworkManager/system-connections/.p3s-wlan-placeholder" ] \
+   && ! find "${MNT}/etc/NetworkManager/system-connections" -maxdepth 1 -name '*.nmconnection' -print -quit | grep -q .; then
+    ok "NetworkManager installed with WLAN profile placeholder and zero baked-in .nmconnection/PSKs"
 else
-    bad "NetworkManager missing or unexpected baked-in WLAN profile present"
+    bad "NetworkManager missing, placeholder absent, or unexpected baked-in .nmconnection present"
 fi
 if grep -q "^rescue:x:1000:1000:" "${MNT}/etc/passwd"; then
     ok "user rescue has uid/gid 1000"
@@ -245,6 +246,19 @@ if [ -x "${MNT}/usr/sbin/p3s-pcie-init" ] \
     ok "p3s-pcie-wlan.service enabled before NetworkManager.service with p3s-pcie-init --target 7 (#52)"
 else
     bad "p3s-pcie-wlan.service or p3s-pcie-init helper missing/disabled in rootfs"
+fi
+LOCAL_FW_DIR="${P3S_WLAN_FW_DIR:-${RESCUE_DIR}/firmware/p3s}"
+if [ -s "${LOCAL_FW_DIR}/brcmfmac4389-pcie.bin" ] \
+   && [ -s "${LOCAL_FW_DIR}/brcmfmac4389-pcie.clm_blob" ] \
+   && [ -s "${LOCAL_FW_DIR}/brcmfmac4389-pcie.txt" ]; then
+    if [ -s "${MNT}/lib/firmware/brcm/brcmfmac4389-pcie.bin" ] \
+       && [ -s "${MNT}/lib/firmware/brcm/brcmfmac4389-pcie.clm_blob" ] \
+       && [ -s "${MNT}/lib/firmware/brcm/brcmfmac4389-pcie.txt" ] \
+       && [ -s "${MNT}/lib/firmware/brcm-p3s/bcmdhd_sta.bin_c1" ]; then
+        ok "BCM4389 firmware/CLM/NVRAM staged in rootfs /lib/firmware/brcm/ and brcm-p3s/"
+    else
+        bad "BCM4389 firmware/CLM/NVRAM missing in rootfs despite local inputs in ${LOCAL_FW_DIR}"
+    fi
 fi
 if [ -x "${MNT}/usr/sbin/p3s-gpu-init" ] \
    && [ -r "${MNT}/usr/lib/p3s-gpu.sh" ] \
