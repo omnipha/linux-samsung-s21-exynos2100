@@ -55,3 +55,17 @@ In `v62` sind `CONFIG_SOUND=y`, `CONFIG_SND=y` und `CONFIG_SND_SOC=y` aktiv, sod
    - `journalctl -u bluetooth -b` bestaetigt 19 registrierte PipeWire/WirePlumber-MediaEndpoints auf BlueZ (`sender=:1.18`): `A2DPSource/{ldac,aptx_hd,aptx,opus_g,sbc,aptx_ll_{0,1},aptx_ll_duplex_{0,1},faststream,faststream_duplex,opus_05,opus_05_duplex}` und `A2DPSink/{aptx_hd,aptx,opus_g,sbc,opus_05,opus_05_duplex}`.
    - `pw-dump` / `wpctl settings` / `wpctl status`: WirePlumber-Profil `main` laedt `bluetooth.audio`, `api.bluez`, `policy.default-nodes`, `policy.device.profile`, `policy.device.routes`, `policy.linking.standard`; `linking.follow-default-target = true`, `node.restore-default-targets = true`, `bluetooth.autoswitch-to-headset-profile = true`. `auto_null` (`id 35`, `"Dummy Output"`, `factory.name = "support.null-audio-sink"`, `node.virtual = "true"`) traegt keine Session-Prioritaet, sodass ein verbundener BT-A2DP-Sink (`bluez_output.*`) bzw. ein USB-DAC `Dummy Output` automatisch als Default-Sink abloest.
    - Userspace-Befund: Keine fehlenden A2DP-/PipeWire-/WirePlumber-Pakete (keine Rootfs-Nachinstallation noetig; `pactl` aus `pulseaudio-utils` fehlt lediglich als optionales Pulse-CLI, Steuerung erfolgt ueber `wpctl`/`pw-cli` sowie Phosh Volume Control). Kein Kernel-Build fuer BT-A2DP noetig.
+
+## 6. LDO2- & USB-Audio-Audit auf `v68` (`39789e1e`, SSH 2026-12-07 20:09 CET)
+
+1. **LDO2-Audit (`vdd_ldo2` / `main_pmic` S2MPS23 LDO2 aus, kein `cs35l41`/`gpb1`/`ldo2` aktiv):**
+   - **Worktree (`HEAD` gegen `v62` `2f5a02e60`):** `git diff --stat 2f5a02e60 HEAD -- arch/ drivers/ sound/ include/` enthaelt nur `#62` (`s2mps23_acpm_key.c`, `exynos2100.dtsi` `vgpio_i3c`/`sysreg_vgpio2ap`, `exynos2100-p3s.dts` `s2mps23-keys`) und `v68` (`p3s_rescue_defconfig` USB-Audio). In [exynos2100-p3s.dts](../arch/arm64/boot/dts/exynos/exynos2100-p3s.dts) sind unter `&main_pmic/regulators` ausschliesslich `usb_ldo10` und `usb_ldo12` definiert (kein `vdd_ldo2`/`ldo2`), unter `&hsi2c_19` existieren keine Child-Knoten (kein `cs35l41@40/@41`), und `gpb1` hat keine DT-Verbraucher. (Hinweis zur Abgrenzung: `tsp_io: ldo2` an `i2c@10560000/pmic@60` ist der Touch-PMIC S2DOS05 fuer `s6sy761`, nicht `S2MPS23 vdd_ldo2`.)
+   - **Live-Regulator auf `mb011` (`boot_id` `39789e1e-3c5d-4cb7-809d-3dd57b48fdd0`):**
+     - `/sys/class/regulator/regulator.12`: `name=ldo2`, `state=disabled`, `uv=1800000`, `users=0`.
+     - `/sys/kernel/debug/regulator/regulator_summary`: `ldo2`: `use=0 open=0 bypass=0 opmode=unknown voltage=1800mV`.
+     - `/sys/kernel/debug/regulator/firmware:power-management:pmic-main-ldo2/`: `use_count: 0`, `open_count: 0`, `bypass_count: 0`.
+   - **Live-DeviceTree / I2C / `dmesg`:** `/sys/firmware/devicetree/base/soc@0/usi@11f100c0/i2c@11f10000/` (`i2c-3`) enthaelt keine Amp-Knoten, `/sys/bus/i2c/devices/` zeigt `i2c-3` ohne `3-0040`/`3-0041`, `/sys/bus/i2c/drivers/cs35l41` hat keine gebundenen Geraete, `dmesg | grep -i -E 'ldo2|cs35l4|gpb1|11f10000'` ist leer.
+2. **USB-Audio-Check (host-only, ohne angesteckten USB-DAC):**
+   - `dmesg`: `[    0.280293] usbcore: registered new interface driver snd-usb-audio`.
+   - `/proc/asound/cards`: `--- no soundcards ---` (`/proc/asound/modules` leer).
+   - `lsusb` (`usbutils`) ist im Rootfs nicht installiert; `/sys/bus/usb/devices/` ist leer (kein USB-Host-Geraet / USB-DAC angeschlossen).
