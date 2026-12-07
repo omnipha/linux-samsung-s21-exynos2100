@@ -205,3 +205,64 @@ Nach dem Flashen von `v51-cmu-hsi0` durch den Supervisor (ohne Schreibzugriff / 
    - `10c00000.phy` & `10e00000.usb`: `dt_clks=yes`, `dt_pds=yes`, `rpm_status=active`, `rpm_ctrl=on`.
 5. **USB- & Gesamt-Regressionstest**:
    - USB NCM (`172.16.42.2`), `ttyACM0`, key-only SSH, UFS `sda34` `rw`, Phosh/DECON0, Touch `s6sy792`, PCIe/WLAN (`wlp1s0` stage 7), GPU (`p3s-gpu-init` stage 4). Bei USB-Verlust: sofortiger Fallback auf `v50` (`87999e6303d026d6dcbba358df29c684e13e6babf7ee3bfb03ffbd695db0c438`).
+
+---
+
+## 7. Issue #56 Etappe 2 (`v52-cmu-g3d`): `CMU_G3D` (`0x18400000`) & `pd_embedded_g3d` (`0x15862300`)
+
+Basisstand `v51-cmu-hsi0` (`c1801611e`, `boot_id d3d17888-66b3-4a6c-878c-b4743560432b`, `~/phone-second-life-data/mb011/images/v51-cmu-hsi0/RESULT.txt` & `measure-clk-pd-v51-20261207-0541.txt`):
+- Etappe 1 **PASS** (Warmboot-Teiltest): `10a00000.clock-controller` (`cmu_hsi0`) gebunden (`drv=exynos2100-cmu`), `clk_orphan_summary` leer, `hsi0_bus`/`hsi0_usb_ref` entfernt, USB NCM / `ttyACM0` / SSH / UFS `rw` / Phosh / Touch / WLAN stage 7 / GPU stage 4 grün.
+- Beobachtung aus `v51`: `gout_hsi0_usb31drd_{aclk_phyctrl,usbpcs_apb_clk,usbdpphy_scl_apb}` stehen im USB-Idle auf `enable=0, hw=N`, während `10c00000.phy` `active` ist (`oscclk` `ref` + `10e00000.usb` `bus_early`/`ref` aktiv; erwartetes `phy-exynos5-usbdrd` Verhalten im HS-Only-Betrieb ohne laufende PHY-MMIO, kein Fehler).
+
+Single-Variable-Änderung in Etappe 2 gegen `v51` (`c1801611e`, **Fallback** `boot.img` SHA-256 `3fe528fc195bf325c03856b76a90f9233c9d1e5827b652a8ea3756fad0395057`):
+- `CMU_TOP` (`0x1a330000`) erhält `PLL_G3D` (`pll_0822x`, read-only `min_ops`, `0x0000`/`0x0100`/`0x010c`), `fout_shared_mif_div2`, sowie die G3D-Top-Muxes/Divider/Gates (`CLK_MOUT_PLL_G3D`, `CLK_MOUT_CMU_G3D_{BUS,SWITCH,SHADER}`, `CLK_GOUT_CMU_G3D_{BUS,SWITCH}`, `CLK_DOUT_CMU_G3D_{SWITCH,BUS}`).
+- `CMU_G3D` (`0x18400000`, `samsung,exynos2100-cmu-g3d`, `g3d_cmu_info` in `clk-exynos2100.c`) wird aus Vendor-`cmucal` (`android_kernel_samsung_universal2100`) instanziiert und ersetzt den Platzhalter `clk_g3d` (`fixed-clock` `221 MHz`) an `gpu@18500000` durch die drei realen GPU-Taktzweige (`"gpu"` = `CLK_GOUT_G3D_GPU_CLK_STACKS`, `"bus"` = `CLK_GOUT_G3D_GPU_CLK`, `"bus_ace"` = `CLK_GOUT_G3D_GPU_CLK_COREGROUP`).
+- `pd_embedded_g3d: power-domain@15862300` (`samsung,exynos2100-pd`, `EMBEDDED_G3D_CONFIGURATION` `0x15862300` / `EMBEDDED_G3D_STATUS` `0x15862304`) wird in `exynos2100.dtsi` modelliert und via `power-domains = <&pd_embedded_g3d>` an `gpu@18500000` gebunden. GPU-Stage-Mechanik (`panfrost_drv.c` Stage 0 inert nach Boot, `p3s-gpu-init --target 4`) und `exynos-pm-domains.c` ohne `GENPD_FLAG_ALWAYS_ON` bleiben unverändert.
+
+### 7.1 Pro-Clock- & Domain-Begründung (`v52-cmu-g3d`)
+
+| Takt / Domain (Register / ID) | Pfad / Verbraucher (`v52`) | Flag / Schutz | Begründung |
+|---|---|---|---|
+| `fout_g3d_pll` (`0x0000`/`0x010c`), `mout_pll_g3d` (`0x0100` `[4]`), `mout_cmu_g3d_shader` (`0x1044` `[0]`) | `CMU_TOP`: `oscclk` -> `PLL_G3D` (`221 MHz` Boot-Rate) -> `mout_pll_g3d` -> `mout_cmu_g3d_shader` -> `CMU_G3D` (`"shader"`) | read-only `min_ops` / MUX | `pll_0822x` (`DIV_M` 10-bit, `DIV_P` 6-bit, `DIV_S` 3-bit) ohne Rate-Table belässt die Bootloader-PLL-Konfiguration unangetastet (`recalc_rate` liest `0x010c`). Keine `.disable`-Op, daher von `clk_disable_unused()` unberührt. |
+| `fout_shared_mif_div2` | `CMU_TOP`: `fout_shared_mif_pll / 2` | `FFACTOR` (`1/2`) | Elternzweig `[7]` von `mout_cmu_g3d_bus` und `mout_cmu_g3d_switch` laut `cmucal-node.c`. |
+| `mout_cmu_g3d_bus` (`0x1104`), `gout_cmu_g3d_bus` (`0x20f0`), `dout_cmu_g3d_bus` (`0x1884`) | `18400000.clock-controller` (`"bus"`), `mout_g3d_bus_user` (`0x0620`) | `CLK_SET_RATE_PARENT` (kein `CLK_IS_CRITICAL`) | `exynos_arm64_enable_bus_clk()` hält `"bus"` (`dout_cmu_g3d_bus`) für den `CMU_G3D`-Registerzugriff dauerhaft mit `enable_cnt >= 1` aktiv. |
+| `mout_cmu_g3d_switch` (`0x1108`), `gout_cmu_g3d_switch` (`0x2074`), `dout_cmu_g3d_switch` (`0x1868`) | Alternativ-Eingang `[1]` von `mout_cmu_g3d_shader` | `CLK_IGNORE_UNUSED \| CLK_SET_RATE_PARENT` | Im Normalbetrieb selektiert `0x1044` `[0]` (`mout_pll_g3d`), sodass `dout_cmu_g3d_switch` `enable_cnt=0` hat; `CLK_IGNORE_UNUSED` erhält die Switch-Quelle im Boot-Zustand ohne `CLK_IS_CRITICAL`. |
+| `mout_g3d_shader_user` (`0x0610`), `mout_g3d_bus_user` (`0x0620`), `mout_embedded_g3d_shader_user` (`0x0600`), `mout_embedded_g3d_busd_user` (`0x0630`), `mout_g3d_bus` (`0x1000`), `dout_g3d_busp` (`0x1808`) | `CMU_G3D`-Mux-/Divider-Rückgrat (`0x18400000`) | MUX / DIV | Bilden die exakte `cmucal`-Topologie ab; `mout_g3d_shader_str` (`0x1004`), `dout_g3d_shader` (`0x1804`), `dout_g3d_busd` (`0x180c`) und `dout_g3d_add_ch_clk` (`0x1800`, `/12`) sind Hardware-gesteuerte/feste Teiler ohne SW-Divratio-Bit und daher als `FFACTOR` modelliert. |
+| 11 G3D-Infra-Gates (`cmu_pclk` `0x200c`, `rstnsync_oscclk` `0x201c`, `d_tzpc_pclk` `0x202c`, `gray2bin_clk` `0x2030`, `lhm_axi_p_i_clk` `0x2034`, `lhm_axi_p_int_i_clk` `0x2038`, `lhs_axi_p_int_i_clk` `0x203c`, `rstnsync_busd` `0x2044`, `rstnsync_busp` `0x2048`, `sysreg_pclk` `0x204c`, `vgen_lite_clk` `0x2050`) + `g3d_qch_regs` (`0x3024..0x305c`) | Bus-, Reset-Sync-, Sysreg-, TZPC- und Q-Channel-Infrastruktur von `BLK_G3D` (kein DT-Consumer) | **`CLK_IS_CRITICAL`** + QCH `ENABLE=0, CLOCK_REQ=1` | Keiner dieser 11 Gates hat einen direkten DT-Consumer. Abschalten durch `clk_disable_unused()` nach `GATE_MANUAL`-Init würde APB/AXI-MMIO auf `0x18500000` (Stage 1/2) sofort blockieren/hangen. |
+| `gout_g3d_gpu_clk_stacks` (`0x2018`, `"gpu"`), `gout_g3d_gpu_clk` (`0x2008`, `"bus"`), `gout_g3d_gpu_clk_coregroup` (`0x2010`, `"bus_ace"`) | `18500000.gpu` (`panfrost_clk_init()`) | `CLK_SET_RATE_PARENT` (kein `CLK_IS_CRITICAL`) | Stage 0 nach Boot: `panfrost` hält sie noch nicht (`enable=0`, von `clk_disable_unused()` sauber gegatet `hw=N`). Ab Stage 1 (`p3s-gpu-init`): `panfrost_clk_init()` aktiviert alle drei (`clk_prepare_enable()`, `enable=1, hw=Y`) **vor** Stage-2-MMIO. |
+| `pd_embedded_g3d` (`0x15862300`, Status `0x15862304` bit 0) | `18500000.gpu` (`power-domains = <&pd_embedded_g3d>`) | `samsung,exynos2100-pd` (kein `GENPD_FLAG_ALWAYS_ON`) | `exynos_pd_probe()` liest `0x15862304 & 1` (`on=1` vom Bootloader) und ruft `pm_genpd_init(&pd->pd, NULL, !on)` -> `GENPD_STATE_ON`, `stay_on=true`. Solange `panfrost` nicht gebunden ist, verhindert `stay_on=true` (bei `CONFIG_FW_DEVLINK_SYNC_STATE_TIMEOUT=n`) das Abschalten durch `genpd_power_off_unused()`. Sobald `panfrost` in Stage 0 bindet, hängt `18500000.gpu` in `dev_list` mit deaktiviertem Runtime-PM (`pm_runtime_suspended() == false`, `not_suspended == 1`), sodass weder `genpd_sync_state()` noch `genpd_power_off_unused()` abschalten. Ab Stage 4 hält `panfrost` die Domain aktiv via `pm_runtime_set_active()` + `pm_runtime_forbid()`. |
+
+### 7.2 Risikoanalyse GPU Stage 4 & Display (`v52-cmu-g3d`)
+
+1. **GPU Stage 4 (`18500000.gpu`, `p3s-gpu-init --target 4`)**:
+   - **Risiko A (Stage 1/2 Hang/Abort durch gegatete/QCH-blockierte Takte)**: Falls einer der 3 GPU-Gates (`0x2008`/`0x2010`/`0x2018`) nach `clk_disable_unused()` in Stage 0 nicht sauber über `CG_VAL=1` re-enabled wird (oder ein nicht modellierter Block-Takt wie `BLK_CORE` `LHS_AXI_P_G3D` / `LHM_ACE_D0..3_G3D` fehlen würde), hängt der MMIO-Zugriff in Stage 2 (`GPU_ID` / Soft-Reset). Schutz: alle 11 `CMU_G3D`-Infra-Gates bleiben `CLK_IS_CRITICAL`, `g3d_qch_regs` setzen `QCH_CLOCK_REQ=1`, `CMU_CORE` bleibt unberührt.
+   - **Risiko B (versehentliches `pd_embedded_g3d`-Off)**: `exynos-pm-domains.c` besitzt keine PMUCAL-Sequenz (`EMBEDDED_G3D_OUT` `0x15862320` + `PLL_G3D` + User-Muxes `0x0600`/`0x0630`). Solange `panfrost` gebunden ist (Stage 0 `disable_depth=1` bzw. Stage 4 `pm_runtime_forbid`), wird `exynos_pd_power_off()` nicht aufgerufen.
+   - **Risiko C (`panfrost` `clk_get_rate()` / Devfreq)**: `panfrost_clk_init()` liest die Rate von `"gpu"` (`CLK_GOUT_G3D_GPU_CLK_STACKS` -> `mout_embedded_g3d_shader_user` -> `PLL_G3D`, erwartet `221000000 Hz`). Falls `0x0600` oder `0x0610` im Bootloader auf `oscclk` (`26 MHz`) stünden, würde `clk_get_rate` `26 MHz` statt `221 MHz` melden.
+2. **Display (`DECON0` / `simple-framebuffer` / Phosh)**:
+   - `pd_dpub` (`0x15862000`), `pd_dpuf0` (`0x15862080`) und `pd_dpuf1` (`0x15862100`) sowie `CMU_DPUB`/`CMU_DPUF0` bleiben in Etappe 2 unverändert unmodelliert (`Single-Variable`); `pd_hsi0` (`0x15862480`) bleibt aktiv durch `10c00000.phy` + `10e00000.usb`, und alle `CLK_GOUT_CMU_DPU*` bleiben `CLK_IS_CRITICAL`. Es gibt keine direkte Hardware-Kopplung zwischen `pd_embedded_g3d` / `CMU_G3D` und `DECON0`-Scanout; ein indirektes Risiko besteht nur beim Start von `glmark2` / Wayland-Client-Rendering auf Stage 4 (Shared-AXI/ACE-Lite-Pfad).
+3. **Fallback**: Bei Regression in Boot, Display oder GPU Stage 4 sofortiger Fallback auf `v51-cmu-hsi0` (`boot.img` SHA-256 `3fe528fc195bf325c03856b76a90f9233c9d1e5827b652a8ea3756fad0395057`).
+
+### 7.3 Read-only Messliste für `v52-cmu-g3d` auf `mb011`
+
+Nach dem Flashen von `v52-cmu-g3d` durch den Supervisor (ohne `clk_ignore_unused` / ohne `pd_ignore_unused`) read-only mit `p3s-rescue/scripts/measure-clk-pd.sh` erfassen — **einmal in Stage 0 (direkt nach Boot)** und **einmal nach `p3s-gpu-init --target 4`**:
+1. **Cmdline & Kernel-Log**:
+   - `/proc/cmdline` und `/proc/device-tree/chosen/bootargs` enthalten weder `clk_ignore_unused` noch `pd_ignore_unused`.
+   - `dmesg` zeigt `clk: Disabling unused clocks` und `PM: genpd: Disabling unused power domains`, ohne `exynos2100-cmu`, `exynos-pd` (`Power domain ... disable/enable failed`) oder `panfrost` Fehler/Deferrals.
+2. **`/sys/kernel/debug/clk/clk_orphan_summary`**:
+   - Muss leer sein (`0` Orphan-Clocks; insbesondere `fout_g3d_pll`, `mout_pll_g3d`, `mout_cmu_g3d_*`, `dout_cmu_g3d_*`, `mout_g3d_*`, `gout_g3d_*` sauber unter `oscclk`).
+3. **`/sys/kernel/debug/clk/clk_summary` (G3D-Teilbaum, Stage 0 vs. Stage 4)**:
+   - `g3d` (`fixed-clock`) ist **verschwunden**.
+   - `fout_g3d_pll` -> `mout_pll_g3d` -> `mout_cmu_g3d_shader` -> `mout_g3d_shader_user` -> `mout_g3d_shader_str` -> `dout_g3d_shader` -> `mout_embedded_g3d_shader_user`: Rate (erwartet `221000000 Hz`).
+   - `gout_cmu_g3d_bus` -> `dout_cmu_g3d_bus`: `enable_cnt >= 1`, Consumer `18400000.clock-controller` `"bus"`, `hw = Y`.
+   - `gout_cmu_g3d_switch`: `hw = Y` (`CLK_IGNORE_UNUSED`), `enable_cnt = 0` solange `mout_cmu_g3d_shader` auf `mout_pll_g3d` steht.
+   - Alle 11 `gout_g3d_*` Infra-Gates: `enable_cnt = 1`, `hw = Y` (`CLK_IS_CRITICAL`).
+   - Die 3 GPU-IP-Gates (`gout_g3d_gpu_clk_stacks` `"gpu"`, `gout_g3d_gpu_clk` `"bus"`, `gout_g3d_gpu_clk_coregroup` `"bus_ace"`):
+     - **Stage 0**: `enable_cnt = 0`, `prepare_cnt = 0`, `hw = N` (sauber durch `clk_disable_unused()` gegatet).
+     - **Stage 4**: `enable_cnt = 1`, `prepare_cnt = 1`, `hw = Y`, Verbraucher `18500000.gpu`.
+4. **`/sys/kernel/debug/pm_genpd/pm_genpd_summary` & `18500000.gpu` / `18400000.clock-controller` / `15862300.power-domain`**:
+   - `power-domain@15862300`: Status **`on`** (sowohl in Stage 0 als auch in Stage 4!), einziger Verbraucher `18500000.gpu` (`Stage 0`: `unsupported`, `SW`; `Stage 4`: `active`, `SW`).
+   - `18400000.clock-controller`: `drv=exynos2100-cmu`, `dt_clks=yes`.
+   - `18500000.gpu`: `dt_clks=yes`, `dt_pds=yes`; `Stage 0`: `stage=0`, `rpm_status=unsupported`, `rpm_ctrl=auto`; `Stage 4`: `stage=4`, `gpu_id=0x9202`, `rpm_status=active`, `rpm_ctrl=on`, `card*`/`renderD128` vorhanden.
+5. **Regressionstest (Display, USB, UFS, Touch, WLAN, GPU)**:
+   - Phosh/DECON0-Display (`phoc`/`phosh`), USB NCM (`172.16.42.2`), `ttyACM0`, key-only SSH, UFS `sda34` `rw`, Touch `s6sy792`, WLAN (`wlp1s0` stage 7), `p3s-gpu-init --target 4` (plus optional `glmark2` falls vorgesehen).
+
