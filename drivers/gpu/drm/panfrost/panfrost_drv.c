@@ -7,6 +7,7 @@
 #include <asm/arch_timer.h>
 #endif
 
+#include <linux/capability.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/pagemap.h>
@@ -961,6 +962,173 @@ module_param_named(transparent_hugepage, panfrost_transparent_hugepage, bool, 04
 MODULE_PARM_DESC(transparent_hugepage, "Use a dedicated tmpfs mount point with Transparent Hugepage enabled (true = default)");
 #endif
 
+static int exynos2100_gpu_run_stage(struct panfrost_device *pfdev,
+				    unsigned int stage)
+{
+	struct device *dev = pfdev->base.dev;
+	int err;
+
+	switch (stage) {
+	case 1:
+		err = panfrost_device_init_resources(pfdev);
+		if (err)
+			return err;
+		pfdev->resources_ready = true;
+		pfdev->stage = 1;
+		dev_info(dev, "Exynos2100 Mali-G78 stage 1: resources ready (iomem/clk/supply)\n");
+		return 0;
+
+	case 2:
+		err = panfrost_device_init_gpu(pfdev);
+		if (err)
+			return err;
+		pfdev->gpu_hw_ready = true;
+		pfdev->stage = 2;
+		dev_info(dev, "Exynos2100 Mali-G78 stage 2: GPU reset, ID 0x%x rev 0x%x, coherency=%u\n",
+			 pfdev->features.id, pfdev->features.revision,
+			 pfdev->features.selected_coherency);
+		return 0;
+
+	case 3:
+		err = panfrost_device_init_subsystems(pfdev);
+		if (err)
+			return err;
+		pfdev->subsystems_ready = true;
+		pfdev->stage = 3;
+		dev_info(dev, "Exynos2100 Mali-G78 stage 3: MMU/JM/perfcnt/GEM initialized\n");
+		return 0;
+
+	case 4:
+		pm_runtime_set_active(dev);
+		pm_runtime_mark_last_busy(dev);
+		pm_runtime_set_autosuspend_delay(dev, 50);
+		pm_runtime_use_autosuspend(dev);
+		/*
+		 * Keep runtime PM active on Exynos2100 by default until
+		 * CMU_G3D/PMUCAL power-cycle behavior is measured on device.
+		 */
+		pm_runtime_forbid(dev);
+		pm_runtime_enable(dev);
+
+		err = drm_dev_register(&pfdev->base, 0);
+		if (err < 0)
+			goto err_pm;
+
+		err = panfrost_gem_shrinker_init(&pfdev->base);
+		if (err)
+			goto err_drm;
+
+		pfdev->drm_registered = true;
+		pfdev->stage = 4;
+		dev_info(dev, "Exynos2100 Mali-G78 stage 4: DRM render node registered\n");
+		return 0;
+
+err_drm:
+		drm_dev_unregister(&pfdev->base);
+err_pm:
+		pm_runtime_disable(dev);
+		pm_runtime_allow(dev);
+		pm_runtime_set_suspended(dev);
+		return err;
+
+	default:
+		return -EINVAL;
+	}
+}
+
+static int exynos2100_gpu_set_stage(struct panfrost_device *pfdev,
+				    unsigned int target)
+{
+	unsigned int s;
+	int err;
+
+	if (target > 4)
+		return -EINVAL;
+	if (target < pfdev->stage)
+		return -EPERM;
+
+	for (s = pfdev->stage + 1; s <= target; s++) {
+		err = exynos2100_gpu_run_stage(pfdev, s);
+		if (err)
+			return err;
+	}
+
+	return 0;
+}
+
+static ssize_t stage_show(struct device *dev, struct device_attribute *attr,
+			  char *buf)
+{
+	struct panfrost_device *pfdev = dev_get_drvdata(dev);
+	unsigned int val;
+
+	mutex_lock(&pfdev->stage_lock);
+	val = pfdev->stage;
+	mutex_unlock(&pfdev->stage_lock);
+
+	return sysfs_emit(buf, "%u\n", val);
+}
+
+static ssize_t stage_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct panfrost_device *pfdev = dev_get_drvdata(dev);
+	unsigned int target;
+	int err;
+
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+
+	err = kstrtouint(buf, 10, &target);
+	if (err)
+		return err;
+
+	mutex_lock(&pfdev->stage_lock);
+	err = exynos2100_gpu_set_stage(pfdev, target);
+	mutex_unlock(&pfdev->stage_lock);
+
+	return err ? err : count;
+}
+
+static ssize_t status_show(struct device *dev, struct device_attribute *attr,
+			   char *buf)
+{
+	struct panfrost_device *pfdev = dev_get_drvdata(dev);
+	ssize_t n;
+
+	mutex_lock(&pfdev->stage_lock);
+	if (pfdev->gpu_hw_ready)
+		n = sysfs_emit(buf,
+			       "stage=%u iomem=%d gpu_id=0x%x rev=0x%x shader=0x%llx l2=0x%llx coherency=%u drm=%d\n",
+			       pfdev->stage, pfdev->resources_ready,
+			       pfdev->features.id, pfdev->features.revision,
+			       pfdev->features.shader_present,
+			       pfdev->features.l2_present,
+			       pfdev->features.selected_coherency,
+			       pfdev->drm_registered);
+	else
+		n = sysfs_emit(buf,
+			       "stage=%u iomem=%d gpu_id=n/a rev=n/a shader=n/a l2=n/a coherency=n/a drm=%d\n",
+			       pfdev->stage, pfdev->resources_ready,
+			       pfdev->drm_registered);
+	mutex_unlock(&pfdev->stage_lock);
+
+	return n;
+}
+
+static DEVICE_ATTR(stage, 0600, stage_show, stage_store);
+static DEVICE_ATTR(status, 0400, status_show, NULL);
+
+static struct attribute *exynos2100_gpu_attrs[] = {
+	&dev_attr_stage.attr,
+	&dev_attr_status.attr,
+	NULL,
+};
+
+static const struct attribute_group exynos2100_gpu_attr_group = {
+	.attrs = exynos2100_gpu_attrs,
+};
+
 static int panfrost_probe(struct platform_device *pdev)
 {
 	struct panfrost_device *pfdev;
@@ -978,9 +1146,22 @@ static int panfrost_probe(struct platform_device *pdev)
 		return -ENODEV;
 
 	pfdev->coherent = device_get_dma_attr(&pdev->dev) == DEV_DMA_COHERENT;
+	pfdev->is_exynos2100 = of_device_is_compatible(pdev->dev.of_node,
+						       "samsung,exynos2100-mali");
 
 	mutex_init(&pfdev->shrinker_lock);
 	INIT_LIST_HEAD(&pfdev->shrinker_list);
+	mutex_init(&pfdev->stage_lock);
+
+	if (pfdev->is_exynos2100) {
+		err = devm_device_add_group(&pdev->dev, &exynos2100_gpu_attr_group);
+		if (err)
+			return err;
+
+		dev_info(&pdev->dev,
+			 "Exynos2100 Mali-G78 bound (stage 0: inert, post-SSH opt-in)\n");
+		return 0;
+	}
 
 	err = panfrost_device_init(pfdev);
 	if (err) {
@@ -1022,6 +1203,34 @@ err_out0:
 static void panfrost_remove(struct platform_device *pdev)
 {
 	struct panfrost_device *pfdev = platform_get_drvdata(pdev);
+
+	if (pfdev->is_exynos2100) {
+		mutex_lock(&pfdev->stage_lock);
+		if (pfdev->drm_registered) {
+			drm_dev_unregister(&pfdev->base);
+			panfrost_gem_shrinker_cleanup(&pfdev->base);
+			pm_runtime_get_sync(pfdev->base.dev);
+			pm_runtime_disable(pfdev->base.dev);
+			pm_runtime_allow(pfdev->base.dev);
+			pm_runtime_set_suspended(pfdev->base.dev);
+			pfdev->drm_registered = false;
+		}
+		if (pfdev->subsystems_ready) {
+			panfrost_device_fini_subsystems(pfdev);
+			pfdev->subsystems_ready = false;
+		}
+		if (pfdev->gpu_hw_ready) {
+			panfrost_device_fini_gpu(pfdev);
+			pfdev->gpu_hw_ready = false;
+		}
+		if (pfdev->resources_ready) {
+			panfrost_device_fini_resources(pfdev);
+			pfdev->resources_ready = false;
+		}
+		pfdev->stage = 0;
+		mutex_unlock(&pfdev->stage_lock);
+		return;
+	}
 
 	drm_dev_unregister(&pfdev->base);
 	panfrost_gem_shrinker_cleanup(&pfdev->base);
@@ -1171,6 +1380,7 @@ static const struct of_device_id dt_match[] = {
 	{ .compatible = "arm,mali-t860", .data = &default_data, },
 	{ .compatible = "arm,mali-t880", .data = &default_data, },
 	{ .compatible = "arm,mali-bifrost", .data = &default_data, },
+	{ .compatible = "samsung,exynos2100-mali", .data = &default_data, },
 	{ .compatible = "arm,mali-valhall-jm", .data = &default_data, },
 	{ .compatible = "mediatek,mt8183-mali", .data = &mediatek_mt8183_data },
 	{ .compatible = "mediatek,mt8183b-mali", .data = &mediatek_mt8183_b_data },

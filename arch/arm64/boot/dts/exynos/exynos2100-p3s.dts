@@ -22,12 +22,19 @@
 		#size-cells = <1>;
 		ranges;
 
-		bootargs = "console=tty0 loglevel=8 ignore_loglevel clk_ignore_unused pd_ignore_unused panic=10";
+		bootargs = "console=tty0 loglevel=8 ignore_loglevel panic=10";
 
 		framebuffer: framebuffer {
 			compatible = "simple-framebuffer";
 			memory-region = <&cont_splash_mem>;
 			samsung,decon-trig = <0x00 0x19f00000 0x0030>;
+			clocks = <&cmu_dpub CLK_GOUT_DPUB_ACLK_DECON>,
+				 <&cmu_dpub CLK_GOUT_DPUB_AD_APB_DECON_MAIN_PCLKM>,
+				 <&cmu_dpuf0 CLK_GOUT_DPUF0_ACLK_DMA>,
+				 <&cmu_dpuf0 CLK_GOUT_DPUF0_ACLK_DPP>,
+				 <&cmu_dpuf0 CLK_GOUT_DPUF0_ACLK_C2SERV>,
+				 <&cmu_dpuf0 CLK_GOUT_DPUF0_AD_APB_DMA_PCLKM>;
+			power-domains = <&pd_dpub>, <&pd_dpuf0>, <&pd_dpuf1>;
 			width = <1440>;
 			height = <3200>;
 			stride = <(1440 * 4)>;
@@ -70,6 +77,35 @@
 		regulator-boot-on;
 		pinctrl-names = "default";
 		pinctrl-0 = <&ufs_boot_ldo>;
+	};
+
+	/*
+	/*
+	 * No regulator-boot-on / regulator-always-on: WL_REG_ON (gpp12-2)
+	 * stays LOW at boot until the Exynos2100 PCIe0 driver's post-SSH
+	 * stage 1 explicitly enables vpcie-supply.
+	 */
+	wlan_power: regulator-wlan {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan-enable";
+		gpio = <&gpp12 2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <200000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cfg_wlanen>;
+	};
+
+	/*
+	 * S2MPS23 BUCK1 (vdd_g3d) is regulator-always-on in stock p3s DT and left
+	 * enabled at bootloader/OTP voltage until buck control is modeled.
+	 */
+	vdd_g3d: regulator-vdd-g3d {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_g3d";
+		regulator-min-microvolt = <800000>;
+		regulator-max-microvolt = <800000>;
+		regulator-boot-on;
+		regulator-always-on;
 	};
 
 	/*
@@ -336,6 +372,68 @@
 		samsung,pin-pud = <0>;
 		samsung,pin-drv = <0>;
 	};
+
+	tsp_attn_irq: tsp-attn-irq-pins {
+		samsung,pins = "gpa1-0";
+		samsung,pin-function = <0xf>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
+};
+
+&usi_1 {
+	status = "okay";
+};
+
+&hsi2c_1 {
+	status = "okay";
+
+	s2dos05_pmic: pmic@60 {
+		compatible = "samsung,s2dos05";
+		reg = <0x60>;
+
+		regulators {
+			buck {
+				regulator-name = "vdd1";
+				regulator-min-microvolt = <850000>;
+				regulator-max-microvolt = <2100000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo1 {
+				regulator-name = "vdd2";
+				regulator-min-microvolt = <1500000>;
+				regulator-max-microvolt = <2000000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			tsp_io: ldo2 {
+				regulator-name = "tsp_io";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			tsp_avdd: ldo3 {
+				regulator-name = "tsp_avdd";
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+
+			ldo4 {
+				regulator-name = "vdd5";
+				regulator-min-microvolt = <2700000>;
+				regulator-max-microvolt = <3775000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+		};
+	};
 };
 
 &usi_2 {
@@ -367,6 +465,28 @@
 	};
 };
 
+&usi_8 {
+	status = "okay";
+};
+
+&hsi2c_8 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	touchscreen@48 {
+		compatible = "slsi,slsi_ts", "samsung,s6sy792";
+		reg = <0x48>;
+		interrupt-parent = <&gpa1>;
+		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&tsp_attn_irq>;
+		vdd-supply = <&tsp_io>;
+		avdd-supply = <&tsp_avdd>;
+		touchscreen-size-x = <4096>;
+		touchscreen-size-y = <4096>;
+	};
+};
+
 /* USB 2.0 dual-role with MAX77705 Type-C orientation + p3s PMIC rails */
 &usbdrd_phy {
 	dvdd-usb20-supply = <&usb_ldo10>;
@@ -390,6 +510,37 @@
 &ufs {
 	vcc-supply = <&ufs_vcc>;
 	limit-hs-gear = <3>;
+	status = "okay";
+};
+
+&pinctrl_peric1 {
+	cfg_wlanen: cfg-wlanen-pins {
+		samsung,pins = "gpp12-2";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <3>;
+	};
+};
+
+/*
+ * Omit "default" pinctrl state so pinctrl_bind_pins() does not drive
+ * pcie0_perst (gpf0-1 OUTPUT) or touch pcie0_clkreq (gpf0-0) at boot;
+ * pci-exynos selects "active" only on explicit post-SSH stage 2.
+ */
+&pcie_0 {
+	reset-gpios = <&gpf0 1 GPIO_ACTIVE_LOW>;
+	pinctrl-names = "active";
+	pinctrl-0 = <&pcie0_clkreq &pcie0_perst>;
+	vpcie-supply = <&wlan_power>;
+	status = "okay";
+};
+
+/*
+ * Mali-G78 MP14 (Panfrost): PD_EMBEDDED_G3D is left on by boot firmware;
+ * driver binds at stage 0 (inert) until post-SSH opt-in via sysfs/p3s-gpu-init.
+ */
+&gpu {
+	mali-supply = <&vdd_g3d>;
 	status = "okay";
 };
 

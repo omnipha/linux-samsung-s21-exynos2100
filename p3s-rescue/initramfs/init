@@ -5,9 +5,8 @@
 # serial console ttyGS0) and mirrors kmsg to /dev/pmsg0 (ramoops) so boot
 # logs remain readable in TWRP (/sys/fs/pstore/pmsg-ramoops-0).
 
-export PATH=/usr/bin:/bin:/sbin:/usr/sbin
-
 if [ "${P3S_INIT_SOURCE_ONLY:-0}" != "1" ]; then
+    export PATH=/usr/bin:/bin:/sbin:/usr/sbin
     . /etc/rescue.conf
 fi
 
@@ -27,133 +26,279 @@ log() {
     echo "p3s-rescue: $*"
 }
 
-DROPBEAR_PID=""
-TELNETD_PID=""
-CONSOLE_PID=""
-ACM_SHELL_PID=""
-GADGET_STATUS=1
+UFS_MODULES_LOADED=0
+UFS_MODULES_DIR="${P3S_UFS_MODULES_DIR:-/lib/modules/p3s}"
 
-start_dropbear() {
-    log "dropbear start"
-    mkdir -p /etc/dropbear
-    if [ ! -f /etc/dropbear/dropbear_ed25519_host_key ] && [ -x /usr/bin/dropbearkey ]; then
-        dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1 || true
+load_ufs_modules() {
+    [ "${UFS_MODULES_LOADED}" = "1" ] && return 0
+    if grep -qw 'p3s\.noufs' "${P3S_CMDLINE:-/proc/cmdline}" 2>/dev/null \
+       || [ -e "${P3S_ROOT:-}/etc/no-ufs" ]; then
+        log "UFS module load skipped (rescue override)"
+        UFS_MODULES_LOADED=1
+        return 0
     fi
-    if [ -f /etc/dropbear/dropbear_ed25519_host_key ] && [ -x /usr/bin/dropbearkey ]; then
-        _hk_pub=$(dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key 2>/dev/null | grep '^ssh-ed25519 ' || true)
-        [ -n "${_hk_pub}" ] && log "dropbear hostkey: ${_hk_pub}"
+    if [ ! -d "${UFS_MODULES_DIR}" ]; then
+        log "UFS module dir ${UFS_MODULES_DIR} absent; USB/SSH unaffected"
+        UFS_MODULES_LOADED=1
+        return 0
     fi
-    dropbear -R -F -E -b /etc/issue -P /run/dropbear.pid \
-             -p "$RESCUE_NCM_ADDR:$RESCUE_SSH_PORT" \
-             -p "$RESCUE_RNDIS_ADDR:$RESCUE_SSH_PORT" \
-             >> /run/dropbear.log 2>&1 &
-    DROPBEAR_PID=$!
-}
-
-telnet_armed() {
-    [ "$RESCUE_ENABLE_TELNET" = "1" ] && [ -f /etc/enable-telnet ]
-}
-
-start_telnetd() {
-    telnetd -F -f /etc/issue -l /bin/sh \
-            -b "$RESCUE_NCM_ADDR:$RESCUE_TELNET_PORT" \
-            >> /run/telnetd.log 2>&1 &
-    TELNETD_PID=$!
-}
-
-spawn_console_shell() {
-    setsid cttyhack sh < /dev/console > /dev/console 2>&1 &
-    CONSOLE_PID=$!
-}
-
-spawn_acm_shell() {
-    [ -c "${P3S_ACM_DEV:-/dev/ttyGS0}" ] || return 0
-    setsid cttyhack sh < "${P3S_ACM_DEV:-/dev/ttyGS0}" > "${P3S_ACM_DEV:-/dev/ttyGS0}" 2>&1 &
-    ACM_SHELL_PID=$!
-}
-
-configure_gadget_net() {
-    for _pair in "${P3S_NCM_IF}:${RESCUE_NCM_ADDR}" \
-                 "${P3S_RNDIS_IF}:${RESCUE_RNDIS_ADDR}"; do
-        _if="${_pair%%:*}"
-        _addr="${_pair#*:}"
-        [ -n "${_if}" ] && [ -d "${P3S_NET_DIR:-/sys/class/net}/${_if}" ] || continue
-        if ! ip addr show dev "${_if}" 2>/dev/null | grep -q " ${_addr}/"; then
-            ip addr add "${_addr}/${RESCUE_PREFIX}" dev "${_if}" 2>/dev/null || \
-                log "ip addr add ${_addr} on ${_if} failed"
-            ip link set "${_if}" up 2>/dev/null || \
-                log "ip link up ${_if} failed"
+    for _mod in phy-exynos-ufs.ko ufshcd-core.ko ufshcd-pltfrm.ko ufs-exynos.ko; do
+        _mod_path="${UFS_MODULES_DIR}/${_mod}"
+        if [ ! -f "${_mod_path}" ]; then
+            log "UFS module missing: ${_mod} (USB/SSH unaffected)"
+            UFS_MODULES_LOADED=1
+            return 1
+        fi
+        if ! insmod "${_mod_path}" 2>/dev/null; then
+            log "UFS insmod ${_mod} failed (USB/SSH unaffected)"
+            UFS_MODULES_LOADED=1
+            return 1
         fi
     done
+    UFS_MODULES_LOADED=1
+    log "UFS modules loaded post-dropbear (async probe; USB/SSH already up)"
+    return 0
 }
 
-setup_gadget_services() {
-    configure_gadget_net
-    if [ -n "${P3S_NCM_IF}" ] || [ -n "${P3S_RNDIS_IF}" ]; then
-        log "addresses: ncm=${P3S_NCM_IF:-none}=${RESCUE_NCM_ADDR} rndis=${P3S_RNDIS_IF:-none}=${RESCUE_RNDIS_ADDR}"
-    else
-        log "gadget bound without networking (ACM console only)"
+stop_child_pid() {
+    _var="$1"
+    eval "_pid=\${${_var}:-}"
+    if [ -n "${_pid}" ] && kill -0 "${_pid}" 2>/dev/null; then
+        kill -TERM "${_pid}" 2>/dev/null || true
+        sleep 0.2
+        kill -KILL "${_pid}" 2>/dev/null || true
     fi
-
-    if [ -n "${P3S_NCM_IF}" ] || [ -n "${P3S_RNDIS_IF}" ]; then
-        RESCUE_KEYS=""
-        for _kf in "${P3S_ROOT:-}/home/rescue/.ssh/authorized_keys" \
-                   "${P3S_ROOT:-}/root/.ssh/authorized_keys"; do
-            [ -s "${_kf}" ] || continue
-            chmod 0700 "${_kf%/*}"
-            chmod 0600 "${_kf}"
-            RESCUE_KEYS="${RESCUE_KEYS} ${_kf}"
-        done
-        if [ -n "${RESCUE_KEYS}" ]; then
-            mkdir -p "${P3S_ROOT:-}/etc/dropbear"
-            [ -n "$DROPBEAR_PID" ] || start_dropbear
-            log "dropbear up on $RESCUE_NCM_ADDR:$RESCUE_SSH_PORT and $RESCUE_RNDIS_ADDR:$RESCUE_SSH_PORT (pubkey only)"
-        else
-            log "no authorized_keys for rescue or root: dropbear NOT started"
-        fi
-    fi
+    eval "${_var}=\"\""
 }
 
-try_gadget_setup() {
-    if p3s_gadget_setup; then
-        GADGET_STATUS=0
-    else
-        GADGET_STATUS=$?
+find_userdata_dev() {
+    _finder="${P3S_FIND_USERDATA:-/usr/sbin/p3s-find-userdata}"
+    if [ -x "${_finder}" ]; then
+        _out=$("${_finder}" 2>/dev/null || true)
+        case "${_out}" in
+            DEV=*)
+                _dev="${_out#DEV=}"
+                _dev="${_dev%% *}"
+                [ -n "${_dev}" ] && echo "${_dev}" && return 0
+                ;;
+        esac
     fi
-    return "${GADGET_STATUS}"
+    return 1
 }
 
-supervise_gadget_step() {
-    if [ "${GADGET_STATUS}" = "0" ] && [ "${P3S_GADGET_STAGE:-}" != "kernel-bound" ]; then
-        _bound_udc=$(p3s_udc_attr "${P3S_CONFIGFS:-/sys/kernel/config}/usb_gadget/p3s/UDC")
-        if [ -z "${_bound_udc}" ]; then
-            log "gadget UDC unbound; retrying bind"
-            GADGET_STATUS=1
-        fi
-    fi
+try_switch_root() {
+    _newroot="${P3S_NEWROOT:-/newroot}"
+    _run_dir="${P3S_RUN_DIR:-/run}"
+    _dev_dir="${P3S_DEV_DIR:-/dev}"
+    _proc_dir="${P3S_PROC_DIR:-/proc}"
+    _sys_dir="${P3S_SYSFS_DIR:-/sys}"
+    _timeout="${P3S_SWITCH_ROOT_TIMEOUT:-20}"
+    _sleep_s="${P3S_SWITCH_SLEEP:-1}"
+    _e2fsck="${P3S_E2FSCK:-/sbin/e2fsck}"
+    _mount_cmd="${P3S_MOUNT_CMD:-mount}"
+    _umount_cmd="${P3S_UMOUNT_CMD:-umount}"
+    _switch_root_cmd="${P3S_SWITCH_ROOT_CMD:-switch_root}"
+    _label_want="${P3S_ROOTFS_LABEL:-p3s-root}"
+    _src_gadget_init="${P3S_GADGET_INIT_SRC:-/usr/sbin/p3s-gadget-init}"
+    _src_gadget_link="${P3S_GADGET_LINK_SRC:-/etc/systemd/network/10-gadget.link}"
+    _src_pcie_init="${P3S_PCIE_INIT_SRC:-/usr/sbin/p3s-pcie-init}"
+    _src_pcie_lib="${P3S_PCIE_LIB_SRC:-/usr/lib/p3s-pcie.sh}"
+    _src_fw_brcm="${P3S_FW_BRCM_SRC:-/lib/firmware/brcm}"
+    _src_fw_alt="${P3S_FW_ALT_SRC:-/lib/firmware/brcm-p3s}"
+    _src_touch_probe="${P3S_TOUCH_PROBE_SRC:-/usr/sbin/p3s-touch-probe}"
+    _src_touch_selftest="${P3S_TOUCH_SELFTEST_SRC:-/usr/sbin/p3s-touch-selftest}"
+    _src_touch_accept="${P3S_TOUCH_ACCEPT_SRC:-/usr/sbin/p3s-touch-accept}"
+    _src_wlan_accept="${P3S_WLAN_ACCEPT_SRC:-/usr/sbin/p3s-wlan-accept}"
+    _src_wlan_try="${P3S_WLAN_TRY_SRC:-/usr/sbin/p3s-wlan-try}"
+    _krel=$(uname -r 2>/dev/null || true)
+    _src_kmod_dir="${P3S_KMOD_SRC_DIR:-/lib/modules/${_krel}}"
+    _src_gpu_init="${P3S_GPU_INIT_SRC:-/usr/sbin/p3s-gpu-init}"
+    _src_gpu_lib="${P3S_GPU_LIB_SRC:-/usr/lib/p3s-gpu.sh}"
+    _src_gpu_accept="${P3S_GPU_ACCEPT_SRC:-/usr/sbin/p3s-gpu-accept}"
+    _elapsed=0
+    _found=0
+    _target=""
 
-    if [ "${GADGET_STATUS}" != "0" ]; then
-        if try_gadget_setup; then
-            setup_gadget_services
-            spawn_acm_shell
-        fi
-    fi
+    log "switch_root: waiting up to ${_timeout}s for userdata (${_label_want})..."
+    mkdir -p "${_newroot}"
 
-    if [ "${GADGET_STATUS}" = "0" ]; then
-        configure_gadget_net
-        if [ -n "$DROPBEAR_PID" ] && ! kill -0 "$DROPBEAR_PID" 2>/dev/null; then
-            log "dropbear exited; restarting"
-            start_dropbear
-        fi
-        if [ -n "$ACM_SHELL_PID" ]; then
-            if ! kill -0 "$ACM_SHELL_PID" 2>/dev/null; then
-                log "ACM ttyGS0 shell exited; respawning"
-                spawn_acm_shell
+    while [ "${_elapsed}" -lt "${_timeout}" ]; do
+        _target=$(find_userdata_dev || true)
+        if [ -z "${_target}" ] || [ ! -e "${_target}" ]; then
+            if [ -x /usr/sbin/p3s-blockmap ] && [ -d "${_sys_dir}/class/block/sda" ]; then
+                /usr/sbin/p3s-blockmap >/dev/null 2>&1 || true
             fi
-        else
-            spawn_acm_shell
         fi
+
+        if [ -n "${_target}" ] && [ -e "${_target}" ]; then
+            _label=$(dd if="${_target}" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\0')
+            if [ "${_label}" = "${_label_want}" ]; then
+                log "switch_root: found ${_target} with label '${_label}' at ${_elapsed}s"
+                if [ -x "${_e2fsck}" ]; then
+                    _fsck_rc=0
+                    "${_e2fsck}" -p "${_target}" > "${_run_dir}/e2fsck.log" 2>&1 || _fsck_rc=$?
+                    log "switch_root: e2fsck -p rc=${_fsck_rc}: $(tail -n 1 "${_run_dir}/e2fsck.log" 2>/dev/null || true)"
+                    if [ "${_fsck_rc}" -ge 4 ] && [ "${_fsck_rc}" -lt 8 ]; then
+                        _fsck_rc=0
+                        log "switch_root: running fallback e2fsck -fyD on ${_target}..."
+                        "${_e2fsck}" -fyD "${_target}" >> "${_run_dir}/e2fsck.log" 2>&1 || _fsck_rc=$?
+                        log "switch_root: e2fsck -fyD rc=${_fsck_rc}: $(tail -n 1 "${_run_dir}/e2fsck.log" 2>/dev/null || true)"
+                    fi
+                fi
+                if "${_mount_cmd}" -t ext4 -o ro "${_target}" "${_newroot}" 2>/dev/null || "${_mount_cmd}" -t ext4 "${_target}" "${_newroot}" 2>/dev/null; then
+                    if [ -x "${_newroot}/lib/systemd/systemd" ] || \
+                       [ -x "${_newroot}/usr/lib/systemd/systemd" ] || \
+                       [ -L "${_newroot}/sbin/init" ] || \
+                       [ -f "${_newroot}/sbin/init" ] || \
+                       [ -x "${_newroot}/bin/sh" ]; then
+                        log "switch_root: valid init found on ${_target}; preparing switch_root"
+                        "${_mount_cmd}" -o remount,rw "${_newroot}" 2>/dev/null || true
+                        _found=1
+                        break
+                    else
+                        log "switch_root: ${_target} mounted but no valid init found"
+                        "${_umount_cmd}" "${_newroot}" 2>/dev/null || true
+                    fi
+                fi
+            fi
+        fi
+
+        [ "${_sleep_s}" != "0" ] && sleep "${_sleep_s}"
+        _elapsed=$((_elapsed + 1))
+    done
+
+    if [ "${_found}" -eq 1 ]; then
+        if [ -f "${_src_gadget_init}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-gadget-init into rootfs"
+            cp -f "${_src_gadget_init}" "${_newroot}/usr/sbin/p3s-gadget-init" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-gadget-init" 2>/dev/null || true
+        fi
+        if [ -f "${_src_gadget_link}" ]; then
+            mkdir -p "${_newroot}/etc/systemd/network" 2>/dev/null || true
+            if [ -d "${_newroot}/etc/systemd/network" ]; then
+                log "switch_root: syncing 10-gadget.link into rootfs"
+                cp -f "${_src_gadget_link}" "${_newroot}/etc/systemd/network/10-gadget.link" 2>/dev/null || true
+                chmod 0644 "${_newroot}/etc/systemd/network/10-gadget.link" 2>/dev/null || true
+            fi
+        fi
+        if [ -f "${_src_pcie_init}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-pcie-init into rootfs"
+            cp -f "${_src_pcie_init}" "${_newroot}/usr/sbin/p3s-pcie-init" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-pcie-init" 2>/dev/null || true
+        fi
+        if [ -f "${_src_pcie_lib}" ] && [ -d "${_newroot}/usr/lib" ]; then
+            log "switch_root: syncing /usr/lib/p3s-pcie.sh into rootfs"
+            cp -f "${_src_pcie_lib}" "${_newroot}/usr/lib/p3s-pcie.sh" 2>/dev/null || true
+            chmod 0644 "${_newroot}/usr/lib/p3s-pcie.sh" 2>/dev/null || true
+        fi
+        if [ -d "${_newroot}/lib" ]; then
+            _synced_fw=0
+            for _fwf in brcmfmac4389-pcie.bin brcmfmac4389-pcie.clm_blob brcmfmac4389-pcie.txt; do
+                if [ -s "${_src_fw_brcm}/${_fwf}" ]; then
+                    mkdir -p "${_newroot}/lib/firmware/brcm" 2>/dev/null || true
+                    cp -f "${_src_fw_brcm}/${_fwf}" "${_newroot}/lib/firmware/brcm/${_fwf}" 2>/dev/null || true
+                    chmod 0644 "${_newroot}/lib/firmware/brcm/${_fwf}" 2>/dev/null || true
+                    _synced_fw=1
+                fi
+            done
+            if [ -d "${_src_fw_alt}" ]; then
+                for _fwsrc in "${_src_fw_alt}"/*; do
+                    [ -s "${_fwsrc}" ] || continue
+                    mkdir -p "${_newroot}/lib/firmware/brcm-p3s" 2>/dev/null || true
+                    cp -f "${_fwsrc}" "${_newroot}/lib/firmware/brcm-p3s/${_fwsrc##*/}" 2>/dev/null || true
+                    chmod 0644 "${_newroot}/lib/firmware/brcm-p3s/${_fwsrc##*/}" 2>/dev/null || true
+                    _synced_fw=1
+                done
+            fi
+            [ "${_synced_fw}" -eq 1 ] && log "switch_root: synced BCM4389 firmware into rootfs /lib/firmware"
+        fi
+        if [ -f "${_src_touch_probe}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-touch-probe into rootfs"
+            cp -f "${_src_touch_probe}" "${_newroot}/usr/sbin/p3s-touch-probe" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-touch-probe" 2>/dev/null || true
+        fi
+        if [ -f "${_src_touch_selftest}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-touch-selftest into rootfs"
+            cp -f "${_src_touch_selftest}" "${_newroot}/usr/sbin/p3s-touch-selftest" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-touch-selftest" 2>/dev/null || true
+        fi
+        if [ -f "${_src_touch_accept}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-touch-accept into rootfs"
+            cp -f "${_src_touch_accept}" "${_newroot}/usr/sbin/p3s-touch-accept" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-touch-accept" 2>/dev/null || true
+        fi
+        if [ -f "${_src_wlan_accept}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-wlan-accept into rootfs"
+            cp -f "${_src_wlan_accept}" "${_newroot}/usr/sbin/p3s-wlan-accept" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-wlan-accept" 2>/dev/null || true
+        fi
+        if [ -f "${_src_wlan_try}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-wlan-try into rootfs"
+            cp -f "${_src_wlan_try}" "${_newroot}/usr/sbin/p3s-wlan-try" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-wlan-try" 2>/dev/null || true
+        fi
+        if [ -n "${_krel}" ] && [ -d "${_src_kmod_dir}" ] && [ -d "${_newroot}/lib" ]; then
+            _kmod_base="${_newroot}/lib/modules"
+            if [ -L "${_newroot}/lib" ] && [ -d "${_newroot}/usr/lib" ]; then
+                _kmod_base="${_newroot}/usr/lib/modules"
+            fi
+            mkdir -p "${_kmod_base}" 2>/dev/null || true
+            if [ -d "${_kmod_base}" ]; then
+                log "switch_root: syncing kernel modules (${_src_kmod_dir##*/}) into ${_kmod_base}"
+                rm -rf "${_kmod_base:?}/${_src_kmod_dir##*/}" 2>/dev/null || true
+                cp -a "${_src_kmod_dir}" "${_kmod_base}/" 2>/dev/null || true
+            fi
+        fi
+        if [ -f "${_src_gpu_init}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-gpu-init into rootfs"
+            cp -f "${_src_gpu_init}" "${_newroot}/usr/sbin/p3s-gpu-init" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-gpu-init" 2>/dev/null || true
+        fi
+        if [ -f "${_src_gpu_lib}" ] && [ -d "${_newroot}/usr/lib" ]; then
+            log "switch_root: syncing /usr/lib/p3s-gpu.sh into rootfs"
+            cp -f "${_src_gpu_lib}" "${_newroot}/usr/lib/p3s-gpu.sh" 2>/dev/null || true
+            chmod 0644 "${_newroot}/usr/lib/p3s-gpu.sh" 2>/dev/null || true
+        fi
+        if [ -f "${_src_gpu_accept}" ] && [ -d "${_newroot}/usr/sbin" ]; then
+            log "switch_root: syncing /usr/sbin/p3s-gpu-accept into rootfs"
+            cp -f "${_src_gpu_accept}" "${_newroot}/usr/sbin/p3s-gpu-accept" 2>/dev/null || true
+            chmod 0755 "${_newroot}/usr/sbin/p3s-gpu-accept" 2>/dev/null || true
+        fi
+
+        log "switch_root: stopping rescue daemons before handing console/USB to rootfs..."
+        stop_child_pid DROPBEAR_PID
+        stop_child_pid TELNETD_PID
+        stop_child_pid ACM_SHELL_PID
+        stop_child_pid CONSOLE_PID
+
+        if [ -w "${_sys_dir}/class/graphics/fb0/blank" ]; then
+            echo 0 > "${_sys_dir}/class/graphics/fb0/blank" 2>/dev/null || true
+        fi
+
+        log "switch_root: moving /dev /proc /sys /run to ${_newroot}..."
+        mkdir -p "${_newroot}/dev" "${_newroot}/proc" "${_newroot}/sys" "${_newroot}/run"
+        "${_mount_cmd}" -o move "${_dev_dir}" "${_newroot}/dev" 2>/dev/null || true
+        "${_mount_cmd}" -o move "${_proc_dir}" "${_newroot}/proc" 2>/dev/null || true
+        "${_mount_cmd}" -o move "${_sys_dir}" "${_newroot}/sys" 2>/dev/null || true
+        "${_mount_cmd}" -o move "${_run_dir}" "${_newroot}/run" 2>/dev/null || true
+
+        log "switch_root: executing switch_root -c /dev/console ${_newroot} /sbin/init"
+        sync
+        exec "${_switch_root_cmd}" -c /dev/console "${_newroot}" /sbin/init
+        log "switch_root: exec switch_root failed! Restoring mounts and rescue daemons"
+        "${_mount_cmd}" -o move "${_newroot}/dev" "${_dev_dir}" 2>/dev/null || true
+        "${_mount_cmd}" -o move "${_newroot}/proc" "${_proc_dir}" 2>/dev/null || true
+        "${_mount_cmd}" -o move "${_newroot}/sys" "${_sys_dir}" 2>/dev/null || true
+        "${_mount_cmd}" -o move "${_newroot}/run" "${_run_dir}" 2>/dev/null || true
+        "${_umount_cmd}" "${_newroot}" 2>/dev/null || true
+        start_dropbear
+        spawn_console_shell
+        spawn_acm_shell
+        return 1
     fi
+
+    log "switch_root: rootfs '${_label_want}' not mounted within ${_timeout}s; falling back to rescue mode"
+    return 1
 }
 
 if [ "${P3S_INIT_SOURCE_ONLY:-0}" = "1" ]; then
@@ -197,59 +342,235 @@ fi
 
 . /usr/lib/p3s-gadget.sh
 
-try_gadget_setup || true
+DROPBEAR_PID=""
+TELNETD_PID=""
+CONSOLE_PID=""
+
+start_dropbear() {
+    log "dropbear start"
+    mkdir -p /etc/dropbear
+    if [ ! -f /etc/dropbear/dropbear_ed25519_host_key ] && [ -x /usr/bin/dropbearkey ]; then
+        dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1 || true
+    fi
+    if [ -f /etc/dropbear/dropbear_ed25519_host_key ] && [ -x /usr/bin/dropbearkey ]; then
+        _hk_pub=$(dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key 2>/dev/null | grep '^ssh-ed25519 ' || true)
+        [ -n "${_hk_pub}" ] && log "dropbear hostkey: ${_hk_pub}"
+    fi
+    dropbear -R -F -E -b /etc/issue -P /run/dropbear.pid \
+             -p "$RESCUE_NCM_ADDR:$RESCUE_SSH_PORT" \
+             -p "$RESCUE_RNDIS_ADDR:$RESCUE_SSH_PORT" \
+             >> /run/dropbear.log 2>&1 &
+    DROPBEAR_PID=$!
+}
+
+telnet_armed() {
+    [ "$RESCUE_ENABLE_TELNET" = "1" ] && [ -f /etc/enable-telnet ]
+}
+
+start_telnetd() {
+    telnetd -F -f /etc/issue -l /bin/sh \
+            -b "$RESCUE_NCM_ADDR:$RESCUE_TELNET_PORT" \
+            >> /run/telnetd.log 2>&1 &
+    TELNETD_PID=$!
+}
+
+GADGET_STATUS=1
+if p3s_gadget_setup; then
+    GADGET_STATUS=0
+else
+    GADGET_STATUS=$?
+fi
 
 case "${GADGET_STATUS}" in
 0)
-    setup_gadget_services
+    for _pair in "${P3S_NCM_IF}:${RESCUE_NCM_ADDR}" \
+                 "${P3S_RNDIS_IF}:${RESCUE_RNDIS_ADDR}"; do
+        _if="${_pair%%:*}"
+        _addr="${_pair#*:}"
+        [ -n "${_if}" ] || continue
+        ip addr add "$_addr/$RESCUE_PREFIX" dev "$_if" 2> /dev/null || \
+            log "ip addr add $_addr on $_if failed"
+        ip link set "$_if" up 2> /dev/null || \
+            log "ip link up $_if failed"
+    done
+    if [ -n "${P3S_NCM_IF}" ] || [ -n "${P3S_RNDIS_IF}" ]; then
+        log "addresses: ncm=${P3S_NCM_IF:-none}=$RESCUE_NCM_ADDR rndis=${P3S_RNDIS_IF:-none}=$RESCUE_RNDIS_ADDR"
+    else
+        log "gadget bound without networking (ACM console only)"
+    fi
+
+    if [ -n "${P3S_NCM_IF}" ] || [ -n "${P3S_RNDIS_IF}" ]; then
+        RESCUE_KEYS=""
+        if [ -s /home/rescue/.ssh/authorized_keys ]; then
+            chmod 0700 /home/rescue/.ssh
+            chmod 0600 /home/rescue/.ssh/authorized_keys
+            RESCUE_KEYS="${RESCUE_KEYS} /home/rescue/.ssh/authorized_keys"
+        fi
+        if [ -s /root/.ssh/authorized_keys ]; then
+            chmod 0700 /root/.ssh
+            chmod 0600 /root/.ssh/authorized_keys
+            RESCUE_KEYS="${RESCUE_KEYS} /root/.ssh/authorized_keys"
+        fi
+        if [ -n "${RESCUE_KEYS}" ]; then
+            mkdir -p /etc/dropbear
+            start_dropbear
+            log "dropbear up on $RESCUE_NCM_ADDR:$RESCUE_SSH_PORT and $RESCUE_RNDIS_ADDR:$RESCUE_SSH_PORT (pubkey only)"
+        else
+            log "no authorized_keys for rescue or root: dropbear NOT started"
+        fi
+    fi
     ;;
 2)
-    log "USB stage 2: no UDC present - will keep retrying in PID 1 loop"
+    log "USB stage 2: no UDC present - NOTHING enumerated"
     ;;
 3)
-    log "USB stage 3: UDC present but initial bind attempts failed - will keep retrying in PID 1 loop"
+    log "USB stage 3: UDC present but every bind attempt failed"
     ;;
 *)
-    log "USB stage ${GADGET_STATUS}: gadget setup failed before bind - will keep retrying in PID 1 loop"
+    log "USB stage ${GADGET_STATUS}: gadget setup failed before bind"
     ;;
 esac
 
 BLOCKMAP_MAPPED=0
-if [ -x /usr/sbin/p3s-blockmap ]; then
-    p3s-blockmap >/dev/kmsg 2>&1 || true
-    [ -e /dev/block/by-name/boot ] && BLOCKMAP_MAPPED=1
-fi
+BOOT_MODE="rescue"
 
-mode=$(RESCUE_MENU_TIMEOUT="${RESCUE_MENU_TIMEOUT:-5}" rescue-menu 2>>/dev/kmsg)
-if [ "$mode" = "telnet" ] || [ -f /etc/enable-telnet ]; then
-    : > /etc/enable-telnet
-    RESCUE_ENABLE_TELNET=1
-    log "boot menu: telnet mode selected (USB-only)"
-fi
+boot_menu() {
+    if [ -f /etc/enable-telnet ]; then
+        RESCUE_ENABLE_TELNET=1
+        BOOT_MODE="telnet"
+        log "boot menu: telnet already armed (rescue-telnet arm); keeping it armed"
+        return 0
+    fi
+    if [ -f /run/go-rootfs ]; then
+        rm -f /run/go-rootfs
+        BOOT_MODE="rootfs"
+        log "boot menu: /run/go-rootfs trigger present; rootfs mode selected"
+        return 0
+    fi
+    BOOT_MODE=$(RESCUE_MENU_TIMEOUT="${RESCUE_MENU_TIMEOUT:-5}" rescue-menu 2>>/dev/kmsg || echo "rootfs")
+    case "${BOOT_MODE}" in
+        telnet)
+            : > /etc/enable-telnet
+            RESCUE_ENABLE_TELNET=1
+            log "boot menu: telnet mode selected (USB-only)"
+            ;;
+        rescue)
+            log "boot menu: rescue mode selected (stay in initramfs)"
+            ;;
+        *)
+            BOOT_MODE="rootfs"
+            log "boot menu: rootfs mode selected (default); will try switch_root after UFS probe"
+            ;;
+    esac
+}
+boot_menu
 
 if telnet_armed; then
     start_telnetd
     log "telnetd up on $RESCUE_NCM_ADDR:$RESCUE_TELNET_PORT (DEBUG MODE, unauthenticated)"
 else
-    log "telnetd disabled (opt in via vol-down/serial 'telnet' or rescue-telnet arm)"
+    log "telnetd disabled (opt in via serial 'telnet' or rescue-telnet arm)"
 fi
 
+spawn_console_shell() {
+    setsid cttyhack sh < /dev/console > /dev/console 2>&1 &
+    CONSOLE_PID=$!
+}
 spawn_console_shell
-[ "${GADGET_STATUS}" = "0" ] && spawn_acm_shell
+
+ACM_SHELL_PID=""
+spawn_acm_shell() {
+    [ -c /dev/ttyGS0 ] || return 0
+    setsid cttyhack sh < /dev/ttyGS0 > /dev/ttyGS0 2>&1 &
+    ACM_SHELL_PID=$!
+}
+spawn_acm_shell
+
+if [ "${GADGET_STATUS}" = "0" ]; then
+    load_ufs_modules || true
+    if [ -x /usr/sbin/p3s-blockmap ] && [ -d /sys/class/block/sda ]; then
+        p3s-blockmap >/dev/kmsg 2>&1 || true
+        [ -e /dev/block/by-name/boot ] && BLOCKMAP_MAPPED=1
+    fi
+fi
+
+# Post-USB-SSH bounded activation of Exynos2100 PCIe0 stages (issue #52).
+# Opt-in via RESCUE_PCIE_AUTO="1" in /etc/rescue.conf; USB gadget and dropbear
+# SSH are already up, so any PCIe failure stops visibly without losing SSH.
+if [ "${RESCUE_PCIE_AUTO:-0}" = "1" ] && [ -x /usr/sbin/p3s-pcie-init ]; then
+    log "pcie: starting post-USB-SSH PCIe0 activation (target=${RESCUE_PCIE_TARGET:-6}, timeout=${RESCUE_PCIE_TIMEOUT:-15}s)"
+    if timeout "${RESCUE_PCIE_TIMEOUT:-15}" /usr/sbin/p3s-pcie-init --target "${RESCUE_PCIE_TARGET:-6}"; then
+        log "pcie: post-USB-SSH PCIe0 activation succeeded"
+    else
+        _pcie_rc=$?
+        log "pcie: post-USB-SSH PCIe0 activation failed (rc=${_pcie_rc}); rescue USB/SSH unaffected"
+    fi
+else
+    log "pcie: automatic post-USB-SSH activation skipped (RESCUE_PCIE_AUTO=${RESCUE_PCIE_AUTO:-0}; run p3s-pcie-init post-SSH)"
+fi
+
+# Post-USB-SSH bounded activation of Exynos2100 Mali-G78 Panfrost stages (#13).
+# Opt-in via RESCUE_GPU_AUTO="1" in /etc/rescue.conf; USB gadget and dropbear
+# SSH are already up, so any GPU failure stops visibly without losing SSH.
+if [ "${RESCUE_GPU_AUTO:-0}" = "1" ] && [ -x /usr/sbin/p3s-gpu-init ]; then
+    log "gpu: starting post-USB-SSH Panfrost activation (target=${RESCUE_GPU_TARGET:-4}, timeout=${RESCUE_GPU_TIMEOUT:-15}s)"
+    if timeout "${RESCUE_GPU_TIMEOUT:-15}" /usr/sbin/p3s-gpu-init --target "${RESCUE_GPU_TARGET:-4}"; then
+        log "gpu: post-USB-SSH Panfrost activation succeeded"
+    else
+        _gpu_rc=$?
+        log "gpu: post-USB-SSH Panfrost activation failed (rc=${_gpu_rc}); rescue USB/SSH unaffected"
+    fi
+else
+    log "gpu: automatic post-USB-SSH activation skipped (RESCUE_GPU_AUTO=${RESCUE_GPU_AUTO:-0}; run p3s-gpu-init post-SSH)"
+fi
+
+if [ "${BOOT_MODE}" = "rootfs" ] || [ -f /run/go-rootfs ]; then
+    rm -f /run/go-rootfs
+    try_switch_root || true
+fi
 
 log "init done, entering PID 1 supervision loop"
 
-P3S_UDC_TRIES=1
-P3S_BIND_TRIES=1
-P3S_QUIET_RETRY=1
-
 while :; do
+    if [ -f /run/go-rootfs ]; then
+        log "supervision: /run/go-rootfs trigger detected; attempting switch_root"
+        rm -f /run/go-rootfs
+        try_switch_root || true
+    fi
     if [ -n "$CONSOLE_PID" ] && ! kill -0 "$CONSOLE_PID" 2>/dev/null; then
         log "console shell exited; respawning"
         spawn_console_shell
     fi
 
-    supervise_gadget_step
+    if [ -n "$ACM_SHELL_PID" ]; then
+        if ! kill -0 "$ACM_SHELL_PID" 2>/dev/null; then
+            log "ACM ttyGS0 shell exited; respawning"
+            spawn_acm_shell
+        fi
+    else
+        spawn_acm_shell
+    fi
+
+    if [ -n "$DROPBEAR_PID" ] && ! kill -0 "$DROPBEAR_PID" 2>/dev/null; then
+        log "dropbear exited; restarting"
+        start_dropbear
+    fi
+
+    if [ "${GADGET_STATUS}" = "0" ]; then
+        for _pair in "${P3S_NCM_IF}:${RESCUE_NCM_ADDR}" \
+                     "${P3S_RNDIS_IF}:${RESCUE_RNDIS_ADDR}"; do
+            _if="${_pair%%:*}"
+            _addr="${_pair#*:}"
+            [ -n "${_if}" ] && [ -d "/sys/class/net/${_if}" ] || continue
+            if ! ip addr show dev "${_if}" 2>/dev/null | grep -q " ${_addr}/"; then
+                ip addr add "${_addr}/${RESCUE_PREFIX}" dev "${_if}" 2>/dev/null || true
+                ip link set "${_if}" up 2>/dev/null || true
+            fi
+        done
+        if [ "${UFS_MODULES_LOADED}" = "0" ]; then
+            load_ufs_modules || true
+        fi
+    fi
 
     if [ -n "$TELNETD_PID" ] && ! kill -0 "$TELNETD_PID" 2>/dev/null; then
         if telnet_armed; then
@@ -263,7 +584,7 @@ while :; do
     if [ "${BLOCKMAP_MAPPED}" = "0" ] && [ -x /usr/sbin/p3s-blockmap ] \
        && [ -d /sys/class/block/sda ]; then
         p3s-blockmap >/dev/kmsg 2>&1 || true
-        BLOCKMAP_MAPPED=1
+        [ -e /dev/block/by-name/boot ] && BLOCKMAP_MAPPED=1
     fi
 
     sleep 1

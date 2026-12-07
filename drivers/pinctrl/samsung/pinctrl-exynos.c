@@ -296,6 +296,30 @@ static void exynos_irq_release_resources(struct irq_data *irqd)
 	gpiochip_unlock_as_irq(&bank->gpio_chip, irqd->hwirq);
 }
 
+static int exynos_irq_get_irqchip_state(struct irq_data *irqd,
+					enum irqchip_irq_state which,
+					bool *state)
+{
+	struct samsung_pin_bank *bank = irq_data_get_irq_chip_data(irqd);
+	const struct samsung_pin_bank_type *bank_type = bank->type;
+	u32 data;
+	int ret;
+
+	if (which != IRQCHIP_STATE_LINE_LEVEL)
+		return -EINVAL;
+
+	ret = clk_enable(bank->drvdata->pclk);
+	if (ret)
+		return ret;
+
+	data = readl(bank->pctl_base + bank->pctl_offset +
+		     bank_type->reg_offset[PINCFG_TYPE_DAT]);
+	*state = !!(data & BIT(irqd->hwirq));
+
+	clk_disable(bank->drvdata->pclk);
+	return 0;
+}
+
 /*
  * irq_chip for gpio interrupts.
  */
@@ -307,6 +331,7 @@ static const struct exynos_irq_chip exynos_gpio_irq_chip __initconst = {
 		.irq_ack = exynos_irq_ack,
 		.irq_set_type = exynos_irq_set_type,
 		.irq_set_affinity = exynos_irq_set_affinity,
+		.irq_get_irqchip_state = exynos_irq_get_irqchip_state,
 		.irq_request_resources = exynos_irq_request_resources,
 		.irq_release_resources = exynos_irq_release_resources,
 	},
@@ -627,6 +652,7 @@ static const struct exynos_irq_chip exynos7_wkup_irq_chip __initconst = {
 		.irq_ack = exynos_irq_ack,
 		.irq_set_type = exynos_irq_set_type,
 		.irq_set_wake = exynos_wkup_irq_set_wake,
+		.irq_get_irqchip_state = exynos_irq_get_irqchip_state,
 		.irq_request_resources = exynos_irq_request_resources,
 		.irq_release_resources = exynos_irq_release_resources,
 	},

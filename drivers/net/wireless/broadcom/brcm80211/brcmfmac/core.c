@@ -37,6 +37,7 @@
 #define	RXS_PBPRES				BIT(2)
 
 #define	D11_PHY_HDR_LEN				6
+#define	BRCMF_TX_MIN_HEADROOM			78
 
 struct d11rxhdr_le {
 	__le16 RxFrameSize;
@@ -298,6 +299,7 @@ static netdev_tx_t brcmf_netdev_start_xmit(struct sk_buff *skb,
 	struct brcmf_pub *drvr = ifp->drvr;
 	struct ethhdr *eh;
 	int head_delta;
+	unsigned int min_headroom;
 	unsigned int tx_bytes = skb->len;
 
 	brcmf_dbg(DATA, "Enter, bsscfgidx=%d\n", ifp->bsscfgidx);
@@ -308,6 +310,19 @@ static netdev_tx_t brcmf_netdev_start_xmit(struct sk_buff *skb,
 		netif_stop_queue(ndev);
 		dev_kfree_skb(skb);
 		ret = -ENODEV;
+		goto done;
+	}
+
+	/* Drop TX frames while disconnected so no H2D flowring is created
+	 * before link-up (e.g. IPv6 MLD/RS on IFF_UP).
+	 */
+	if ((READ_ONCE(ifp->netif_stop) & BRCMF_NETIF_STOP_REASON_DISCONNECTED) ||
+	    !netif_carrier_ok(ndev)) {
+		brcmf_dbg(DATA, "xmit rejected disconnected (stop=0x%x)\n",
+			  READ_ONCE(ifp->netif_stop));
+		netif_stop_queue(ndev);
+		dev_kfree_skb_any(skb);
+		ret = -ENETDOWN;
 		goto done;
 	}
 
@@ -329,8 +344,10 @@ static netdev_tx_t brcmf_netdev_start_xmit(struct sk_buff *skb,
 	}
 
 	/* Make sure there's enough writeable headroom */
-	if (skb_headroom(skb) < drvr->hdrlen || skb_header_cloned(skb)) {
-		head_delta = max_t(int, drvr->hdrlen - skb_headroom(skb), 0);
+	min_headroom = max_t(unsigned int, drvr->hdrlen,
+			     ndev->needed_headroom);
+	if (skb_headroom(skb) < min_headroom || skb_header_cloned(skb)) {
+		head_delta = max_t(int, min_headroom - skb_headroom(skb), 0);
 
 		brcmf_dbg(INFO, "%s: %s headroom\n", brcmf_ifname(ifp),
 			  head_delta ? "insufficient" : "unmodifiable");
@@ -629,8 +646,8 @@ static int brcmf_netdev_open(struct net_device *ndev)
 		return -EIO;
 	}
 
-	/* Clear, carrier, set when connected or AP mode. */
-	netif_carrier_off(ndev);
+	/* Clear carrier and stop TX queue until connected or AP mode. */
+	brcmf_net_setcarrier(ifp, false);
 	return 0;
 }
 
@@ -655,7 +672,8 @@ int brcmf_net_attach(struct brcmf_if *ifp, bool locked)
 	/* set appropriate operations */
 	ndev->netdev_ops = &brcmf_netdev_ops_pri;
 
-	ndev->needed_headroom += drvr->hdrlen;
+	ndev->needed_headroom += max_t(unsigned int, drvr->hdrlen,
+				       BRCMF_TX_MIN_HEADROOM);
 	ndev->ethtool_ops = &brcmf_ethtool_ops;
 
 	/* set the mac address & netns */
@@ -674,7 +692,7 @@ int brcmf_net_attach(struct brcmf_if *ifp, bool locked)
 		goto fail;
 	}
 
-	netif_carrier_off(ndev);
+	brcmf_net_setcarrier(ifp, false);
 
 	ndev->priv_destructor = brcmf_cfg80211_free_vif;
 	brcmf_dbg(INFO, "%s: Broadcom Dongle Host Driver\n", ndev->name);
@@ -1186,7 +1204,7 @@ void brcmf_bus_cancel_reset_work(struct brcmf_bus *bus_if)
 {
 	mutex_lock(&bus_if->bus_reset_lock);
 	bus_if->removing = true;
-	if (bus_if->drvr)
+	if (bus_if->drvr && bus_if->drvr->bus_reset.func)
 		cancel_work_sync(&bus_if->drvr->bus_reset);
 	mutex_unlock(&bus_if->bus_reset_lock);
 }

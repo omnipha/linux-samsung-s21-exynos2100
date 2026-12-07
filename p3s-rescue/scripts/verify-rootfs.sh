@@ -1,0 +1,269 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
+#
+# Verify the p3s Debian trixie arm64 + Phosh rootfs image on the build host.
+#
+# Usage:
+#   p3s-rescue/scripts/verify-rootfs.sh [IMAGE_PATH]
+
+set -uo pipefail
+export PATH="/usr/sbin:/sbin:/usr/bin:/bin:${PATH}"
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+RESCUE_DIR=$(cd -- "${SCRIPT_DIR}/.." && pwd)
+IMAGE="${1:-${P3S_ROOTFS_OUTDIR:-/home/gregor/phone-second-life-data/mb011/build}/p3s-root.img}"
+
+if [ -n "${P3S_AUTHORIZED_KEYS:-}" ]; then
+    AUTHKEYS="${P3S_AUTHORIZED_KEYS}"
+elif [ -f "${HOME}/.ssh/authorized_keys" ]; then
+    AUTHKEYS="${HOME}/.ssh/authorized_keys"
+else
+    AUTHKEYS="${HOME}/.ssh/id_ed25519.pub"
+fi
+
+PASS=0
+FAIL=0
+ok()   { echo "PASS: $*"; PASS=$((PASS+1)); }
+bad()  { echo "FAIL: $*"; FAIL=$((FAIL+1)); }
+section() { echo; echo "### $*"; }
+
+section "rootfs builder scripts & userdata identification"
+for f in "${RESCUE_DIR}/scripts/build-rootfs.sh" \
+         "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gadget-init" \
+         "${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata"; do
+    if [ -x "${f}" ]; then ok "executable: ${f##*/}"; else bad "missing/not executable: ${f}"; fi
+done
+if ! grep -qE 'psk=[A-Za-z0-9]{4,}|mindstorms' "${RESCUE_DIR}/scripts/build-rootfs.sh"; then
+    ok "build-rootfs.sh contains zero hardcoded WLAN PSKs/credentials"
+else
+    bad "build-rootfs.sh contains hardcoded WLAN profile or PSK"
+fi
+
+UD_SIM=$(mktemp -d)
+mkdir -p "${UD_SIM}/dev" "${UD_SIM}/sys/class/block/sda34" "${UD_SIM}/sys/class/block/sda13"
+: > "${UD_SIM}/dev/sda34"
+: > "${UD_SIM}/dev/sda13"
+printf 'DEVNAME=sda34\nPARTN=34\nPARTNAME=userdata\nPARTUUID=0fc63daf-8483-4772-8e79-3d69d8477de4\n' > "${UD_SIM}/sys/class/block/sda34/uevent"
+printf 'DEVNAME=sda13\nPARTN=13\nPARTNAME=boot\nPARTUUID=52444e41-494f-2044-626f-6f7400000000\n' > "${UD_SIM}/sys/class/block/sda13/uevent"
+if P3S_DEV_DIR="${UD_SIM}/dev" P3S_SYSFS_DIR="${UD_SIM}/sys" \
+   sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" | grep -q "PARTNAME=userdata PARTUUID=0fc63daf-8483-4772-8e79-3d69d8477de4"; then
+    ok "p3s-find-userdata identifies userdata via PARTNAME + GPT PARTUUID"
+else
+    bad "p3s-find-userdata positive test failed"
+fi
+printf 'DEVNAME=sda34\nPARTN=34\nPARTNAME=userdata\n' > "${UD_SIM}/sys/class/block/sda34/uevent"
+if ! P3S_DEV_DIR="${UD_SIM}/dev" P3S_SYSFS_DIR="${UD_SIM}/sys" \
+     sh "${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata" >/dev/null 2>&1; then
+    ok "p3s-find-userdata rejects entry missing GPT PARTUUID"
+else
+    bad "p3s-find-userdata failed to require GPT PARTUUID"
+fi
+rm -rf "${UD_SIM}"
+
+section "ext4 image metadata"
+if [ -s "${IMAGE}" ]; then
+    ok "exists: ${IMAGE}"
+else
+    bad "missing rootfs image: ${IMAGE}"
+    echo "Summary: ${PASS} passed, ${FAIL} failed"
+    exit 1
+fi
+
+LABEL=$(e2label "${IMAGE}" 2>/dev/null || true)
+if [ "${LABEL}" = "p3s-root" ]; then
+    ok "ext4 label is p3s-root"
+else
+    bad "ext4 label is '${LABEL}', expected p3s-root"
+fi
+
+if e2fsck -n -f "${IMAGE}" >/dev/null 2>&1; then
+    ok "e2fsck -n clean"
+else
+    bad "e2fsck -n reported errors"
+fi
+
+MNT=$(mktemp -d /tmp/p3s-verify-rootfs.XXXXXX)
+cleanup() {
+    if mountpoint -q "${MNT}"; then
+        sudo -n umount -R "${MNT}" >/dev/null 2>&1 || true
+    fi
+    rm -rf "${MNT}"
+}
+trap cleanup EXIT
+
+sudo -n mount -o loop,ro "${IMAGE}" "${MNT}"
+
+section "Debian trixie arm64, user rescue, sudo, key-only SSH"
+if grep -q "13" "${MNT}/etc/debian_version" 2>/dev/null || grep -q "trixie" "${MNT}/etc/os-release" 2>/dev/null; then
+    ok "OS is Debian trixie (13)"
+else
+    bad "unexpected OS version in ${MNT}/etc/os-release"
+fi
+if [ "$(cat "${MNT}/etc/hostname" 2>/dev/null)" = "mb011" ] \
+   && grep -q "^127\.0\.1\.1[[:space:]]\+mb011$" "${MNT}/etc/hosts" \
+   && grep -q "^LABEL=p3s-root " "${MNT}/etc/fstab"; then
+    ok "/etc/hostname=mb011, /etc/hosts=127.0.1.1 mb011, and /etc/fstab mounts LABEL=p3s-root"
+else
+    bad "hostname, hosts, or fstab mismatch"
+fi
+if [ -x "${MNT}/usr/bin/nmcli" ] \
+   && [ ! -e "${MNT}/etc/NetworkManager/system-connections/mindstorms.nmconnection" ]; then
+    ok "NetworkManager installed with zero baked-in WLAN profiles/PSKs"
+else
+    bad "NetworkManager missing or unexpected baked-in WLAN profile present"
+fi
+if grep -q "^rescue:x:1000:1000:" "${MNT}/etc/passwd"; then
+    ok "user rescue has uid/gid 1000"
+else
+    bad "user rescue missing or wrong uid/gid"
+fi
+if [ "$(sudo -n stat -c %a "${MNT}/etc/sudoers.d/90-rescue" 2>/dev/null)" = "440" ] \
+   && sudo -n grep -q "^rescue ALL=(ALL:ALL) NOPASSWD: ALL$" "${MNT}/etc/sudoers.d/90-rescue"; then
+    ok "passwordless sudo (0440) configured for rescue"
+else
+    bad "sudoers.d/90-rescue missing or wrong mode"
+fi
+if sudo -n cmp -s "${AUTHKEYS}" "${MNT}/home/rescue/.ssh/authorized_keys" \
+   && sudo -n cmp -s "${AUTHKEYS}" "${MNT}/root/.ssh/authorized_keys" \
+   && [ "$(sudo -n stat -c %a "${MNT}/home/rescue/.ssh/authorized_keys")" = "600" ] \
+   && [ "$(sudo -n stat -c %a "${MNT}/root/.ssh/authorized_keys")" = "600" ]; then
+    ok "authorized_keys (0600) matches host key for rescue and root"
+else
+    bad "authorized_keys missing or mismatched"
+fi
+if grep -q "^PasswordAuthentication no$" "${MNT}/etc/ssh/sshd_config.d/p3s-rescue.conf" \
+   && grep -q "^PubkeyAuthentication yes$" "${MNT}/etc/ssh/sshd_config.d/p3s-rescue.conf" \
+   && grep -q "^PermitRootLogin prohibit-password$" "${MNT}/etc/ssh/sshd_config.d/p3s-rescue.conf" \
+   && sudo -n test -s "${MNT}/etc/ssh/ssh_host_ed25519_key"; then
+    ok "sshd configured key-only with pre-generated host keys"
+else
+    bad "sshd key-only config or host keys missing"
+fi
+
+section "Phosh, Pixman on simpledrm, greetd autologin, no lockscreen/PIN, USB gadget (#51)"
+for bin in usr/bin/phosh-session usr/bin/phoc usr/bin/squeekboard usr/bin/dconf usr/bin/grim usr/bin/wlr-randr usr/sbin/greetd usr/local/bin/p3s-phosh-session usr/local/bin/p3s-phosh-check; do
+    if [ -x "${MNT}/${bin}" ]; then ok "exists: /${bin}"; else bad "missing: /${bin}"; fi
+done
+if grep -q 'command = "/usr/local/bin/p3s-phosh-session"' "${MNT}/etc/greetd/config.toml" \
+   && grep -q 'user = "rescue"' "${MNT}/etc/greetd/config.toml" \
+   && [ -f "${MNT}/var/lib/systemd/linger/rescue" ] \
+   && grep -q "Conflicts=getty@tty1.service" "${MNT}/etc/systemd/system/greetd.service.d/after-runtime.conf" \
+   && grep -q "systemd-udev-trigger.service" "${MNT}/etc/systemd/system/greetd.service.d/after-runtime.conf" \
+   && grep -q "p3s-decon-unmask.service" "${MNT}/etc/systemd/system/greetd.service.d/after-runtime.conf"; then
+    ok "greetd autologin configured for rescue with linger and udev/decon/runtime ordering"
+else
+    bad "greetd autologin or linger/ordering config invalid"
+fi
+if grep -q '^WLR_RENDERER=pixman$' "${MNT}/etc/environment" \
+   && grep -q '^LIBGL_ALWAYS_SOFTWARE=1$' "${MNT}/etc/environment" \
+   && grep -q '^GSK_RENDERER=cairo$' "${MNT}/etc/environment" \
+   && grep -q '^WLR_RENDERER=pixman$' "${MNT}/etc/environment.d/90-p3s-pixman.conf" \
+   && grep -q '^LIBGL_ALWAYS_SOFTWARE=1$' "${MNT}/etc/environment.d/90-p3s-pixman.conf" \
+   && grep -q '^GSK_RENDERER=cairo$' "${MNT}/etc/environment.d/90-p3s-pixman.conf"; then
+    ok "Pixman/Cairo software environment configured in /etc/environment and /etc/environment.d/"
+else
+    bad "Pixman/Cairo software environment missing in /etc/environment or /etc/environment.d/"
+fi
+if [ -s "${MNT}/etc/dconf/db/local" ] \
+   && grep -q "idle-delay=uint32 0" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
+   && grep -q "idle-dim=false" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
+   && grep -q "sleep-inactive-ac-type='nothing'" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
+   && grep -q "require-unlock=false" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
+   && [ -s "${MNT}/usr/share/backgrounds/gnome/blobs-d.svg" ] \
+   && [ -s "${MNT}/usr/share/backgrounds/gnome/blobs-l.svg" ] \
+   && grep -q "xwayland = false" "${MNT}/etc/phosh/phoc.ini" \
+   && grep -q "mode = 1440x3200" "${MNT}/etc/phosh/phoc.ini" \
+   && grep -q "disable-lock-screen=true" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
+   && grep -q "require-unlock=false" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
+   && grep -q "idle-activation-enabled=false" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
+   && grep -q "Exec=/usr/libexec/phosh --unlocked" "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop" \
+   && grep -q "ExecStart=/usr/libexec/phosh --unlocked" "${MNT}/etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf"; then
+    ok "Phosh configured for 1440x3200, gnome-backgrounds, compiled dconf local db (no-idle/no-dim), and unlocked systemd user service"
+else
+    bad "Phosh mode, backgrounds, dconf db, or unlocked lockscreen override invalid"
+fi
+if command -v qemu-aarch64 >/dev/null 2>&1; then
+    if QEMU_LD_PREFIX="${MNT}" qemu-aarch64 "${MNT}/usr/bin/glib-compile-schemas" --strict --dry-run "${MNT}/usr/share/glib-2.0/schemas" >/dev/null 2>&1; then
+        ok "glib-compile-schemas --strict --dry-run passed under qemu-aarch64"
+    else
+        bad "glib-compile-schemas --strict --dry-run failed"
+    fi
+fi
+PH_SIM=$(mktemp -d)
+mkdir -p "${PH_SIM}/dri" "${PH_SIM}/bin" "${PH_SIM}/run"
+: > "${PH_SIM}/dri/card0"
+cat <<'EOF' > "${PH_SIM}/bin/mock-phosh-session"
+#!/bin/sh
+printf 'WLR_RENDERER=%s\nLIBGL_ALWAYS_SOFTWARE=%s\nGSK_RENDERER=%s\nWLR_RENDER_DRM_DEVICE=%s\nWLR_BACKENDS=%s\nXDG_SESSION_TYPE=%s\n' \
+    "${WLR_RENDERER:-}" "${LIBGL_ALWAYS_SOFTWARE:-}" "${GSK_RENDERER:-}" "${WLR_RENDER_DRM_DEVICE:-}" "${WLR_BACKENDS:-}" "${XDG_SESSION_TYPE:-}" > "${P3S_TEST_ENV_OUT}"
+exit 0
+EOF
+chmod 0755 "${PH_SIM}/bin/mock-phosh-session"
+if P3S_DRM_DIR="${PH_SIM}/dri" \
+   P3S_PHOSH_SESSION_CMD="${PH_SIM}/bin/mock-phosh-session" \
+   P3S_LOGGER_CMD=true P3S_SYSTEMCTL_CMD=true P3S_DBUS_UPDATE_CMD=true P3S_DMESG_CMD=true \
+   P3S_FORCE_FLAG="${PH_SIM}/run/force" P3S_PERSIST_FORCE_FLAG="${PH_SIM}/persist" \
+   P3S_CARD_WAIT_SECS=1 P3S_TEST_ENV_OUT="${PH_SIM}/env.out" \
+   WLR_RENDER_DRM_DEVICE="/dev/dri/renderD128" \
+   sh "${MNT}/usr/local/bin/p3s-phosh-session" >/dev/null 2>&1 \
+   && grep -q '^WLR_RENDERER=pixman$' "${PH_SIM}/env.out" \
+   && grep -q '^LIBGL_ALWAYS_SOFTWARE=1$' "${PH_SIM}/env.out" \
+   && grep -q '^GSK_RENDERER=cairo$' "${PH_SIM}/env.out" \
+   && grep -q '^WLR_RENDER_DRM_DEVICE=$' "${PH_SIM}/env.out" \
+   && grep -q '^WLR_BACKENDS=drm,libinput$' "${PH_SIM}/env.out" \
+   && grep -q '^XDG_SESSION_TYPE=wayland$' "${PH_SIM}/env.out"; then
+    ok "p3s-phosh-session selects Pixman/Cairo on simpledrm card0 when renderD128 is absent"
+else
+    bad "p3s-phosh-session Pixman fallback simulation failed"
+fi
+rm -rf "${PH_SIM}"
+if [ -x "${MNT}/usr/sbin/p3s-gadget-init" ] \
+   && grep -q '172.16.42.2' "${MNT}/usr/sbin/p3s-gadget-init" \
+   && grep -q 'NamePolicy=keep kernel' "${MNT}/etc/systemd/network/10-gadget.link" \
+   && grep -q 'unmanaged-devices=interface-name:ncm\*' "${MNT}/etc/NetworkManager/conf.d/10-unmanaged-usb.conf"; then
+    ok "USB gadget systemd service keeps 172.16.42.2 and kernel names unmanaged by NM"
+else
+    bad "USB gadget systemd integration invalid"
+fi
+if [ -x "${MNT}/usr/sbin/p3s-blockmap" ] \
+   && [ -x "${MNT}/usr/sbin/p3s-flash-boot" ] \
+   && [ -x "${MNT}/usr/sbin/p3s-flash-rootfs" ] \
+   && [ -x "${MNT}/usr/sbin/p3s-ufs-stress" ] \
+   && [ -x "${MNT}/usr/sbin/p3s-reboot-recovery" ] \
+   && [ -x "${MNT}/usr/sbin/p3s-find-userdata" ] \
+   && grep -q 'SYMLINK+="block/by-name/\$env{PARTNAME}"' "${MNT}/etc/udev/rules.d/60-p3s-by-name.rules"; then
+    ok "p3s rescue utilities (incl. 64-bit flash/stress, blockmap, udev by-name rule) installed in rootfs"
+else
+    bad "missing p3s rescue utilities or udev by-name rule in rootfs"
+fi
+if [ -x "${MNT}/usr/sbin/p3s-pcie-init" ] \
+   && [ -r "${MNT}/usr/lib/p3s-pcie.sh" ] \
+   && [ -r "${MNT}/etc/systemd/system/p3s-pcie-wlan.service" ] \
+   && [ -L "${MNT}/etc/systemd/system/multi-user.target.wants/p3s-pcie-wlan.service" ] \
+   && grep -q 'ExecStart=/usr/sbin/p3s-pcie-init --target 7' "${MNT}/etc/systemd/system/p3s-pcie-wlan.service" \
+   && grep -q 'Before=NetworkManager.service' "${MNT}/etc/systemd/system/p3s-pcie-wlan.service"; then
+    ok "p3s-pcie-wlan.service enabled before NetworkManager.service with p3s-pcie-init --target 7 (#52)"
+else
+    bad "p3s-pcie-wlan.service or p3s-pcie-init helper missing/disabled in rootfs"
+fi
+if [ -x "${MNT}/usr/sbin/p3s-gpu-init" ] \
+   && [ -r "${MNT}/usr/lib/p3s-gpu.sh" ] \
+   && [ -x "${MNT}/usr/sbin/p3s-gpu-accept" ] \
+   && [ -f "${MNT}/etc/p3s-gpu-force-pixman" ] \
+   && [ -x "${MNT}/usr/bin/glmark2-es2-wayland" ]; then
+    ok "GPU tools (p3s-gpu-init, p3s-gpu-accept, glmark2-es2-wayland) and /etc/p3s-gpu-force-pixman present"
+else
+    bad "missing GPU tools, glmark2-es2-wayland, or /etc/p3s-gpu-force-pixman in rootfs"
+fi
+if [ -f "${MNT}/opt/mesa-g78/lib/aarch64-linux-gnu/libgallium-25.0.7.so" ]; then
+    if strings "${MNT}/opt/mesa-g78/lib/aarch64-linux-gnu/libgallium-25.0.7.so" | grep -qx 'Mali-G78' \
+       && [ -f "${MNT}/opt/mesa-g78/share/glvnd/egl_vendor.d/50_mesa.json" ]; then
+        ok "/opt/mesa-g78 Mali-G78 driver and EGL vendor JSON installed in rootfs"
+    else
+        bad "/opt/mesa-g78 missing Mali-G78 string or 50_mesa.json"
+    fi
+fi
+
+echo
+echo "Summary: ${PASS} passed, ${FAIL} failed"
+[ "${FAIL}" -eq 0 ]

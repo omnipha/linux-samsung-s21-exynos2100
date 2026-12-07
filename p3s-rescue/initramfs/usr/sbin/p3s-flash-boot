@@ -3,13 +3,14 @@
 #
 # /usr/sbin/p3s-flash-boot <image> <expected-sha256>
 #
-# Safely flash a boot image ONLY to /dev/block/by-name/boot:
-#   1. Rejects anything other than 2 arguments (target is fixed, never recovery).
+# Safely flash a boot image ONLY to /dev/block/by-name/boot (sda13):
+#   1. Rejects anything other than 2 arguments and non-root callers.
 #   2. Verifies image size == 67108864 B and SHA-256 == <expected-sha256> first.
-#   3. Verifies /dev/block/by-name/boot is a symlink whose sysfs uevent
-#      PARTNAME is strictly 'boot' and partition size == image size.
-#   4. Backs up current boot partition to /run/boot-backup.img if RAM allows.
-#   5. Writes image with dd + sync, reads back full size, verifies SHA-256.
+#   3. Verifies /dev/block/by-name/boot resolves to sda13 with sysfs uevent
+#      PARTNAME='boot' and partition size == image size.
+#   4. Backs up current boot partition to /run/boot-backup.img.
+#   5. Writes image with dd conv=fsync + sync, flushes block buffers, and
+#      verifies full-size readback SHA-256.
 
 set -e
 
@@ -18,22 +19,19 @@ if [ "$#" -ne 2 ]; then
     exit 1
 fi
 
+if [ "${P3S_TEST_ALLOW_NONROOT:-0}" != "1" ] && [ "$(id -u)" -ne 0 ]; then
+    echo "FAIL: must run as root (use sudo p3s-flash-boot ...)" >&2
+    exit 1
+fi
+
 IMAGE="$1"
-EXPECTED_SHA256="$(echo "$2" | tr '[:upper:]' '[:lower:]')"
+EXPECTED_SHA256="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
 REQ_SIZE="${P3S_EXPECTED_BOOT_SIZE:-67108864}"
 
-case "${EXPECTED_SHA256}" in
-    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*)
-        if [ "${#EXPECTED_SHA256}" -ne 64 ]; then
-            echo "FAIL: expected sha256 must be 64 hex chars" >&2
-            exit 1
-        fi
-        ;;
-    *)
-        echo "FAIL: invalid expected sha256 '${EXPECTED_SHA256}'" >&2
-        exit 1
-        ;;
-esac
+if ! printf '%s\n' "${EXPECTED_SHA256}" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "FAIL: invalid expected sha256 '${EXPECTED_SHA256}' (must be 64 hex chars)" >&2
+    exit 1
+fi
 
 if [ ! -f "${IMAGE}" ] || [ ! -r "${IMAGE}" ]; then
     echo "FAIL: image '${IMAGE}' not found or unreadable" >&2
@@ -69,6 +67,11 @@ if [ -z "${REAL_DEV}" ] || [ ! -e "${REAL_DEV}" ]; then
 fi
 
 DEVNAME="$(basename "${REAL_DEV}")"
+if [ "${DEVNAME}" != "sda13" ]; then
+    echo "FAIL: refusing target '${DEVNAME}' (by-name/boot must resolve to sda13)" >&2
+    exit 1
+fi
+
 UEVENT="${SYSFS}/class/block/${DEVNAME}/uevent"
 if [ ! -f "${UEVENT}" ]; then
     echo "FAIL: missing uevent '${UEVENT}'" >&2
@@ -76,12 +79,20 @@ if [ ! -f "${UEVENT}" ]; then
 fi
 
 PARTNAME=""
+PARTN=""
 while IFS='=' read -r key val || [ -n "${key}" ]; do
-    [ "${key}" = "PARTNAME" ] && PARTNAME="${val}"
+    case "${key}" in
+        PARTNAME) PARTNAME="${val}" ;;
+        PARTN) PARTN="${val}" ;;
+    esac
 done < "${UEVENT}"
 
 if [ "${PARTNAME}" != "boot" ]; then
     echo "FAIL: refusing target PARTNAME='${PARTNAME}' (must be strictly 'boot')" >&2
+    exit 1
+fi
+if [ -n "${PARTN}" ] && [ "${PARTN}" != "13" ]; then
+    echo "FAIL: refusing target PARTN='${PARTN}' (must be 13)" >&2
     exit 1
 fi
 
@@ -124,14 +135,17 @@ BACKUP_SHA256="$(sha256sum "${BACKUP_FILE}" | awk '{print $1}' | tr '[:upper:]' 
 echo "p3s-flash-boot: backup sha256=${BACKUP_SHA256}"
 
 echo "p3s-flash-boot: writing ${IMAGE} (${IMG_SIZE} B) -> ${REAL_DEV}"
-dd if="${IMAGE}" of="${REAL_DEV}" bs=1M status=none conv=fsync 2>/dev/null \
-    || dd if="${IMAGE}" of="${REAL_DEV}" bs=1M status=none
+dd if="${IMAGE}" of="${REAL_DEV}" bs=1M status=none conv=fsync
 sync
+
+if [ "${P3S_TEST_SKIP_BLOCKDEV:-0}" != "1" ]; then
+    blockdev --flushbufs "${REAL_DEV}"
+fi
 
 READBACK_DEV="${P3S_TEST_READBACK_DEV:-${REAL_DEV}}"
 READBACK_SHA256="$(head -c "${PART_SIZE}" "${READBACK_DEV}" | sha256sum | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
 if [ "${READBACK_SHA256}" != "${EXPECTED_SHA256}" ]; then
-    echo "FAIL: readback sha256 mismatch (got ${READBACK_SHA256}, expected ${EXPECTED_SHA256})" >&2
+    echo "FAIL: readback sha256 mismatch (got ${READBACK_SHA256}, expected ${EXPECTED_SHA256}; backup at ${BACKUP_FILE})" >&2
     exit 1
 fi
 

@@ -2377,6 +2377,261 @@ static void brcmf_set_join_pref(struct brcmf_if *ifp,
 		bphy_err(drvr, "Set join_pref error (%d)\n", err);
 }
 
+/**
+ * brcmf_config_assoc_ies() - push vendor, RSNXE, and WPA/RSN IEs to firmware.
+ * @ifp: interface instance.
+ * @sme: cfg80211 connection parameters.
+ * @clear_wpaie: true when SAE offload clears userspace RSNE.
+ */
+static void brcmf_config_assoc_ies(struct brcmf_if *ifp,
+				   struct cfg80211_connect_params *sme,
+				   bool clear_wpaie)
+{
+	struct brcmf_cfg80211_info *cfg = ifp->drvr->config;
+	struct brcmf_pub *drvr = ifp->drvr;
+	const struct brcmf_tlv *rsn_ie;
+	const struct brcmf_tlv *rsnx_ie;
+	const struct brcmf_vs_tlv *wpa_ie;
+	const void *ie = NULL;
+	u32 ie_len = 0;
+	s32 err;
+
+	err = brcmf_vif_set_mgmt_ie(ifp->vif, BRCMF_VNDR_IE_ASSOCREQ_FLAG,
+				    sme->ie, sme->ie_len);
+	if (err)
+		bphy_err(drvr, "Set Assoc REQ IE Failed\n");
+	else
+		brcmf_dbg(TRACE, "Applied Vndr IEs for Assoc request\n");
+
+	rsnx_ie = brcmf_parse_tlvs((const u8 *)sme->ie, sme->ie_len,
+				   WLAN_EID_RSNX);
+	err = brcmf_fil_iovar_data_set(ifp, "rsnxe", rsnx_ie,
+				       rsnx_ie ? rsnx_ie->len + TLV_HDR_LEN : 0);
+	if (err && err != -EBADE)
+		bphy_err(drvr, "Set RSNXE IE failed (%d)\n", err);
+
+	if (ifp->vif != cfg->p2p.bss_idx[P2PAPI_BSSCFG_PRIMARY].vif)
+		return;
+
+	if (!clear_wpaie) {
+		wpa_ie = brcmf_find_wpaie((u8 *)sme->ie, sme->ie_len);
+		if (wpa_ie) {
+			ie = wpa_ie;
+			ie_len = wpa_ie->len + TLV_HDR_LEN;
+		} else {
+			rsn_ie = brcmf_parse_tlvs((const u8 *)sme->ie,
+						  sme->ie_len, WLAN_EID_RSN);
+			if (rsn_ie) {
+				ie = rsn_ie;
+				ie_len = rsn_ie->len + TLV_HDR_LEN;
+			}
+		}
+	}
+
+	err = brcmf_fil_iovar_data_set(ifp, "wpaie", ie, ie_len);
+	if (err)
+		bphy_err(drvr, "Set wpaie failed (%d, len=%u)\n", err, ie_len);
+}
+
+/**
+ * brcmf_fill_join_scan() - populate extjoin scan parameters.
+ * @scan_le: firmware scan parameter block.
+ * @has_channel: true when target channel is known.
+ */
+static void brcmf_fill_join_scan(struct brcmf_join_scan_params_le *scan_le,
+				 bool has_channel)
+{
+	scan_le->scan_type = -1;
+	scan_le->home_time = cpu_to_le32(-1);
+	if (has_channel) {
+		scan_le->active_time =
+			cpu_to_le32(BRCMF_SCAN_JOIN_ACTIVE_DWELL_TIME_MS);
+		scan_le->passive_time =
+			cpu_to_le32(BRCMF_SCAN_JOIN_PASSIVE_DWELL_TIME_MS);
+		scan_le->nprobes =
+			cpu_to_le32(BRCMF_SCAN_JOIN_ACTIVE_DWELL_TIME_MS /
+				    BRCMF_SCAN_JOIN_PROBE_INTERVAL_MS);
+	} else {
+		scan_le->active_time = cpu_to_le32(-1);
+		scan_le->passive_time = cpu_to_le32(-1);
+		scan_le->nprobes = cpu_to_le32(-1);
+	}
+}
+
+/**
+ * brcmf_use_join_v1() - check whether firmware uses v1 join/assoc structs.
+ * @drvr: driver public context with WLC major/minor version.
+ */
+static bool brcmf_use_join_v1(const struct brcmf_pub *drvr)
+{
+	u16 maj = drvr->wlc_ver_major;
+	u16 min = drvr->wlc_ver_minor;
+
+	return maj >= BRCMF_MIN_JOINEXT_V1_FW_MAJOR ||
+	       (maj == BRCMF_MIN_JOINEXT_V1_BR2_FW_MAJOR &&
+		min >= BRCMF_MIN_JOINEXT_V1_BR2_FW_MINOR) ||
+	       (maj == BRCMF_MIN_JOINEXT_V1_BR1_FW_MAJOR &&
+		(min == BRCMF_MIN_JOINEXT_V1_BR1_FW_MINOR_2 ||
+		 min == BRCMF_MIN_JOINEXT_V1_BR1_FW_MINOR_4));
+}
+
+/**
+ * brcmf_fill_assoc_fields() - populate shared v0/v1 SSID and assoc fields.
+ * @sme: cfg80211 connection parameters.
+ * @ssid_len: clamped SSID length.
+ * @chanspec: target chanspec when channel is known.
+ * @has_channel: true when target channel is set.
+ * @ssid_le: destination SSID block.
+ * @bssid: destination BSSID buffer.
+ * @chanspec_num: destination chanspec count field.
+ * @chanspec0: destination first chanspec entry.
+ */
+static void brcmf_fill_assoc_fields(struct cfg80211_connect_params *sme,
+				    u32 ssid_len, u16 chanspec,
+				    bool has_channel,
+				    struct brcmf_ssid_le *ssid_le,
+				    u8 *bssid, __le32 *chanspec_num,
+				    __le16 *chanspec0)
+{
+	ssid_le->SSID_len = cpu_to_le32(ssid_len);
+	memcpy(ssid_le->SSID, sme->ssid, ssid_len);
+	if (sme->bssid)
+		memcpy(bssid, sme->bssid, ETH_ALEN);
+	else
+		eth_broadcast_addr(bssid);
+	if (has_channel) {
+		*chanspec_num = cpu_to_le32(1);
+		*chanspec0 = cpu_to_le16(chanspec);
+	}
+}
+
+/**
+ * brcmf_send_extjoin() - issue v1 or v0 "join" bsscfg IOVAR matching WLC ver.
+ * @ifp: interface instance.
+ * @sme: cfg80211 connection parameters.
+ * @ssid_len: clamped SSID length.
+ * @chanspec: target chanspec when channel is known.
+ * @has_channel: true when target channel is set.
+ * @hint_bssid: true when bssid came from bssid_hint.
+ */
+static s32 brcmf_send_extjoin(struct brcmf_if *ifp,
+			      struct cfg80211_connect_params *sme,
+			      u32 ssid_len, u16 chanspec,
+			      bool has_channel, bool hint_bssid)
+{
+	struct brcmf_pub *drvr = ifp->drvr;
+	bool use_v1 = brcmf_use_join_v1(drvr);
+	void *buf;
+	size_t join_params_size;
+	s32 err;
+
+	brcmf_dbg(CONN, "extjoin v%d (wlc_ver %u.%u)\n",
+		  use_v1 ? 1 : 0, drvr->wlc_ver_major, drvr->wlc_ver_minor);
+
+	if (use_v1) {
+		struct brcmf_ext_join_params_v1_le *p1;
+
+		join_params_size =
+			offsetof(struct brcmf_ext_join_params_v1_le, assoc_le) +
+			offsetof(struct brcmf_assoc_params_v1_le, chanspec_list);
+		if (has_channel)
+			join_params_size += sizeof(__le16);
+		p1 = kzalloc_obj(*p1);
+		if (!p1)
+			return -ENOMEM;
+
+		if (hint_bssid)
+			p1->assoc_le.flags =
+				cpu_to_le16(BRCMF_ASSOC_HINT_BSSID_PRESENT);
+		brcmf_fill_join_scan(&p1->scan_le, has_channel);
+		brcmf_fill_assoc_fields(sme, ssid_len, chanspec, has_channel,
+					&p1->ssid_le, p1->assoc_le.bssid,
+					&p1->assoc_le.chanspec_num,
+					&p1->assoc_le.chanspec_list[0]);
+		buf = p1;
+	} else {
+		struct brcmf_ext_join_params_le *p0;
+
+		join_params_size =
+			offsetof(struct brcmf_ext_join_params_le, assoc_le) +
+			offsetof(struct brcmf_assoc_params_le, chanspec_list);
+		if (has_channel)
+			join_params_size += sizeof(u16);
+		p0 = kzalloc_obj(*p0);
+		if (!p0)
+			return -ENOMEM;
+
+		brcmf_fill_join_scan(&p0->scan_le, has_channel);
+		brcmf_fill_assoc_fields(sme, ssid_len, chanspec, has_channel,
+					&p0->ssid_le, p0->assoc_le.bssid,
+					&p0->assoc_le.chanspec_num,
+					&p0->assoc_le.chanspec_list[0]);
+		buf = p0;
+	}
+
+	err = brcmf_fil_bsscfg_data_set(ifp, "join", buf, join_params_size);
+	kfree(buf);
+	if (err)
+		bphy_err(drvr, "join v%d failed (%d)\n", use_v1 ? 1 : 0, err);
+	return err;
+}
+
+/**
+ * brcmf_send_set_ssid() - issue v1 or v0 BRCMF_C_SET_SSID fallback ioctl.
+ * @ifp: interface instance.
+ * @sme: cfg80211 connection parameters.
+ * @ssid_len: clamped SSID length.
+ * @chanspec: target chanspec when channel is known.
+ * @has_channel: true when target channel is set.
+ * @hint_bssid: true when bssid came from bssid_hint.
+ */
+static s32 brcmf_send_set_ssid(struct brcmf_if *ifp,
+			       struct cfg80211_connect_params *sme,
+			       u32 ssid_len, u16 chanspec,
+			       bool has_channel, bool hint_bssid)
+{
+	struct brcmf_pub *drvr = ifp->drvr;
+	bool use_v1 = brcmf_use_join_v1(drvr);
+	size_t join_params_size;
+	s32 err;
+
+	if (use_v1) {
+		struct brcmf_join_params_v1 join_v1 = {};
+
+		if (hint_bssid)
+			join_v1.params_le.flags =
+				cpu_to_le16(BRCMF_ASSOC_HINT_BSSID_PRESENT);
+		brcmf_fill_assoc_fields(sme, ssid_len, chanspec, has_channel,
+					&join_v1.ssid_le,
+					join_v1.params_le.bssid,
+					&join_v1.params_le.chanspec_num,
+					&join_v1.params_le.chanspec_list[0]);
+		join_params_size = has_channel ? sizeof(join_v1) :
+			offsetof(struct brcmf_join_params_v1, params_le) +
+			offsetof(struct brcmf_assoc_params_v1_le,
+				 chanspec_list);
+		err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_SSID,
+					     &join_v1, join_params_size);
+	} else {
+		struct brcmf_join_params join_v0 = {};
+
+		brcmf_fill_assoc_fields(sme, ssid_len, chanspec, has_channel,
+					&join_v0.ssid_le,
+					join_v0.params_le.bssid,
+					&join_v0.params_le.chanspec_num,
+					&join_v0.params_le.chanspec_list[0]);
+		join_params_size = has_channel ?
+			sizeof(join_v0) : sizeof(join_v0.ssid_le);
+		err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_SSID,
+					     &join_v0, join_params_size);
+	}
+
+	if (err)
+		bphy_err(drvr, "BRCMF_C_SET_SSID v%d failed (%d)\n",
+			 use_v1 ? 1 : 0, err);
+	return err;
+}
+
 static s32
 brcmf_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
 		       struct cfg80211_connect_params *sme)
@@ -2386,13 +2641,8 @@ brcmf_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
 	struct brcmf_cfg80211_profile *profile = &ifp->vif->profile;
 	struct ieee80211_channel *chan = sme->channel;
 	struct brcmf_pub *drvr = ifp->drvr;
-	struct brcmf_join_params join_params;
-	size_t join_params_size;
-	const struct brcmf_tlv *rsn_ie;
-	const struct brcmf_vs_tlv *wpa_ie;
-	const void *ie;
-	u32 ie_len;
-	struct brcmf_ext_join_params_le *ext_join_params;
+	bool hint_bssid = false;
+	bool clear_wpaie = false;
 	u16 chanspec;
 	s32 err = 0;
 	u32 ssid_len;
@@ -2409,37 +2659,11 @@ brcmf_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
 	if (sme->channel_hint)
 		chan = sme->channel_hint;
 
+	if (!sme->bssid && sme->bssid_hint &&
+	    !is_broadcast_ether_addr(sme->bssid_hint))
+		hint_bssid = true;
 	if (sme->bssid_hint)
 		sme->bssid = sme->bssid_hint;
-
-	if (ifp->vif == cfg->p2p.bss_idx[P2PAPI_BSSCFG_PRIMARY].vif) {
-		/* A normal (non P2P) connection request setup. */
-		ie = NULL;
-		ie_len = 0;
-		/* find the WPA_IE */
-		wpa_ie = brcmf_find_wpaie((u8 *)sme->ie, sme->ie_len);
-		if (wpa_ie) {
-			ie = wpa_ie;
-			ie_len = wpa_ie->len + TLV_HDR_LEN;
-		} else {
-			/* find the RSN_IE */
-			rsn_ie = brcmf_parse_tlvs((const u8 *)sme->ie,
-						  sme->ie_len,
-						  WLAN_EID_RSN);
-			if (rsn_ie) {
-				ie = rsn_ie;
-				ie_len = rsn_ie->len + TLV_HDR_LEN;
-			}
-		}
-		brcmf_fil_iovar_data_set(ifp, "wpaie", ie, ie_len);
-	}
-
-	err = brcmf_vif_set_mgmt_ie(ifp->vif, BRCMF_VNDR_IE_ASSOCREQ_FLAG,
-				    sme->ie, sme->ie_len);
-	if (err)
-		bphy_err(drvr, "Set Assoc REQ IE Failed\n");
-	else
-		brcmf_dbg(TRACE, "Applied Vndr IEs for Assoc request\n");
 
 	set_bit(BRCMF_VIF_STATUS_CONNECTING, &ifp->vif->sme_state);
 
@@ -2456,6 +2680,10 @@ brcmf_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
 
 	brcmf_dbg(INFO, "ie (%p), ie_len (%zd)\n", sme->ie, sme->ie_len);
 
+	/* Program security mode/auth/cipher/key_mgmt before association IEs,
+	 * matching Samsung bcmdhd wl_cfg80211_connect() order so wsec/wpa_auth
+	 * updates do not invalidate or miss RSN/WPA IEs.
+	 */
 	err = brcmf_set_wpa_version(ndev, sme);
 	if (err) {
 		bphy_err(drvr, "wl_set_wpa_version failed (%d)\n", err);
@@ -2518,11 +2746,7 @@ brcmf_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
 		else if (profile->use_fwsup == BRCMF_PROFILE_FWSUP_SAE &&
 			 sme->crypto.sae_pwd &&
 			 brcmf_feat_is_enabled(ifp, BRCMF_FEAT_SAE)) {
-			/* clean up user-space RSNE */
-			if (brcmf_fil_iovar_data_set(ifp, "wpaie", NULL, 0)) {
-				bphy_err(drvr, "failed to clean up user-space RSNE\n");
-				goto done;
-			}
+			clear_wpaie = true;
 			err = brcmf_fwvid_set_sae_password(ifp, &sme->crypto);
 			if (!err && sme->crypto.psk)
 				err = brcmf_set_pmk(ifp, sme->crypto.psk,
@@ -2530,91 +2754,28 @@ brcmf_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
 		}
 		if (err)
 			goto done;
+	} else if (drvr->bus_if->chip == BRCM_CC_4389_CHIP_ID) {
+		(void)brcmf_fil_iovar_int_set(ifp, "sup_wpa", 0);
 	}
-	/* Join with specific BSSID and cached SSID
-	 * If SSID is zero join based on BSSID only
-	 */
-	join_params_size = offsetof(struct brcmf_ext_join_params_le, assoc_le) +
-		offsetof(struct brcmf_assoc_params_le, chanspec_list);
-	if (cfg->channel)
-		join_params_size += sizeof(u16);
-	ext_join_params = kzalloc_obj(*ext_join_params);
-	if (ext_join_params == NULL) {
-		err = -ENOMEM;
-		goto done;
-	}
+
+	brcmf_config_assoc_ies(ifp, sme, clear_wpaie);
+
 	ssid_len = min_t(u32, sme->ssid_len, IEEE80211_MAX_SSID_LEN);
-	ext_join_params->ssid_le.SSID_len = cpu_to_le32(ssid_len);
-	memcpy(&ext_join_params->ssid_le.SSID, sme->ssid, ssid_len);
 	if (ssid_len < IEEE80211_MAX_SSID_LEN)
-		brcmf_dbg(CONN, "SSID \"%s\", len (%d)\n",
-			  ext_join_params->ssid_le.SSID, ssid_len);
-
-	/* Set up join scan parameters */
-	ext_join_params->scan_le.scan_type = -1;
-	ext_join_params->scan_le.home_time = cpu_to_le32(-1);
-
-	if (sme->bssid)
-		memcpy(&ext_join_params->assoc_le.bssid, sme->bssid, ETH_ALEN);
-	else
-		eth_broadcast_addr(ext_join_params->assoc_le.bssid);
-
-	if (cfg->channel) {
-		ext_join_params->assoc_le.chanspec_num = cpu_to_le32(1);
-
-		ext_join_params->assoc_le.chanspec_list[0] =
-			cpu_to_le16(chanspec);
-		/* Increase dwell time to receive probe response or detect
-		 * beacon from target AP at a noisy air only during connect
-		 * command.
-		 */
-		ext_join_params->scan_le.active_time =
-			cpu_to_le32(BRCMF_SCAN_JOIN_ACTIVE_DWELL_TIME_MS);
-		ext_join_params->scan_le.passive_time =
-			cpu_to_le32(BRCMF_SCAN_JOIN_PASSIVE_DWELL_TIME_MS);
-		/* To sync with presence period of VSDB GO send probe request
-		 * more frequently. Probe request will be stopped when it gets
-		 * probe response from target AP/GO.
-		 */
-		ext_join_params->scan_le.nprobes =
-			cpu_to_le32(BRCMF_SCAN_JOIN_ACTIVE_DWELL_TIME_MS /
-				    BRCMF_SCAN_JOIN_PROBE_INTERVAL_MS);
-	} else {
-		ext_join_params->scan_le.active_time = cpu_to_le32(-1);
-		ext_join_params->scan_le.passive_time = cpu_to_le32(-1);
-		ext_join_params->scan_le.nprobes = cpu_to_le32(-1);
-	}
+		brcmf_dbg(CONN, "SSID \"%.*s\", len (%d)\n",
+			  ssid_len, sme->ssid, ssid_len);
 
 	brcmf_set_join_pref(ifp, &sme->bss_select);
 
-	err  = brcmf_fil_bsscfg_data_set(ifp, "join", ext_join_params,
-					 join_params_size);
-	kfree(ext_join_params);
+	err = brcmf_send_extjoin(ifp, sme, ssid_len, chanspec,
+				 cfg->channel != 0, hint_bssid);
 	if (!err)
 		/* This is it. join command worked, we are done */
 		goto done;
 
 	/* join command failed, fallback to set ssid */
-	memset(&join_params, 0, sizeof(join_params));
-	join_params_size = sizeof(join_params.ssid_le);
-
-	memcpy(&join_params.ssid_le.SSID, sme->ssid, ssid_len);
-	join_params.ssid_le.SSID_len = cpu_to_le32(ssid_len);
-
-	if (sme->bssid)
-		memcpy(join_params.params_le.bssid, sme->bssid, ETH_ALEN);
-	else
-		eth_broadcast_addr(join_params.params_le.bssid);
-
-	if (cfg->channel) {
-		join_params.params_le.chanspec_list[0] = cpu_to_le16(chanspec);
-		join_params.params_le.chanspec_num = cpu_to_le32(1);
-		join_params_size += sizeof(join_params.params_le);
-	}
-	err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_SSID,
-				     &join_params, join_params_size);
-	if (err)
-		bphy_err(drvr, "BRCMF_C_SET_SSID failed (%d)\n", err);
+	err = brcmf_send_set_ssid(ifp, sme, ssid_len, chanspec,
+				  cfg->channel != 0, hint_bssid);
 
 done:
 	if (err)
@@ -6946,8 +7107,16 @@ static s32 brcmf_dongle_roam(struct brcmf_if *ifp)
 	roamtrigger[1] = cpu_to_le32(BRCM_BAND_ALL);
 	err = brcmf_fil_cmd_data_set(ifp, BRCMF_C_SET_ROAM_TRIGGER,
 				     (void *)roamtrigger, sizeof(roamtrigger));
-	if (err)
-		bphy_err(drvr, "WLC_SET_ROAM_TRIGGER error (%d)\n", err);
+	if (err) {
+		if (drvr->bus_if->chip == BRCM_CC_4389_CHIP_ID &&
+		    err == -EBADE)
+			brcmf_dbg(INFO,
+				  "WLC_SET_ROAM_TRIGGER unsupported (%d)\n",
+				  err);
+		else
+			bphy_err(drvr, "WLC_SET_ROAM_TRIGGER error (%d)\n",
+				 err);
+	}
 
 	roam_delta[0] = cpu_to_le32(WL_ROAM_DELTA);
 	roam_delta[1] = cpu_to_le32(BRCM_BAND_ALL);
@@ -7061,6 +7230,7 @@ static int brcmf_construct_chaninfo(struct brcmf_cfg80211_info *cfg,
 	}
 
 	for (i = 0; i < total; i++) {
+		memset(&ch, 0, sizeof(ch));
 		ch.chspec = (u16)le32_to_cpu(list->element[i]);
 		cfg->d11inf.decchspec(&ch);
 
@@ -7068,6 +7238,8 @@ static int brcmf_construct_chaninfo(struct brcmf_cfg80211_info *cfg,
 			band = wiphy->bands[NL80211_BAND_2GHZ];
 		} else if (ch.band == BRCMU_CHAN_BAND_5G) {
 			band = wiphy->bands[NL80211_BAND_5GHZ];
+		} else if (ch.band == BRCMU_CHAN_BAND_6G) {
+			continue;
 		} else {
 			bphy_err(drvr, "Invalid channel Spec. 0x%x.\n",
 				 ch.chspec);

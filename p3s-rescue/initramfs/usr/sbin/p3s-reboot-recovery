@@ -1,16 +1,33 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0
-# Sync storage and request reboot to recovery (or specified mode) via RESTART2.
-MODE="${1:-recovery}"
-echo "p3s-reboot-recovery: syncing and requesting reboot (${MODE})..."
+# Sync storage, set Samsung PMU recovery reboot magic (0x12345604 at
+# 0x1586080c), and force immediate reboot.
+set -e
+
+echo "p3s-reboot-recovery: syncing and rebooting to recovery..."
 sync
+if command -v devmem >/dev/null 2>&1; then
+    devmem 0x1586080c 32 0x12345604
+elif command -v python3 >/dev/null 2>&1; then
+    python3 - "${P3S_DEVMEM_PATH:-/dev/mem}" <<'PYEOF'
+import mmap, os, struct, sys
 
-if [ -x /usr/sbin/p3s-reboot-mode ]; then
-    exec /usr/sbin/p3s-reboot-mode "${MODE}"
-fi
-
-if command -v reboot >/dev/null 2>&1; then
-    reboot "${MODE}" 2>/dev/null || reboot -f 2>/dev/null || busybox reboot -f
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_SYNC)
+try:
+    m = mmap.mmap(fd, 0x1000, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=0x15860000)
+    try:
+        struct.pack_into("<I", m, 0x80c, 0x12345604)
+    finally:
+        m.close()
+finally:
+    os.close(fd)
+PYEOF
 else
-    echo b > /proc/sysrq-trigger
+    echo "FAIL: neither devmem nor python3 available to write PMU magic" >&2
+    exit 1
 fi
+
+if command -v busybox >/dev/null 2>&1; then
+    exec busybox reboot -f
+fi
+exec reboot -f

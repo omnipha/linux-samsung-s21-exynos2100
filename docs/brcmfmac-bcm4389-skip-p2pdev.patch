@@ -1,0 +1,100 @@
+From: Gregor Sprint <gregor@sprintcx.de>
+Subject: [PATCH] wifi: brcmfmac: skip P2P_DEVICE setup on BCM4389 bcmdhd_sta and handle p2p_set_firmware errors
+
+On Galaxy S21 Ultra (p3s, BCM4389/3 wl0 20.80.87.4, bcmdhd_sta.bin_c1),
+the firmware advertises "p2p" in its capability string ("cap"), causing
+brcmf_setup_ifmodes() to expose NL80211_IFTYPE_P2P_DEVICE. When userspace
+(NetworkManager / wpa_supplicant) requests p2p-dev-wlp1s0 (type 10),
+brcmf_p2p_create_p2pdev() bounces the primary interface (C_DOWN, apsta=1,
+C_UP) and issues p2p_disc=1, then waits BRCMF_VIF_EVENT_TIMEOUT (1500 ms)
+for BRCMF_E_IF_ADD which bcmdhd_sta never emits in brcmfmac format:
+
+  ieee80211 phy0: brcmf_p2p_create_p2pdev: timeout occurred
+  ieee80211 phy0: brcmf_cfg80211_add_iface: add iface p2p-dev-wlp1s0 type 10 failed: err=-5
+
+1. Clear BRCMF_FEAT_P2P for BRCM_CC_4389_CHIP_ID in brcmf_feat_attach()
+   (next to the existing BCM4389 BRCMF_FEAT_FWSUP guard) so
+   brcmf_setup_ifmodes() does not advertise P2P_DEVICE/CLIENT/GO and
+   STA startup avoids the 1.5 s stall and C_DOWN/apsta/C_UP bounce.
+2. In p2p.c, propagate apsta/brcmf_p2p_set_firmware() errors cleanly
+   before arming vif_event, reset p2p_disc=0 on timeout, and guard
+   brcmf_p2p_add_vif()/brcmf_p2p_attach() with BRCMF_FEAT_P2P.
+
+STA operation (wlp1s0, NL80211_IFTYPE_STATION) is completely unchanged.
+
+---
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.c	2026-12-07 09:01:04.805915186 +0100
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.c	2026-12-07 09:01:04.823550151 +0100
+@@ -344,9 +344,16 @@
+ 	/* Samsung stock bcmdhd_101_18 on BCM4389 does not enable
+ 	 * BCMSUP_4WAY_HANDSHAKE; leave 4-way handshake and RSN IE construction
+ 	 * to userspace wpa_supplicant instead of triggering FWSUP/wsec_pmk_le.
++	 *
++	 * Likewise, bcmdhd_sta firmware advertises "p2p" in cap, but p2p_disc=1
++	 * does not emit BRCMF_E_IF_ADD for P2P_DEVICE (1500 ms timeout, err=-5).
++	 * Clear BRCMF_FEAT_P2P on BCM4389 so wiphy exposes STA/AP without
++	 * triggering a failing p2p-dev-wlp1s0 creation or C_DOWN/C_UP bounce.
+ 	 */
+ 	if (drvr->bus_if->chip != BRCM_CC_4389_CHIP_ID)
+ 		brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_FWSUP, "sup_wpa");
++	else
++		ifp->drvr->feat_flags &= ~BIT(BRCMF_FEAT_P2P);
+ 	brcmf_feat_iovar_int_get(ifp, BRCMF_FEAT_SCAN_V2, "scan_ver");
+ 
+ 	brcmf_feat_wlc_version_overrides(drvr);
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c	2026-12-07 09:01:04.807400676 +0100
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c	2026-12-07 09:01:04.823935344 +0100
+@@ -458,7 +458,12 @@
+ 	s32 ret = 0;
+ 
+ 	brcmf_fil_cmd_int_set(ifp, BRCMF_C_DOWN, 1);
+-	brcmf_fil_iovar_int_set(ifp, "apsta", 1);
++	ret = brcmf_fil_iovar_int_set(ifp, "apsta", 1);
++	if (ret) {
++		bphy_err(drvr, "failed to set apsta ret %d\n", ret);
++		brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);
++		return ret;
++	}
+ 	brcmf_fil_cmd_int_set(ifp, BRCMF_C_UP, 1);
+ 
+ 	/* In case of COB type, firmware has default mac address
+@@ -2200,7 +2205,11 @@
+ 	}
+ 
+ 	brcmf_p2p_generate_bss_mac(p2p, addr);
+-	brcmf_p2p_set_firmware(pri_ifp, p2p->dev_addr);
++	err = brcmf_p2p_set_firmware(pri_ifp, p2p->dev_addr);
++	if (err) {
++		err = -EOPNOTSUPP;
++		goto fail;
++	}
+ 
+ 	brcmf_cfg80211_arm_vif_event(p2p->cfg, p2p_vif);
+ 	brcmf_fweh_p2pdev_setup(pri_ifp, true);
+@@ -2221,6 +2230,7 @@
+ 	brcmf_fweh_p2pdev_setup(pri_ifp, false);
+ 	if (!err) {
+ 		bphy_err(drvr, "timeout occurred\n");
++		(void)brcmf_fil_iovar_int_set(pri_ifp, "p2p_disc", 0);
+ 		err = -EIO;
+ 		goto fail;
+ 	}
+@@ -2295,6 +2305,9 @@
+ 	int connidx;
+ 	u8 *p2p_intf_addr;
+ 
++	if (!brcmf_feat_is_enabled(ifp, BRCMF_FEAT_P2P))
++		return ERR_PTR(-EOPNOTSUPP);
++
+ 	if (brcmf_cfg80211_vif_event_armed(cfg))
+ 		return ERR_PTR(-EBUSY);
+ 
+@@ -2537,7 +2550,7 @@
+ 
+ 	init_completion(&p2p->send_af_done);
+ 
+-	if (p2pdev_forced) {
++	if (p2pdev_forced && brcmf_feat_is_enabled(pri_ifp, BRCMF_FEAT_P2P)) {
+ 		err_ptr = brcmf_p2p_create_p2pdev(p2p, NULL, NULL);
+ 		if (IS_ERR(err_ptr)) {
+ 			bphy_err(drvr, "P2P device creation failed.\n");

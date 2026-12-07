@@ -1,0 +1,343 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+#
+# /usr/sbin/p3s-ufs-stress --confirm-userdata-wipe [--streams N] [--chunk-mib N]
+# /usr/sbin/p3s-ufs-stress --verify-persist <sha256> [--persist-offset-mib N]
+#
+# Issue #48 UFS RW stress and persistence verification strictly on
+# /dev/block/by-name/userdata (sda34). Never writes to any other partition.
+
+set -e
+
+CONFIRM_WIPE=0
+VERIFY_PERSIST=""
+STREAMS=3
+CHUNK_MIB=6144
+BS_MIB=4
+PERSIST_MIB=4
+PERSIST_OFFSET_MIB=""
+PERSIST_OUT=""
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --confirm-userdata-wipe) CONFIRM_WIPE=1; shift ;;
+        --verify-persist) VERIFY_PERSIST="$2"; shift 2 ;;
+        --streams) STREAMS="$2"; shift 2 ;;
+        --chunk-mib) CHUNK_MIB="$2"; shift 2 ;;
+        --bs-mib) BS_MIB="$2"; shift 2 ;;
+        --persist-offset-mib) PERSIST_OFFSET_MIB="$2"; shift 2 ;;
+        --persist-out) PERSIST_OUT="$2"; shift 2 ;;
+        *) echo "FAIL: unknown argument '$1'" >&2; exit 2 ;;
+    esac
+done
+
+if [ "${CONFIRM_WIPE}" -eq 0 ] && [ -z "${VERIFY_PERSIST}" ]; then
+    echo "FAIL: specify --confirm-userdata-wipe or --verify-persist <sha256>" >&2
+    exit 2
+fi
+
+if [ "${P3S_TEST_ALLOW_NONROOT:-0}" != "1" ] && [ "$(id -u)" -ne 0 ]; then
+    echo "FAIL: must run as root" >&2
+    exit 1
+fi
+
+DEVFS="${P3S_DEV_DIR:-/dev}"
+SYSFS="${P3S_SYSFS_DIR:-/sys}"
+TARGET="${DEVFS}/block/by-name/userdata"
+
+if [ ! -e "${TARGET}" ] || [ ! -L "${TARGET}" ]; then
+    echo "FAIL: '${TARGET}' must exist and be a symlink" >&2
+    exit 1
+fi
+
+REAL_DEV="$(readlink -f "${TARGET}" 2>/dev/null || readlink "${TARGET}")"
+if [ -z "${REAL_DEV}" ] || [ ! -e "${REAL_DEV}" ]; then
+    echo "FAIL: cannot resolve '${TARGET}'" >&2
+    exit 1
+fi
+
+DEVNAME="$(basename "${REAL_DEV}")"
+EXPECTED_DEVNAME="${P3S_EXPECTED_USERDATA_DEV:-sda34}"
+if [ "${DEVNAME}" != "${EXPECTED_DEVNAME}" ]; then
+    echo "FAIL: refusing target '${DEVNAME}' (userdata must resolve to ${EXPECTED_DEVNAME})" >&2
+    exit 1
+fi
+
+UEVENT="${SYSFS}/class/block/${DEVNAME}/uevent"
+if [ ! -f "${UEVENT}" ]; then
+    echo "FAIL: missing uevent '${UEVENT}'" >&2
+    exit 1
+fi
+
+PARTNAME=""
+PARTN=""
+while IFS='=' read -r key val || [ -n "${key}" ]; do
+    case "${key}" in
+        PARTNAME) PARTNAME="${val}" ;;
+        PARTN) PARTN="${val}" ;;
+    esac
+done < "${UEVENT}"
+
+if [ "${PARTNAME}" != "userdata" ]; then
+    echo "FAIL: refusing target PARTNAME='${PARTNAME}' (must be 'userdata')" >&2
+    exit 1
+fi
+if [ -n "${PARTN}" ] && [ "${PARTN}" != "34" ]; then
+    echo "FAIL: refusing target PARTN='${PARTN}' (must be 34)" >&2
+    exit 1
+fi
+
+if [ -f "${SYSFS}/class/block/${DEVNAME}/size" ]; then
+    SEC_CNT="$(cat "${SYSFS}/class/block/${DEVNAME}/size")"
+    PART_MIB=$((SEC_CNT / 2048))
+else
+    PART_BYTES="$(blockdev --getsize64 "${REAL_DEV}")"
+    PART_MIB=$((PART_BYTES / 1048576))
+fi
+
+if [ -z "${PERSIST_OFFSET_MIB}" ]; then
+    PERSIST_OFFSET_MIB=$((STREAMS * CHUNK_MIB))
+fi
+
+NEEDED_MIB=$((PERSIST_OFFSET_MIB + PERSIST_MIB))
+if [ "${PART_MIB}" -lt "${NEEDED_MIB}" ]; then
+    echo "FAIL: ${DEVNAME} size ${PART_MIB} MiB < needed ${NEEDED_MIB} MiB" >&2
+    exit 1
+fi
+
+if [ $((CHUNK_MIB % BS_MIB)) -ne 0 ] || [ $((PERSIST_OFFSET_MIB % BS_MIB)) -ne 0 ] || [ $((PERSIST_MIB % BS_MIB)) -ne 0 ]; then
+    echo "FAIL: chunk-mib, persist-offset-mib, and persist-mib must be multiples of bs-mib (${BS_MIB})" >&2
+    exit 1
+fi
+
+if [ -n "${VERIFY_PERSIST}" ]; then
+    VERIFY_PERSIST="$(printf '%s' "${VERIFY_PERSIST}" | tr '[:upper:]' '[:lower:]')"
+    if ! printf '%s\n' "${VERIFY_PERSIST}" | grep -Eq '^[0-9a-f]{64}$'; then
+        echo "FAIL: invalid --verify-persist sha256" >&2
+        exit 1
+    fi
+    if [ "${P3S_TEST_SKIP_BLOCKDEV:-0}" != "1" ]; then
+        blockdev --flushbufs "${REAL_DEV}"
+    fi
+    P_EXPECTED_BYTES=$((PERSIST_MIB * 1048576))
+    TMP_P="$(mktemp /tmp/p3s-persist-check.XXXXXX)"
+    trap 'rm -f "${TMP_P}"' EXIT INT TERM
+    SKIP_BLK=$((PERSIST_OFFSET_MIB / BS_MIB))
+    P_CNT=$((PERSIST_MIB / BS_MIB))
+    dd if="${REAL_DEV}" of="${TMP_P}" bs="${BS_MIB}M" skip="${SKIP_BLK}" count="${P_CNT}" iflag=fullblock status=none
+    GOT_BYTES="$(stat -c %s "${TMP_P}")"
+    if [ "${GOT_BYTES}" -ne "${P_EXPECTED_BYTES}" ]; then
+        echo "FAIL: persistence read byte count ${GOT_BYTES} != ${P_EXPECTED_BYTES}" >&2
+        exit 1
+    fi
+    GOT_SHA="$(sha256sum "${TMP_P}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+    if [ "${GOT_SHA}" != "${VERIFY_PERSIST}" ]; then
+        echo "FAIL: persistence sha256 mismatch at ${PERSIST_OFFSET_MIB} MiB (got ${GOT_SHA}, expected ${VERIFY_PERSIST})" >&2
+        exit 1
+    fi
+    echo "OK: persistence verified on ${REAL_DEV} offset=${PERSIST_OFFSET_MIB} MiB bytes=${GOT_BYTES} sha256=${GOT_SHA}"
+    exit 0
+fi
+
+# Report ro status across LUNs and key partitions (read-only observation).
+for blk in sda sdb sdc sdd sde sda13 sda34; do
+    if [ -f "${SYSFS}/class/block/${blk}/ro" ]; then
+        echo "p3s-ufs-stress: ${blk} ro=$(cat "${SYSFS}/class/block/${blk}/ro")"
+    fi
+done
+if [ -f "${SYSFS}/class/block/${DEVNAME}/ro" ] && [ "$(cat "${SYSFS}/class/block/${DEVNAME}/ro")" != "0" ]; then
+    echo "FAIL: ${DEVNAME} is read-only (ro!=0)" >&2
+    exit 1
+fi
+
+# P3S_64BIT_BYTECOUNT: BusyBox wc -c overflows at 2^32 (4 GiB) when
+# CONFIG_FEATURE_WC_LARGE is disabled; count exact 4096-byte records via dd.
+p3s_count_stream_bytes() {
+    _out_file="$1"
+    _err_file="$2"
+    _dd_rc=0
+    LC_ALL=C dd of=/dev/null bs=4096 iflag=fullblock status=noxfer 2>"${_err_file}" || _dd_rc=$?
+    if [ "${_dd_rc}" -ne 0 ]; then
+        return "${_dd_rc}"
+    fi
+    _rec="$(awk -F'[+ ]' '/^[0-9]+\+[0-9]+ /{print $1, $2; exit}' "${_err_file}" 2>/dev/null || true)"
+    case "${_rec}" in
+        *' '*) ;;
+        *) return 1 ;;
+    esac
+    _full="${_rec%% *}"
+    _part="${_rec#* }"
+    case "${_full}:${_part}" in
+        ''|*[!0-9:]*|:*|*:)
+            return 1
+            ;;
+    esac
+    if [ "${_part}" -ne 0 ]; then
+        printf 'unaligned(%s*4096+%s_partial)\n' "${_full}" "${_part}" > "${_out_file}"
+        return 0
+    fi
+    printf '%s\n' "$((_full * 4096))" > "${_out_file}"
+}
+
+WORK="$(mktemp -d /tmp/p3s-ufs-stress.XXXXXX)"
+cleanup() {
+    rm -rf "${WORK}"
+}
+trap cleanup EXIT INT TERM
+
+DIRECT_W="conv=notrunc,fsync"
+DIRECT_R=""
+if [ "${P3S_TEST_NO_DIRECT:-0}" != "1" ]; then
+    if dd if=/dev/zero of="${REAL_DEV}" bs="${BS_MIB}M" count=1 seek=0 oflag=direct conv=notrunc status=none 2>/dev/null \
+       && dd if="${REAL_DEV}" of=/dev/null bs="${BS_MIB}M" count=1 skip=0 iflag=direct status=none 2>/dev/null; then
+        DIRECT_W="conv=notrunc oflag=direct"
+        DIRECT_R="iflag=direct,fullblock"
+    fi
+fi
+echo "p3s-ufs-stress: target=${REAL_DEV} (${PART_MIB} MiB), streams=${STREAMS} x ${CHUNK_MIB} MiB, bs=${BS_MIB}M, direct_w='${DIRECT_W}', direct_r='${DIRECT_R:-buffered}'"
+
+COUNT=$((CHUNK_MIB / BS_MIB))
+EXPECTED_BYTES=$((CHUNK_MIB * 1048576))
+SRC_DEV="${P3S_STRESS_SRC:-/dev/urandom}"
+
+i=0
+PIDS=""
+while [ "${i}" -lt "${STREAMS}" ]; do
+    SEEK=$((i * COUNT))
+    FIFO="${WORK}/w${i}.fifo"
+    FIFO_WC="${WORK}/w${i}.wc.fifo"
+    WSHA="${WORK}/w${i}.sha.raw"
+    WBYTES="${WORK}/w${i}.bytes"
+    mkfifo "${FIFO}" "${FIFO_WC}"
+    (
+        (
+            _rc=0
+            p3s_count_stream_bytes "${WBYTES}" "${WORK}/w${i}.cnt.err" < "${FIFO_WC}" || _rc=$?
+            echo "${_rc}" > "${WORK}/w${i}.wc.rc"
+        ) &
+        WCPID=$!
+        ( _rc=0; tee "${FIFO_WC}" < "${FIFO}" || _rc=$?; echo "${_rc}" > "${WORK}/w${i}.tee2.rc" ) \
+            | ( _rc=0; sha256sum > "${WSHA}" || _rc=$?; echo "${_rc}" > "${WORK}/w${i}.sha.rc" )
+        wait "${WCPID}"
+    ) &
+    SHAPID=$!
+    (
+        ( _rc=0; dd if="${SRC_DEV}" bs="${BS_MIB}M" count="${COUNT}" iflag=fullblock status=none || _rc=$?; echo "${_rc}" > "${WORK}/w${i}.dd1.rc" ) \
+            | ( _rc=0; tee "${FIFO}" || _rc=$?; echo "${_rc}" > "${WORK}/w${i}.tee1.rc" ) \
+            | ( _rc=0; dd of="${REAL_DEV}" bs="${BS_MIB}M" seek="${SEEK}" count="${COUNT}" iflag=fullblock ${DIRECT_W} status=none || _rc=$?; echo "${_rc}" > "${WORK}/w${i}.dd2.rc" )
+    ) &
+    PIDS="${PIDS} $! ${SHAPID}"
+    i=$((i + 1))
+done
+
+for p in ${PIDS}; do
+    wait "${p}" || { echo "FAIL: write worker exited non-zero" >&2; exit 1; }
+done
+sync
+if [ "${P3S_TEST_SKIP_BLOCKDEV:-0}" != "1" ]; then
+    blockdev --flushbufs "${REAL_DEV}"
+fi
+
+echo "p3s-ufs-stress: writes complete, starting ${STREAMS} parallel readback verifications..."
+i=0
+RPIDS=""
+while [ "${i}" -lt "${STREAMS}" ]; do
+    SKIP=$((i * COUNT))
+    RFIFO="${WORK}/r${i}.fifo"
+    RSHA="${WORK}/r${i}.sha.raw"
+    RBYTES="${WORK}/r${i}.bytes"
+    mkfifo "${RFIFO}"
+    (
+        (
+            _rc=0
+            p3s_count_stream_bytes "${RBYTES}" "${WORK}/r${i}.cnt.err" < "${RFIFO}" || _rc=$?
+            echo "${_rc}" > "${WORK}/r${i}.wc.rc"
+        ) &
+        RWCPID=$!
+        (
+            _rc=0
+            if [ -n "${DIRECT_R}" ]; then
+                dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${SKIP}" count="${COUNT}" ${DIRECT_R} status=none || _rc=$?
+            else
+                dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${SKIP}" count="${COUNT}" iflag=fullblock status=none || _rc=$?
+            fi
+            echo "${_rc}" > "${WORK}/r${i}.dd.rc"
+        ) | ( _rc=0; tee "${RFIFO}" || _rc=$?; echo "${_rc}" > "${WORK}/r${i}.tee.rc" ) \
+          | ( _rc=0; sha256sum > "${RSHA}" || _rc=$?; echo "${_rc}" > "${WORK}/r${i}.sha.rc" )
+        wait "${RWCPID}"
+    ) &
+    RPIDS="${RPIDS} $!"
+    i=$((i + 1))
+done
+
+for p in ${RPIDS}; do
+    wait "${p}" || { echo "FAIL: readback worker exited non-zero" >&2; exit 1; }
+done
+
+i=0
+while [ "${i}" -lt "${STREAMS}" ]; do
+    for stage in w${i}.dd1 w${i}.tee1 w${i}.dd2 w${i}.tee2 w${i}.wc w${i}.sha r${i}.dd r${i}.tee r${i}.wc r${i}.sha; do
+        RC="$(cat "${WORK}/${stage}.rc" 2>/dev/null || echo missing)"
+        if [ "${RC}" != "0" ]; then
+            echo "FAIL: stream ${i} stage '${stage}' failed (rc=${RC})" >&2
+            exit 1
+        fi
+    done
+    WB="$(cat "${WORK}/w${i}.bytes" 2>/dev/null || true)"
+    RB="$(cat "${WORK}/r${i}.bytes" 2>/dev/null || true)"
+    if [ "${WB}" != "${EXPECTED_BYTES}" ] || [ "${RB}" != "${EXPECTED_BYTES}" ]; then
+        echo "FAIL: stream ${i} byte count mismatch (write=${WB}, read=${RB}, expected=${EXPECTED_BYTES})" >&2
+        exit 1
+    fi
+    W="$(awk '{print $1}' "${WORK}/w${i}.sha.raw" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+    R="$(awk '{print $1}' "${WORK}/r${i}.sha.raw" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+    if ! printf '%s\n' "${W}" | grep -Eq '^[0-9a-f]{64}$' || [ "${W}" != "${R}" ]; then
+        echo "FAIL: stream ${i} checksum mismatch (write=${W}, read=${R})" >&2
+        exit 1
+    fi
+    echo "PASS: stream ${i} (${CHUNK_MIB} MiB / ${RB} B at $((i * CHUNK_MIB)) MiB) sha256=${R}"
+    i=$((i + 1))
+done
+
+# Write persistence sample at PERSIST_OFFSET_MIB
+P_SEEK=$((PERSIST_OFFSET_MIB / BS_MIB))
+P_CNT=$((PERSIST_MIB / BS_MIB))
+P_EXPECTED_BYTES=$((PERSIST_MIB * 1048576))
+dd if="${SRC_DEV}" bs="${BS_MIB}M" count="${P_CNT}" iflag=fullblock status=none > "${WORK}/persist.bin"
+if [ "$(stat -c %s "${WORK}/persist.bin")" -ne "${P_EXPECTED_BYTES}" ]; then
+    echo "FAIL: persistence sample size mismatch" >&2
+    exit 1
+fi
+P_WSHA="$(sha256sum "${WORK}/persist.bin" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+dd if="${WORK}/persist.bin" of="${REAL_DEV}" bs="${BS_MIB}M" seek="${P_SEEK}" count="${P_CNT}" ${DIRECT_W} status=none
+sync
+if [ "${P3S_TEST_SKIP_BLOCKDEV:-0}" != "1" ]; then
+    blockdev --flushbufs "${REAL_DEV}"
+fi
+dd if="${REAL_DEV}" bs="${BS_MIB}M" skip="${P_SEEK}" count="${P_CNT}" iflag=fullblock status=none > "${WORK}/persist_rb.bin"
+if [ "$(stat -c %s "${WORK}/persist_rb.bin")" -ne "${P_EXPECTED_BYTES}" ]; then
+    echo "FAIL: persistence readback size mismatch" >&2
+    exit 1
+fi
+P_RSHA="$(sha256sum "${WORK}/persist_rb.bin" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+if [ "${P_WSHA}" != "${P_RSHA}" ]; then
+    echo "FAIL: persistence write/readback mismatch (write=${P_WSHA}, read=${P_RSHA})" >&2
+    exit 1
+fi
+echo "PERSIST_OFFSET_MIB=${PERSIST_OFFSET_MIB}"
+echo "PERSIST_SHA256=${P_RSHA}"
+if [ -n "${PERSIST_OUT}" ]; then
+    printf '%s %s\n' "${PERSIST_OFFSET_MIB}" "${P_RSHA}" > "${PERSIST_OUT}"
+fi
+
+if [ "${P3S_TEST_SKIP_DMESG:-0}" != "1" ]; then
+    BAD_DMESG="$(dmesg | grep -E 'saved_err|OCS_|SYSTEM_BUS_FATAL_ERROR|rcu.*stall|Oops|Kernel panic|Call trace|I/O error' || true)"
+    if [ -n "${BAD_DMESG}" ]; then
+        echo "FAIL: UFS/kernel error detected in dmesg:" >&2
+        echo "${BAD_DMESG}" >&2
+        exit 1
+    fi
+fi
+
+echo "OK: ${STREAMS}x ${CHUNK_MIB} MiB parallel read+write checksums and persistence verified on ${REAL_DEV}"
+exit 0

@@ -141,6 +141,18 @@ static void brcmu_d11ac_decchspec(struct brcmu_chan *ch)
 	ch->chnum = (u8)(ch->chspec & BRCMU_CHSPEC_CH_MASK);
 	ch->control_ch_num = ch->chnum;
 
+	/* Broadcom 6 GHz firmwares reuse 0x4000 (3G) band bits and may report
+	 * 320 MHz bandwidth (0x0000); identify 6 GHz early so callers can skip
+	 * it without triggering unknown-band/bandwidth warnings.
+	 */
+	if ((ch->chspec & BRCMU_CHSPEC_D11AC_BND_MASK) ==
+	    BRCMU_CHSPEC_D11AC_BND_6G) {
+		ch->band = BRCMU_CHAN_BAND_6G;
+		ch->bw = BRCMU_CHAN_BW_20;
+		ch->sb = BRCMU_CHAN_SB_NONE;
+		return;
+	}
+
 	switch (ch->chspec & BRCMU_CHSPEC_D11AC_BW_MASK) {
 	case BRCMU_CHSPEC_D11AC_BW_20:
 		ch->bw = BRCMU_CHAN_BW_20;

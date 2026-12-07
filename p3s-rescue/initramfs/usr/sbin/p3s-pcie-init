@@ -1,0 +1,78 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+#
+# /usr/sbin/p3s-pcie-init: bounded, idempotent Exynos2100 PCIe0 stage 1..7
+# activation helper for p3s (issue #52).
+#
+# Usage: p3s-pcie-init [--status | --select-fw VAR | --target N]
+#   --status          print current Exynos2100 PCIe0 stage/status, PCI IDs, and netdevs (read-only)
+#   --select-fw VAR   stage stock p3s variant (c0-semco|c0-1wk|c1-semco|b0-1wk) before stage 7
+#   --target N        advance sequentially from current stage up to N (1..7, default 7)
+#
+# Canonical sysfs path: /sys/bus/platform/devices/113b0000.pcie/stage
+# (DT parent soc@0 puts the physical directory under /sys/devices/platform/soc@0/113b0000.pcie).
+
+set -u
+
+ACTION="activate"
+FW_VARIANT=""
+FW_FORCE=0
+
+usage() {
+	echo "Usage: p3s-pcie-init [--status | --select-fw c0-semco|c0-1wk|c1-semco|b0-1wk [--force] | --reset-ep | --target 1..7]" >&2
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--status)
+		ACTION="status"
+		shift
+		;;
+	--select-fw)
+		[ $# -ge 2 ] || { usage; exit 2; }
+		ACTION="select-fw"
+		FW_VARIANT="$2"
+		shift 2
+		;;
+	--force)
+		FW_FORCE=1
+		shift
+		;;
+	--reset-ep)
+		ACTION="reset-ep"
+		shift
+		;;
+	--target)
+		[ $# -ge 2 ] || { usage; exit 2; }
+		export P3S_PCIE_TARGET="$2"
+		shift 2
+		;;
+	-h|--help)
+		usage
+		exit 0
+		;;
+	*)
+		echo "p3s-pcie-init: unknown argument: $1" >&2
+		usage
+		exit 2
+		;;
+	esac
+done
+
+PCIE_LIB="${P3S_PCIE_LIB:-/usr/lib/p3s-pcie.sh}"
+if [ ! -r "${PCIE_LIB}" ]; then
+	echo "p3s-rescue: pcie: missing library ${PCIE_LIB}" >&2
+	exit 1
+fi
+
+# shellcheck source=/dev/null
+. "${PCIE_LIB}"
+if [ "${ACTION}" = "status" ]; then
+	p3s_pcie_status
+elif [ "${ACTION}" = "select-fw" ]; then
+	p3s_pcie_select_fw "${FW_VARIANT}" "${FW_FORCE}"
+elif [ "${ACTION}" = "reset-ep" ]; then
+	p3s_pcie_reset_ep
+else
+	p3s_pcie_activate
+fi

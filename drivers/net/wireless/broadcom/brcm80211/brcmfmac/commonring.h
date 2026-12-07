@@ -6,6 +6,8 @@
 #define BRCMFMAC_COMMONRING_H
 
 
+#define BRCMF_COMMONRING_H2D_PHASE_BIT	0x80
+
 struct brcmf_commonring {
 	u16 r_ptr;
 	u16 w_ptr;
@@ -27,6 +29,8 @@ struct brcmf_commonring {
 	unsigned long flags;
 	bool inited;
 	bool was_full;
+	bool h2d_phase_en;
+	u8 h2d_phase;
 
 	atomic_t outstanding_tx;
 };
@@ -57,6 +61,12 @@ int brcmf_commonring_read_complete(struct brcmf_commonring *commonring,
 
 #define brcmf_commonring_n_items(commonring) (commonring->depth)
 #define brcmf_commonring_len_item(commonring) (commonring->item_len)
+
+static inline u8
+brcmf_commonring_h2d_phase(const struct brcmf_commonring *commonring)
+{
+	return commonring->h2d_phase_en ? commonring->h2d_phase : 0;
+}
 
 
 #endif /* BRCMFMAC_COMMONRING_H */

@@ -28,6 +28,13 @@ void brcmf_commonring_register_cb(struct brcmf_commonring *commonring,
 }
 
 
+static void brcmf_commonring_flip_phase(struct brcmf_commonring *commonring)
+{
+	if (commonring->h2d_phase_en)
+		commonring->h2d_phase ^= BRCMF_COMMONRING_H2D_PHASE_BIT;
+}
+
+
 void brcmf_commonring_config(struct brcmf_commonring *commonring, u16 depth,
 			     u16 item_len, void *buf_addr)
 {
@@ -45,6 +52,7 @@ void brcmf_commonring_config(struct brcmf_commonring *commonring, u16 depth,
 	if (commonring->cr_write_wptr)
 		commonring->cr_write_wptr(commonring->cr_ctx);
 	commonring->f_ptr = 0;
+	commonring->h2d_phase = 0;
 }
 
 
@@ -119,6 +127,8 @@ again:
 		available = commonring->r_ptr - commonring->w_ptr;
 
 	if (available > 1) {
+		if (commonring->w_ptr == 0)
+			brcmf_commonring_flip_phase(commonring);
 		ret_ptr = commonring->buf_addr +
 			  (commonring->w_ptr * commonring->item_len);
 		commonring->w_ptr++;
@@ -155,6 +165,8 @@ again:
 		available = commonring->r_ptr - commonring->w_ptr;
 
 	if (available > 1) {
+		if (commonring->w_ptr == 0)
+			brcmf_commonring_flip_phase(commonring);
 		ret_ptr = commonring->buf_addr +
 			  (commonring->w_ptr * commonring->item_len);
 		*alloced = min_t(u16, n_items, available - 1);
@@ -197,10 +209,14 @@ int brcmf_commonring_write_complete(struct brcmf_commonring *commonring)
 void brcmf_commonring_write_cancel(struct brcmf_commonring *commonring,
 				   u16 n_items)
 {
+	if (!n_items)
+		return;
 	if (commonring->w_ptr == 0)
 		commonring->w_ptr = commonring->depth - n_items;
 	else
 		commonring->w_ptr -= n_items;
+	if (commonring->w_ptr == 0)
+		brcmf_commonring_flip_phase(commonring);
 }
 
 

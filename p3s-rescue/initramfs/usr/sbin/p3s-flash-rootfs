@@ -1,0 +1,257 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0
+#
+# /usr/sbin/p3s-flash-rootfs <image-or-stdin-> <expected-bytes> <expected-sha256>
+#
+# Safely flash a rootfs ext4 image ONLY to userdata identified strictly via
+# /dev/block/by-name/userdata AND PARTNAME=userdata + non-empty GPT PARTUUID.
+# Refuses recovery (sda15), boot (sda13), or any partition != userdata.
+
+set -e
+
+if [ "$#" -ne 3 ]; then
+    echo "FAIL: usage: p3s-flash-rootfs <image-or--> <expected-bytes> <expected-sha256>" >&2
+    exit 2
+fi
+
+if [ "${P3S_TEST_ALLOW_NONROOT:-0}" != "1" ] && [ "$(id -u)" -ne 0 ]; then
+    echo "FAIL: must run as root (use sudo -n p3s-flash-rootfs ...)" >&2
+    exit 1
+fi
+
+SRC="$1"
+EXPECTED_BYTES="$2"
+EXPECTED_SHA256="$(printf '%s' "$3" | tr '[:upper:]' '[:lower:]')"
+EXPECTED_LABEL="${P3S_ROOTFS_LABEL:-p3s-root}"
+
+case "${EXPECTED_BYTES}" in
+    ''|*[!0-9]*) echo "FAIL: expected-bytes must be a positive integer" >&2; exit 1 ;;
+esac
+if [ "${EXPECTED_BYTES}" -le 0 ] || [ $((EXPECTED_BYTES % 4096)) -ne 0 ]; then
+    echo "FAIL: expected-bytes (${EXPECTED_BYTES}) must be >0 and 4096-byte aligned" >&2
+    exit 1
+fi
+if ! printf '%s\n' "${EXPECTED_SHA256}" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "FAIL: invalid expected-sha256 (must be 64 hex chars)" >&2
+    exit 1
+fi
+
+DEVFS="${P3S_DEV_DIR:-/dev}"
+SYSFS="${P3S_SYSFS_DIR:-/sys}"
+FINDER="${P3S_FIND_USERDATA:-/usr/sbin/p3s-find-userdata}"
+TARGET="${DEVFS}/block/by-name/userdata"
+
+if [ ! -e "${TARGET}" ] || [ ! -L "${TARGET}" ]; then
+    echo "FAIL: '${TARGET}' must exist and be a symlink" >&2
+    exit 1
+fi
+
+REAL_DEV="$(readlink -f "${TARGET}" 2>/dev/null || readlink "${TARGET}")"
+if [ -z "${REAL_DEV}" ] || [ ! -e "${REAL_DEV}" ]; then
+    echo "FAIL: cannot resolve '${TARGET}'" >&2
+    exit 1
+fi
+
+DEVNAME="$(basename "${REAL_DEV}")"
+case "${DEVNAME}" in
+    sda13|sda15)
+        echo "FAIL: refusing critical partition '${DEVNAME}' (boot/recovery)" >&2
+        exit 1
+        ;;
+esac
+
+UEVENT="${SYSFS}/class/block/${DEVNAME}/uevent"
+if [ ! -f "${UEVENT}" ]; then
+    echo "FAIL: missing uevent '${UEVENT}'" >&2
+    exit 1
+fi
+
+PARTNAME=""
+PARTUUID=""
+while IFS='=' read -r key val || [ -n "${key}" ]; do
+    case "${key}" in
+        PARTNAME) PARTNAME="${val}" ;;
+        PARTUUID) PARTUUID="${val}" ;;
+    esac
+done < "${UEVENT}"
+
+if [ "${PARTNAME}" != "userdata" ]; then
+    echo "FAIL: refusing target PARTNAME='${PARTNAME}' (must be strictly 'userdata')" >&2
+    exit 1
+fi
+if [ -z "${PARTUUID}" ]; then
+    echo "FAIL: refusing target '${DEVNAME}' with empty GPT PARTUUID" >&2
+    exit 1
+fi
+
+if [ -x "${FINDER}" ]; then
+    FIND_OUT="$(P3S_SYSFS_DIR="${SYSFS}" P3S_DEV_DIR="${DEVFS}" "${FINDER}")"
+    FIND_DEV="${FIND_OUT#DEV=}"
+    FIND_DEV="${FIND_DEV%% *}"
+    if [ "${FIND_DEV}" != "${DEVFS}/${DEVNAME}" ]; then
+        echo "FAIL: by-name/userdata (${DEVFS}/${DEVNAME}) != p3s-find-userdata (${FIND_DEV})" >&2
+        exit 1
+    fi
+fi
+
+if [ -f "${SYSFS}/class/block/${DEVNAME}/ro" ] && [ "$(cat "${SYSFS}/class/block/${DEVNAME}/ro")" != "0" ]; then
+    echo "FAIL: '${DEVNAME}' is read-only (ro!=0)" >&2
+    exit 1
+fi
+
+if [ -f "${SYSFS}/class/block/${DEVNAME}/size" ]; then
+    SEC_CNT="$(cat "${SYSFS}/class/block/${DEVNAME}/size")"
+    PART_BYTES=$((SEC_CNT * 512))
+elif command -v blockdev >/dev/null 2>&1 && blockdev --getsize64 "${REAL_DEV}" >/dev/null 2>&1; then
+    PART_BYTES="$(blockdev --getsize64 "${REAL_DEV}")"
+else
+    PART_BYTES="$(stat -L -c %s "${REAL_DEV}")"
+fi
+
+if [ "${PART_BYTES}" -lt "${EXPECTED_BYTES}" ]; then
+    echo "FAIL: partition ${DEVNAME} (${PART_BYTES} B) < image (${EXPECTED_BYTES} B)" >&2
+    exit 1
+fi
+
+# P3S_64BIT_BYTECOUNT: BusyBox wc -c overflows at 2^32 (4 GiB) when
+# CONFIG_FEATURE_WC_LARGE is disabled; count exact 4096-byte records via dd.
+p3s_count_stream_bytes() {
+    _out_file="$1"
+    _err_file="$2"
+    _dd_rc=0
+    LC_ALL=C dd of=/dev/null bs=4096 iflag=fullblock status=noxfer 2>"${_err_file}" || _dd_rc=$?
+    if [ "${_dd_rc}" -ne 0 ]; then
+        return "${_dd_rc}"
+    fi
+    _rec="$(awk -F'[+ ]' '/^[0-9]+\+[0-9]+ /{print $1, $2; exit}' "${_err_file}" 2>/dev/null || true)"
+    case "${_rec}" in
+        *' '*) ;;
+        *) return 1 ;;
+    esac
+    _full="${_rec%% *}"
+    _part="${_rec#* }"
+    case "${_full}:${_part}" in
+        ''|*[!0-9:]*|:*|*:)
+            return 1
+            ;;
+    esac
+    if [ "${_part}" -ne 0 ]; then
+        printf 'unaligned(%s*4096+%s_partial)\n' "${_full}" "${_part}" > "${_out_file}"
+        return 0
+    fi
+    printf '%s\n' "$((_full * 4096))" > "${_out_file}"
+}
+
+WORK="$(mktemp -d /tmp/p3s-flash-rootfs.XXXXXX)"
+cleanup() {
+    rm -rf "${WORK}"
+}
+trap cleanup EXIT INT TERM
+
+echo "p3s-flash-rootfs: target=${REAL_DEV} (PARTNAME=${PARTNAME}, PARTUUID=${PARTUUID}, ${PART_BYTES} B)"
+
+if [ "${SRC}" = "-" ]; then
+    FIFO="${WORK}/in.fifo"
+    FIFO_WC="${WORK}/wc.fifo"
+    mkfifo "${FIFO}" "${FIFO_WC}"
+    (
+        (
+            _rc=0
+            p3s_count_stream_bytes "${WORK}/in.bytes" "${WORK}/in.cnt.err" < "${FIFO_WC}" || _rc=$?
+            echo "${_rc}" > "${WORK}/wc.rc"
+        ) &
+        WCPID=$!
+        ( _rc=0; tee "${FIFO_WC}" < "${FIFO}" || _rc=$?; echo "${_rc}" > "${WORK}/tee2.rc" ) \
+            | ( _rc=0; sha256sum > "${WORK}/in.sha.raw" || _rc=$?; echo "${_rc}" > "${WORK}/sha.rc" )
+        wait "${WCPID}"
+    ) &
+    SHAPID=$!
+    ( _rc=0; tee "${FIFO}" || _rc=$?; echo "${_rc}" > "${WORK}/tee1.rc" ) \
+        | ( _rc=0; dd of="${REAL_DEV}" bs=4M iflag=fullblock conv=fsync status=none || _rc=$?; echo "${_rc}" > "${WORK}/dd.rc" )
+    wait "${SHAPID}"
+    for stage in tee1 tee2 wc sha dd; do
+        RC="$(cat "${WORK}/${stage}.rc" 2>/dev/null || echo missing)"
+        if [ "${RC}" != "0" ]; then
+            echo "FAIL: write pipeline stage '${stage}' failed (rc=${RC})" >&2
+            exit 1
+        fi
+    done
+    GOT_BYTES="$(cat "${WORK}/in.bytes" 2>/dev/null || true)"
+    GOT_SHA="$(awk '{print $1}' "${WORK}/in.sha.raw" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+else
+    if [ ! -f "${SRC}" ] || [ ! -r "${SRC}" ]; then
+        echo "FAIL: source file '${SRC}' missing or unreadable" >&2
+        exit 1
+    fi
+    GOT_BYTES="$(stat -c %s "${SRC}")"
+    GOT_SHA="$(sha256sum "${SRC}" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+    if [ "${GOT_BYTES}" -ne "${EXPECTED_BYTES}" ] || [ "${GOT_SHA}" != "${EXPECTED_SHA256}" ]; then
+        echo "FAIL: pre-write verification failed (bytes=${GOT_BYTES}/${EXPECTED_BYTES}, sha=${GOT_SHA})" >&2
+        exit 1
+    fi
+    dd if="${SRC}" of="${REAL_DEV}" bs=4M conv=fsync status=none
+fi
+
+if [ "${GOT_BYTES}" != "${EXPECTED_BYTES}" ]; then
+    echo "FAIL: stream byte count ${GOT_BYTES} != expected ${EXPECTED_BYTES}" >&2
+    exit 1
+fi
+if ! printf '%s\n' "${GOT_SHA}" | grep -Eq '^[0-9a-f]{64}$' || [ "${GOT_SHA}" != "${EXPECTED_SHA256}" ]; then
+    echo "FAIL: stream sha256 ${GOT_SHA} != expected ${EXPECTED_SHA256}" >&2
+    exit 1
+fi
+
+sync
+if [ "${P3S_TEST_SKIP_BLOCKDEV:-0}" != "1" ]; then
+    blockdev --flushbufs "${REAL_DEV}"
+fi
+
+READBACK_DEV="${P3S_TEST_READBACK_DEV:-${REAL_DEV}}"
+RFIFO="${WORK}/rb.fifo"
+mkfifo "${RFIFO}"
+(
+    _rc=0
+    p3s_count_stream_bytes "${WORK}/rb.bytes" "${WORK}/rb.cnt.err" < "${RFIFO}" || _rc=$?
+    echo "${_rc}" > "${WORK}/rb_wc.rc"
+) &
+RBPID=$!
+if [ $((EXPECTED_BYTES % 4194304)) -eq 0 ]; then
+    RB_BS="4M"
+    RB_CNT=$((EXPECTED_BYTES / 4194304))
+else
+    RB_BS="4096"
+    RB_CNT=$((EXPECTED_BYTES / 4096))
+fi
+(
+    _rc=0
+    dd if="${READBACK_DEV}" bs="${RB_BS}" count="${RB_CNT}" iflag=fullblock status=none || _rc=$?
+    echo "${_rc}" > "${WORK}/rb_head.rc"
+) | ( _rc=0; tee "${RFIFO}" || _rc=$?; echo "${_rc}" > "${WORK}/rb_tee.rc" ) \
+  | ( _rc=0; sha256sum > "${WORK}/rb.sha.raw" || _rc=$?; echo "${_rc}" > "${WORK}/rb_sha.rc" )
+wait "${RBPID}"
+
+for stage in rb_head rb_tee rb_wc rb_sha; do
+    RC="$(cat "${WORK}/${stage}.rc" 2>/dev/null || echo missing)"
+    if [ "${RC}" != "0" ]; then
+        echo "FAIL: readback stage '${stage}' failed (rc=${RC})" >&2
+        exit 1
+    fi
+done
+
+RB_BYTES="$(cat "${WORK}/rb.bytes" 2>/dev/null || true)"
+RB_SHA="$(awk '{print $1}' "${WORK}/rb.sha.raw" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+if [ "${RB_BYTES}" != "${EXPECTED_BYTES}" ] || ! printf '%s\n' "${RB_SHA}" | grep -Eq '^[0-9a-f]{64}$' || [ "${RB_SHA}" != "${EXPECTED_SHA256}" ]; then
+    echo "FAIL: readback verification failed (bytes=${RB_BYTES}/${EXPECTED_BYTES}, sha=${RB_SHA})" >&2
+    exit 1
+fi
+
+if [ "${P3S_TEST_SKIP_LABEL:-0}" != "1" ]; then
+    GOT_LABEL="$(dd if="${READBACK_DEV}" bs=1 skip=1144 count=16 2>/dev/null | tr -d '\0')"
+    if [ "${GOT_LABEL}" != "${EXPECTED_LABEL}" ]; then
+        echo "FAIL: post-flash ext4 label '${GOT_LABEL}' != '${EXPECTED_LABEL}'" >&2
+        exit 1
+    fi
+fi
+
+echo "OK: flashed ${REAL_DEV} (PARTNAME=userdata, PARTUUID=${PARTUUID}, ${RB_BYTES} B) sha256=${RB_SHA}"
+exit 0

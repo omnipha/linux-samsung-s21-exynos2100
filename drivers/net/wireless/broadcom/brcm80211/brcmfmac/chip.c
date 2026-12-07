@@ -90,8 +90,8 @@
 /* ARM Cortex M3 core, ID 0x82a */
 #define BCM4329_CORE_ARM_BASE		0x18002000
 
-/* Max possibly supported memory size (limited by IO mapped memory) */
-#define BRCMF_CHIP_MAX_MEMSIZE		(4 * 1024 * 1024)
+/* Max possibly supported memory size (BAR1 windowing supports > 4 MiB) */
+#define BRCMF_CHIP_MAX_MEMSIZE		(8 * 1024 * 1024)
 
 #define CORE_SB(base, field) \
 		(base + SBCONFIGOFF + offsetof(struct sbconfig, field))
@@ -201,6 +201,15 @@ struct sbsocramregs {
 
 #define SOCRAMREGOFFS(_f)	offsetof(struct sbsocramregs, _f)
 #define SYSMEMREGOFFS(_f)	offsetof(struct sbsocramregs, _f)
+
+#define SYSMEM_SRCI_ROMNB_MASK		0x000003e0u
+#define SYSMEM_SRCI_ROMNB_SHIFT		5u
+#define SYSMEM_SRCI_SRNB_MASK		0x0000001fu
+#define SYSMEM_SRCI_SRNB_SHIFT		0u
+#define SYSMEM_SRCI_NEW_ROMNB_MASK	0xff000000u
+#define SYSMEM_SRCI_NEW_ROMNB_SHIFT	24u
+#define SYSMEM_SRCI_NEW_SRNB_MASK	0x00ff0000u
+#define SYSMEM_SRCI_NEW_SRNB_SHIFT	16u
 
 #define ARMCR4_CAP		(0x04)
 #define ARMCR4_BANKIDX		(0x40)
@@ -658,6 +667,7 @@ static u32 brcmf_chip_sysmem_ramsize(struct brcmf_core_priv *sysmem)
 {
 	u32 memsize = 0;
 	u32 coreinfo;
+	u32 nrb = 0;
 	u32 idx;
 	u32 nb;
 	u32 banksize;
@@ -666,12 +676,39 @@ static u32 brcmf_chip_sysmem_ramsize(struct brcmf_core_priv *sysmem)
 		brcmf_chip_resetcore(&sysmem->pub, 0, 0, 0);
 
 	coreinfo = brcmf_chip_core_read32(sysmem, SYSMEMREGOFFS(coreinfo));
-	nb = (coreinfo & SRCI_SRNB_MASK) >> SRCI_SRNB_SHIFT;
+	if (sysmem->pub.rev >= 12) {
+		nrb = (coreinfo & SYSMEM_SRCI_NEW_ROMNB_MASK) >>
+		      SYSMEM_SRCI_NEW_ROMNB_SHIFT;
+		nb = (coreinfo & SYSMEM_SRCI_NEW_SRNB_MASK) >>
+		     SYSMEM_SRCI_NEW_SRNB_SHIFT;
+	} else {
+		/* SYSMEM rev < 12 encodes 5-bit ROMNB[9:5] and 5-bit SRNB[4:0]. */
+		nrb = (coreinfo & SYSMEM_SRCI_ROMNB_MASK) >>
+		      SYSMEM_SRCI_ROMNB_SHIFT;
+		nb = (coreinfo & SYSMEM_SRCI_SRNB_MASK) >>
+		     SYSMEM_SRCI_SRNB_SHIFT;
+	}
 
 	for (idx = 0; idx < nb; idx++) {
-		brcmf_chip_socram_banksize(sysmem, idx, &banksize);
+		u32 bankinfo;
+		u32 bank_idx = idx + nrb;
+
+		/* SYSMEM enumerates ROM banks before RAM banks across all revs. */
+		brcmf_chip_core_write32(sysmem, SYSMEMREGOFFS(bankidx),
+					bank_idx);
+		udelay(10);
+		bankinfo = brcmf_chip_core_read32(sysmem,
+						  SYSMEMREGOFFS(bankinfo));
+		banksize = SOCRAM_BANKINFO_SZBASE *
+			   ((bankinfo & SOCRAM_BANKINFO_SZMASK) + 1);
+		if (idx < 4 || idx + 1 == nb || banksize != 0x40000)
+			brcmf_info("sysmem bank[%u] (regidx=%u): bankinfo=0x%08x size=0x%x\n",
+				   idx, bank_idx, bankinfo, banksize);
 		memsize += banksize;
 	}
+
+	brcmf_info("sysmem rev=%u coreinfo=0x%08x nrb=%u nb=%u memsize=0x%x\n",
+		   sysmem->pub.rev, coreinfo, nrb, nb, memsize);
 
 	return memsize;
 }
@@ -731,6 +768,7 @@ static u32 brcmf_chip_tcm_rambase(struct brcmf_chip_priv *ci)
 	case BRCM_CC_4366_CHIP_ID:
 	case BRCM_CC_43664_CHIP_ID:
 	case BRCM_CC_43666_CHIP_ID:
+	case BRCM_CC_4389_CHIP_ID:
 		return 0x200000;
 	case BRCM_CC_4355_CHIP_ID:
 	case BRCM_CC_4359_CHIP_ID:
@@ -1353,14 +1391,26 @@ static inline void
 brcmf_chip_ca7_set_passive(struct brcmf_chip_priv *chip)
 {
 	struct brcmf_core *core;
+	int i;
 
 	brcmf_chip_disable_arm(chip, BCMA_CORE_ARM_CA7);
 
-	core = brcmf_chip_get_core(&chip->pub, BCMA_CORE_80211);
-	brcmf_chip_resetcore(core, D11_BCMA_IOCTL_PHYRESET |
-				   D11_BCMA_IOCTL_PHYCLOCKEN,
-			     D11_BCMA_IOCTL_PHYCLOCKEN,
-			     D11_BCMA_IOCTL_PHYCLOCKEN);
+	/*
+	 * BCM4389 uses multi-backplane MAC/PHY power domains managed by
+	 * firmware; resetting D11 cores from the host wedges core 0x812
+	 * during FW bring-up (matching Samsung bcmdhd ARMCA7 download init).
+	 */
+	if (chip->pub.chip != BRCM_CC_4389_CHIP_ID) {
+		for (i = 0; (core = brcmf_chip_get_d11core(&chip->pub, i)); i++)
+			brcmf_chip_resetcore(core, D11_BCMA_IOCTL_PHYRESET |
+						   D11_BCMA_IOCTL_PHYCLOCKEN,
+					     D11_BCMA_IOCTL_PHYCLOCKEN,
+					     D11_BCMA_IOCTL_PHYCLOCKEN);
+	}
+
+	core = brcmf_chip_get_core(&chip->pub, BCMA_CORE_SYS_MEM);
+	if (core)
+		brcmf_chip_resetcore(core, 0, 0, 0);
 }
 
 static bool brcmf_chip_ca7_set_active(struct brcmf_chip_priv *chip, u32 rstvec)

@@ -1,6 +1,6 @@
 #!/bin/sh
-# p3s rescue boot menu: choose between SSH-only rescue (default) and
-# rescue with debug USB telnet armed.
+# p3s boot menu: choose between Debian rootfs (default),
+# SSH-only rescue, and rescue with debug USB telnet armed.
 
 TTY="${RESCUE_MENU_TTY:-/dev/ttyGS0}"
 SYSFS="${RESCUE_MENU_SYSFS:-/sys/class/input}"
@@ -66,15 +66,17 @@ else
 fi
 
 say ""
-say "p3s rescue boot menu (timeout ${TIMEOUT}s)"
+say "p3s boot menu (timeout ${TIMEOUT}s)"
 say "---------------------------------------"
-say " default / vol-up / 'rescue' : SSH rescue (initramfs)"
-say " vol-down or 'telnet'        : SSH + USB telnet (DEBUG)"
+say " default / timeout         : boot Debian rootfs (userdata p3s-root)"
+say " vol-up / power / 'rootfs' : boot Debian rootfs"
+say " vol-down or 'rescue'      : rescue mode (stay in initramfs)"
+say " 'telnet'                  : rescue + USB telnet (DEBUG)"
 say "---------------------------------------"
 
 if [ ! -x "$KEYS" ]; then
-    say "boot menu: $KEYS missing; default rescue mode"
-    echo "rescue"
+    say "boot menu: $KEYS missing; default rootfs mode"
+    echo "rootfs"
     exit 0
 fi
 

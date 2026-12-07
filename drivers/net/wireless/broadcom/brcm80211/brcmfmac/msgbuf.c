@@ -22,6 +22,7 @@
 #include "commonring.h"
 #include "flowring.h"
 #include "bus.h"
+#include "feature.h"
 #include "tracepoint.h"
 
 
@@ -49,7 +50,7 @@
 #define MSGBUF_TYPE_LPBK_DMAXFER_CMPLT		0x14
 
 #define NR_TX_PKTIDS				2048
-#define NR_RX_PKTIDS				1024
+#define NR_RX_PKTIDS				4096
 
 #define BRCMF_IOCTL_REQ_PKTID			0xFFFE
 
@@ -61,8 +62,10 @@
 
 #define BRCMF_MSGBUF_PKT_FLAGS_FRAME_802_3	0x01
 #define BRCMF_MSGBUF_PKT_FLAGS_FRAME_802_11	0x02
+#define BRCMF_MSGBUF_PKT_FLAGS_HOST_SFH_LLC	0x10
 #define BRCMF_MSGBUF_PKT_FLAGS_FRAME_MASK	0x07
 #define BRCMF_MSGBUF_PKT_FLAGS_PRIO_SHIFT	5
+#define BRCMF_DOT11_LLC_SNAP_HDR_LEN		8
 
 #define BRCMF_MSGBUF_TX_FLUSH_CNT1		32
 #define BRCMF_MSGBUF_TX_FLUSH_CNT2		96
@@ -289,6 +292,18 @@ struct brcmf_msgbuf_pktids {
 	struct brcmf_msgbuf_pktid *array;
 };
 
+static inline void
+brcmf_msgbuf_set_h2d_cmn_hdr(const struct brcmf_commonring *commonring,
+			     struct msgbuf_common_hdr *hdr, u8 msgtype,
+			     u8 ifidx, u32 request_id)
+{
+	hdr->msgtype = msgtype;
+	hdr->ifidx = ifidx;
+	hdr->flags = brcmf_commonring_h2d_phase(commonring);
+	hdr->rsvd0 = 0;
+	hdr->request_id = cpu_to_le32(request_id);
+}
+
 static void brcmf_msgbuf_rxbuf_ioctlresp_post(struct brcmf_msgbuf *msgbuf);
 
 
@@ -451,10 +466,9 @@ static int brcmf_msgbuf_tx_ioctl(struct brcmf_pub *drvr, int ifidx,
 	msgbuf->reqid++;
 
 	request = (struct msgbuf_ioctl_req_hdr *)ret_ptr;
-	request->msg.msgtype = MSGBUF_TYPE_IOCTLPTR_REQ;
-	request->msg.ifidx = (u8)ifidx;
-	request->msg.flags = 0;
-	request->msg.request_id = cpu_to_le32(BRCMF_IOCTL_REQ_PKTID);
+	brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &request->msg,
+				     MSGBUF_TYPE_IOCTLPTR_REQ, (u8)ifidx,
+				     BRCMF_IOCTL_REQ_PKTID);
 	request->cmd = cpu_to_le32(cmd);
 	request->output_buf_len = cpu_to_le16(len);
 	request->trans_id = cpu_to_le16(msgbuf->reqid);
@@ -642,9 +656,9 @@ brcmf_msgbuf_flowring_create_worker(struct brcmf_msgbuf *msgbuf,
 	}
 
 	create = (struct msgbuf_tx_flowring_create_req *)ret_ptr;
-	create->msg.msgtype = MSGBUF_TYPE_FLOW_RING_CREATE;
-	create->msg.ifidx = work->ifidx;
-	create->msg.request_id = 0;
+	brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &create->msg,
+				     MSGBUF_TYPE_FLOW_RING_CREATE,
+				     work->ifidx, 0);
 	create->tid = brcmf_flowring_tid(msgbuf->flow, flowid);
 	create->flow_ring_id = cpu_to_le16(flowid +
 					   BRCMF_H2D_MSGRING_FLOWRING_IDSTART);
@@ -718,6 +732,83 @@ static u32 brcmf_msgbuf_flowring_create(struct brcmf_msgbuf *msgbuf, int ifidx,
 }
 
 
+struct brcmf_llc_snap_hdr {
+	u8 dsap;
+	u8 ssap;
+	u8 ctl;
+	u8 oui[3];
+	__be16 ethertype;
+} __packed;
+
+static bool brcmf_msgbuf_host_sfh_llc_enabled(struct brcmf_pub *drvr, u8 ifidx)
+{
+	struct brcmf_if *ifp = brcmf_get_ifp(drvr, ifidx);
+
+	if (!ifp)
+		ifp = brcmf_get_ifp(drvr, 0);
+
+	return ifp && brcmf_feat_is_enabled(ifp, BRCMF_FEAT_HOST_SFH_LLC);
+}
+
+/*
+ * Convert an Ethernet II frame in-place to an 802.3 + LLC/SNAP frame so
+ * firmware with host_sfhllc skips Ethernet->802.3 headroom expansion
+ * (lowering wlc_tx minimum headroom from 78 B to the PCIE-configured 70 B).
+ */
+static int brcmf_msgbuf_ether_to_8023(struct sk_buff *skb)
+{
+	struct ethhdr orig_eh;
+	struct ethhdr *neh;
+	struct brcmf_llc_snap_hdr *lsh;
+	u16 ether_type;
+	int err;
+
+	err = skb_cow_head(skb, BRCMF_DOT11_LLC_SNAP_HDR_LEN);
+	if (err)
+		return err;
+
+	memcpy(&orig_eh, skb->data, ETH_HLEN);
+	ether_type = ntohs(orig_eh.h_proto);
+
+	neh = (struct ethhdr *)skb_push(skb, BRCMF_DOT11_LLC_SNAP_HDR_LEN);
+	ether_addr_copy(neh->h_dest, orig_eh.h_dest);
+	ether_addr_copy(neh->h_source, orig_eh.h_source);
+	neh->h_proto = htons(skb->len - ETH_HLEN);
+
+	lsh = (struct brcmf_llc_snap_hdr *)(neh + 1);
+	lsh->dsap = 0xaa;
+	lsh->ssap = 0xaa;
+	lsh->ctl = 0x03;
+	lsh->oui[0] = 0x00;
+	lsh->oui[1] = 0x00;
+	lsh->oui[2] = (ether_type == ETH_P_AARP || ether_type == ETH_P_IPX) ?
+		      0xf8 : 0x00;
+	lsh->ethertype = orig_eh.h_proto;
+
+	return 0;
+}
+
+static void brcmf_msgbuf_8023_to_ether(struct sk_buff *skb)
+{
+	struct ethhdr eh8023;
+	struct brcmf_llc_snap_hdr *lsh;
+
+	if (skb->len < ETH_HLEN + BRCMF_DOT11_LLC_SNAP_HDR_LEN)
+		return;
+
+	if (!pskb_may_pull(skb, ETH_HLEN + BRCMF_DOT11_LLC_SNAP_HDR_LEN))
+		return;
+
+	memcpy(&eh8023, skb->data, ETH_HLEN);
+	if (ntohs(eh8023.h_proto) >= ETH_P_802_3_MIN)
+		return;
+
+	lsh = (struct brcmf_llc_snap_hdr *)(skb->data + ETH_HLEN);
+	eh8023.h_proto = lsh->ethertype;
+	skb_pull(skb, BRCMF_DOT11_LLC_SNAP_HDR_LEN);
+	memcpy(skb->data, &eh8023, ETH_HLEN);
+}
+
 static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 {
 	struct brcmf_flowring *flow = msgbuf->flow;
@@ -739,6 +830,11 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 
 	count = BRCMF_MSGBUF_TX_FLUSH_CNT2 - BRCMF_MSGBUF_TX_FLUSH_CNT1;
 	while (brcmf_flowring_qlen(flow, flowid)) {
+		u8 txhdr[ETH_HLEN];
+		u16 ifidx = brcmf_flowring_ifidx_get(flow, flowid);
+		bool sfh_llc = brcmf_msgbuf_host_sfh_llc_enabled(drvr, ifidx);
+		u16 data_offset = ETH_HLEN;
+
 		skb = brcmf_flowring_dequeue(flow, flowid);
 		if (skb == NULL) {
 			bphy_err(drvr, "No SKB, but qlen %d\n",
@@ -746,9 +842,25 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 			break;
 		}
 		skb_orphan(skb);
+		if (skb->len < ETH_HLEN || !pskb_may_pull(skb, ETH_HLEN)) {
+			brcmf_txfinalize(brcmf_get_ifp(drvr, ifidx), skb,
+					 false);
+			continue;
+		}
+		memcpy(txhdr, skb->data, ETH_HLEN);
+		if (sfh_llc) {
+			if (brcmf_msgbuf_ether_to_8023(skb)) {
+				brcmf_txfinalize(brcmf_get_ifp(drvr, ifidx),
+						 skb, false);
+				continue;
+			}
+			data_offset = 0;
+		}
 		if (brcmf_msgbuf_alloc_pktid(msgbuf->drvr->bus_if->dev,
-					     msgbuf->tx_pktids, skb, ETH_HLEN,
-					     &physaddr, &pktid)) {
+					     msgbuf->tx_pktids, skb,
+					     data_offset, &physaddr, &pktid)) {
+			if (sfh_llc)
+				brcmf_msgbuf_8023_to_ether(skb);
 			brcmf_flowring_reinsert(flow, flowid, skb);
 			bphy_err(drvr, "No PKTID available !!\n");
 			break;
@@ -757,6 +869,8 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 		if (!ret_ptr) {
 			brcmf_msgbuf_get_pktid(msgbuf->drvr->bus_if->dev,
 					       msgbuf->tx_pktids, pktid);
+			if (sfh_llc)
+				brcmf_msgbuf_8023_to_ether(skb);
 			brcmf_flowring_reinsert(flow, flowid, skb);
 			break;
 		}
@@ -764,15 +878,17 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 
 		tx_msghdr = (struct msgbuf_tx_msghdr *)ret_ptr;
 
-		tx_msghdr->msg.msgtype = MSGBUF_TYPE_TX_POST;
-		tx_msghdr->msg.request_id = cpu_to_le32(pktid + 1);
-		tx_msghdr->msg.ifidx = brcmf_flowring_ifidx_get(flow, flowid);
+		brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &tx_msghdr->msg,
+					     MSGBUF_TYPE_TX_POST, ifidx,
+					     pktid + 1);
 		tx_msghdr->flags = BRCMF_MSGBUF_PKT_FLAGS_FRAME_802_3;
+		if (sfh_llc)
+			tx_msghdr->flags |= BRCMF_MSGBUF_PKT_FLAGS_HOST_SFH_LLC;
 		tx_msghdr->flags |= (skb->priority & 0x07) <<
 				    BRCMF_MSGBUF_PKT_FLAGS_PRIO_SHIFT;
 		tx_msghdr->seg_cnt = 1;
-		memcpy(tx_msghdr->txhdr, skb->data, ETH_HLEN);
-		tx_msghdr->data_len = cpu_to_le16(skb->len - ETH_HLEN);
+		memcpy(tx_msghdr->txhdr, txhdr, ETH_HLEN);
+		tx_msghdr->data_len = cpu_to_le16(skb->len - data_offset);
 		address = (u64)physaddr;
 		tx_msghdr->data_buf_addr.high_addr = cpu_to_le32(address >> 32);
 		tx_msghdr->data_buf_addr.low_addr =
@@ -780,6 +896,7 @@ static void brcmf_msgbuf_txflow(struct brcmf_msgbuf *msgbuf, u16 flowid)
 		tx_msghdr->metadata_buf_len = 0;
 		tx_msghdr->metadata_buf_addr.high_addr = 0;
 		tx_msghdr->metadata_buf_addr.low_addr = 0;
+		tx_msghdr->rsvd0 = 0;
 		atomic_inc(&commonring->outstanding_tx);
 		if (count >= BRCMF_MSGBUF_TX_FLUSH_CNT2) {
 			brcmf_commonring_write_complete(commonring);
@@ -903,6 +1020,7 @@ brcmf_msgbuf_process_txstatus(struct brcmf_msgbuf *msgbuf, void *buf)
 	struct msgbuf_tx_status *tx_status;
 	u32 idx;
 	struct sk_buff *skb;
+	struct brcmf_if *ifp;
 	u16 flow_ring_id;
 	u16 flowid;
 
@@ -914,9 +1032,13 @@ brcmf_msgbuf_process_txstatus(struct brcmf_msgbuf *msgbuf, void *buf)
 	if (!skb)
 		return;
 
+	ifp = brcmf_get_ifp(msgbuf->drvr, tx_status->msg.ifidx);
+	if (brcmf_msgbuf_host_sfh_llc_enabled(msgbuf->drvr,
+					      tx_status->msg.ifidx))
+		brcmf_msgbuf_8023_to_ether(skb);
+
 	if (!brcmf_msgbuf_get_flowid(msgbuf, flow_ring_id, &flowid)) {
-		brcmf_txfinalize(brcmf_get_ifp(msgbuf->drvr, tx_status->msg.ifidx),
-				 skb, false);
+		brcmf_txfinalize(ifp, skb, false);
 		return;
 	}
 
@@ -924,8 +1046,7 @@ brcmf_msgbuf_process_txstatus(struct brcmf_msgbuf *msgbuf, void *buf)
 	commonring = msgbuf->flowrings[flowid];
 	atomic_dec(&commonring->outstanding_tx);
 
-	brcmf_txfinalize(brcmf_get_ifp(msgbuf->drvr, tx_status->msg.ifidx),
-			 skb, true);
+	brcmf_txfinalize(ifp, skb, true);
 }
 
 
@@ -987,10 +1108,14 @@ static u32 brcmf_msgbuf_rxbuf_data_post(struct brcmf_msgbuf *msgbuf, u32 count)
 			pktlen = skb->len;
 			physaddr += msgbuf->rx_metadata_offset;
 		}
-		rx_bufpost->msg.msgtype = MSGBUF_TYPE_RXBUF_POST;
-		rx_bufpost->msg.request_id = cpu_to_le32(pktid);
+		brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &rx_bufpost->msg,
+					     MSGBUF_TYPE_RXBUF_POST, 0, pktid);
 
 		address = (u64)physaddr;
+		if (!msgbuf->rxbufpost && !i)
+			dev_info(drvr->bus_if->dev,
+				 "msgbuf first rxbuf dma=%pad len=%u\n",
+				 &physaddr, pktlen);
 		rx_bufpost->data_buf_len = cpu_to_le16((u16)pktlen);
 		rx_bufpost->data_buf_addr.high_addr =
 			cpu_to_le32(address >> 32);
@@ -1083,12 +1208,11 @@ brcmf_msgbuf_rxbuf_ctrl_post(struct brcmf_msgbuf *msgbuf, bool event_buf,
 			brcmf_commonring_write_cancel(commonring, alloced - i);
 			break;
 		}
-		if (event_buf)
-			rx_bufpost->msg.msgtype = MSGBUF_TYPE_EVENT_BUF_POST;
-		else
-			rx_bufpost->msg.msgtype =
-				MSGBUF_TYPE_IOCTLRESP_BUF_POST;
-		rx_bufpost->msg.request_id = cpu_to_le32(pktid);
+		brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &rx_bufpost->msg,
+					     event_buf ?
+					     MSGBUF_TYPE_EVENT_BUF_POST :
+					     MSGBUF_TYPE_IOCTLRESP_BUF_POST,
+					     0, pktid);
 
 		address = (u64)physaddr;
 		rx_bufpost->host_buf_len = cpu_to_le16((u16)pktlen);
@@ -1404,12 +1528,17 @@ again:
 int brcmf_proto_msgbuf_rx_trigger(struct device *dev)
 {
 	struct brcmf_bus *bus_if = dev_get_drvdata(dev);
-	struct brcmf_pub *drvr = bus_if->drvr;
-	struct brcmf_msgbuf *msgbuf = (struct brcmf_msgbuf *)drvr->proto->pd;
+	struct brcmf_pub *drvr = bus_if ? bus_if->drvr : NULL;
+	struct brcmf_msgbuf *msgbuf;
 	struct brcmf_commonring *commonring;
 	void *buf;
 	u32 flowid;
 	int qlen;
+
+	if (!drvr || !drvr->proto || !drvr->proto->pd)
+		return 0;
+
+	msgbuf = (struct brcmf_msgbuf *)drvr->proto->pd;
 
 	buf = msgbuf->commonrings[BRCMF_D2H_MSGRING_RX_COMPLETE];
 	brcmf_msgbuf_process_rx(msgbuf, buf);
@@ -1481,9 +1610,8 @@ void brcmf_msgbuf_delete_flowring(struct brcmf_pub *drvr, u16 flowid)
 
 	ifidx = brcmf_flowring_ifidx_get(msgbuf->flow, flowid);
 
-	delete->msg.msgtype = MSGBUF_TYPE_FLOW_RING_DELETE;
-	delete->msg.ifidx = ifidx;
-	delete->msg.request_id = 0;
+	brcmf_msgbuf_set_h2d_cmn_hdr(commonring, &delete->msg,
+				     MSGBUF_TYPE_FLOW_RING_DELETE, ifidx, 0);
 
 	delete->flow_ring_id = cpu_to_le16(flowid +
 					   BRCMF_H2D_MSGRING_FLOWRING_IDSTART);
@@ -1629,7 +1757,12 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 		goto fail;
 
 	msgbuf->rx_dataoffset = if_msgbuf->rx_dataoffset;
-	msgbuf->max_rxbufpost = if_msgbuf->max_rxbufpost;
+	/*
+	 * Keep RX data buffer posting comfortably inside Ring 1 (h2drx) depth
+	 * and NR_RX_PKTIDS so control-response and event rings are never starved.
+	 */
+	msgbuf->max_rxbufpost = min_t(u16, if_msgbuf->max_rxbufpost,
+				      BRCMF_H2D_MSGRING_RXPOST_SUBMIT_MAX_ITEM / 2);
 
 	msgbuf->max_ioctlrespbuf = BRCMF_MSGBUF_MAX_IOCTLRESPBUF_POST;
 	msgbuf->max_eventbuf = BRCMF_MSGBUF_MAX_EVENTBUF_POST;
@@ -1652,6 +1785,8 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 	brcmf_dbg(MSGBUF, "Feeding buffers, rx data %d, rx event %d, rx ioctl resp %d\n",
 		  msgbuf->max_rxbufpost, msgbuf->max_eventbuf,
 		  msgbuf->max_ioctlrespbuf);
+	brcmf_msgbuf_rxbuf_ioctlresp_post(msgbuf);
+	brcmf_msgbuf_rxbuf_event_post(msgbuf);
 	count = 0;
 	do {
 		brcmf_msgbuf_rxbuf_data_fill(msgbuf);
@@ -1661,8 +1796,12 @@ int brcmf_proto_msgbuf_attach(struct brcmf_pub *drvr)
 			break;
 		count++;
 	} while (count < 10);
-	brcmf_msgbuf_rxbuf_event_post(msgbuf);
-	brcmf_msgbuf_rxbuf_ioctlresp_post(msgbuf);
+
+	dev_info(drvr->bus_if->dev,
+		 "msgbuf attached: ioctbuf=%pad max_rxbufpost=%u rxbufpost=%u eventbuf=%u ioctlresp=%u\n",
+		 &msgbuf->ioctbuf_handle, msgbuf->max_rxbufpost,
+		 msgbuf->rxbufpost, msgbuf->cur_eventbuf,
+		 msgbuf->cur_ioctlrespbuf);
 
 	INIT_WORK(&msgbuf->flowring_work, brcmf_msgbuf_flowring_worker);
 	spin_lock_init(&msgbuf->flowring_work_lock);
