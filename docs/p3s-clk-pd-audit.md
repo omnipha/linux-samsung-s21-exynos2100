@@ -410,5 +410,22 @@ Sobald `v54-cmu-peric1-pinctrl` im Warmboot auf `mb011` (`RESULT.txt` PASS) best
    - Regression auf kalter Hardware: USB NCM (`172.16.42.2`) + `ttyACM0` + key-only SSH, UFS `sda34` `rw`, Phosh/DECON0 (inkl. visueller Display-/Screenshot-Prüfung), Touch `s6sy761` (inkl. Finger-Check falls vor Ort möglich), WLAN (`wlp1s0` Stage 7 + SSH über WLAN), GPU Stage 4 (`p3s-gpu-accept` PASS).
 4. **Ramoops-/Fallback-Bereitschaft**: `pstore`/ramoops (`0x8f000000`) nach Kaltstart sauber; bekannter Fallback `v53` (`ecb8cc0fdef93cf4016b13383c2d74f6b365822b81703626e1984d52160fb5b5`) bzw. TWRP-Recovery griffbereit.
 
+### 9.5 Messung `v54-cmu-peric1-pinctrl` (`3a0583a0-a19d-4c1c-8a4d-1c68f45cbed6`, Warmstart-PASS)
+
+Supervisor-Abnahme auf `mb011` (`2026-12-07 07:10–07:15 Europe/Berlin`, Image `v54-cmu-peric1-pinctrl` `boot.img` SHA-256 `21211b029b131e078781a9b4e95c8dbe1759201bf0ecd23266a0811875fa45da`, Commit `61ba61f02` auf `feat/issue-56-etappe4`, `verify.sh` `322 passed, 0 failed`, `~/phone-second-life-data/mb011/images/v54-cmu-peric1-pinctrl/RESULT.txt` & `measure-clk-pd-v54-20261207-stage4.txt` SHA-256 `5fe7c52669209c93fe62af9c6acc53a2915c213682ef5c32d07a3dace3fe9ca5`):
+- **Ergebnis**: **WARMBOOT-TEILTEST PASS** (`boot_id` vorher `8bca60dc` unter `v53`, nach `systemctl reboot` `3a0583a0-a19d-4c1c-8a4d-1c68f45cbed6`). `/proc/cmdline` und DT `chosen/bootargs` **ohne** `clk_ignore_unused` / `pd_ignore_unused`; `dmesg` `0.415584 s` `"clk: Disabling unused clocks"` / `"PM: genpd: Disabling unused power domains"`.
+- **Clocks & Pinctrl**:
+  - `clk_orphan_summary`: leer (`0` Orphan-Clocks); `usi_200m` verschwunden.
+  - `10700000.clock-controller` (`cmu_peric1`): `drv=exynos2100-cmu`, `dt_clks=yes`.
+  - `10430000.pinctrl`, `10730000.pinctrl`, `11040000.pinctrl`: alle drei `drv=samsung-pinctrl`, `dt_clks=yes`.
+  - `gout_peric0_gpio_pclk`, `gout_peric1_gpio_pclk`, `gout_hsi1_gpio_pclk`: `prepare_cnt=1`, im Idle `enable_cnt=0`, `hw=N`, Consumer `10430000.pinctrl`/`10730000.pinctrl`/`11040000.pinctrl` (`"pclk"`).
+  - Alle 8 `CMU_PERIC1`-Infra-Gates + `gout_peric0_{cmu_pclk,lhm_axi_p,sysreg_pclk}`: `enable_cnt=1`, `hw=Y`.
+  - `dout_cmu_peric0_bus` (`66.67 MHz`) & `dout_cmu_peric1_bus` (`66.67 MHz`): `enable_cnt=2`, Consumer `10400000.clock-controller` / `10700000.clock-controller` (`"bus"`). `dout_cmu_hsi1_bus` (`266.5 MHz`): `enable_cnt=2`, Consumer `11000000.clock-controller` (`"bus"`), `gout_cmu_hsi1_bus` `enable_cnt=2` (`hw=Y`, `533 MHz`).
+  - **Dokumentierte Abweichung zur Messliste 9.2**: `gout_cmu_peric0_bus` und `gout_cmu_peric1_bus` zeigen `enable_cnt=1` (`hw=Y`, `400 MHz`) statt `>=2`, weil `exynos_arm64_enable_bus_clk()` am Kind `dout_cmu_peric{0,1}_bus` (`enable_cnt=2`) konsumiert und die gesamte `CMU_PERIC{0,1}`-Kinderschar darunter auf dem gemeinsamen `DIV`-Knoten aggregiert wird (`dout_cmu_peric{0,1}_bus` -> `gout_cmu_peric{0,1}_bus` = `1`). Hardwareseitig aktiv (`hw=Y`), kein Fehler.
+- **PM-Domains (`pm_genpd_summary`)**: Alle 5 Domains (`pd_dpub` `15862000`, `pd_dpuf0` `15862080`, `pd_dpuf1` `15862100` mit `genpd:{0,1,2}:chosen:framebuffer` `active`; `pd_hsi0` `15862480` mit `10c00000.phy` + `10e00000.usb` `active`; `pd_embedded_g3d` `15862300` mit `18500000.gpu`) `on`.
+- **Regressionstest**: USB NCM (`172.16.42.2`), `ttyACM0`, key-only SSH (`root`/`rescue`), `sudo -n`, UFS `sda34` `rw` (`sda` `ro=0`, `sdb..sde` `ro=1`), Phosh (`greetd`/`phoc`/`phosh`, `simpledrm`/`fb0`), I2C (`s2dos05`, `max77705-typec`, `max77705-charger`), Touch `s6sy761` (`2-0048`), WLAN PCIe Stage 7 (`wlp1s0` UP `mindstorms` `192.168.178.155`, Autoconnect nach 17 s + SSH über WLAN-IP), GPU Stage 4 (`p3s-gpu-init --target 4`, `p3s-gpu-accept --pm-wait-ms 50` PASS `9/9`, `0x9202`), kein `dmesg`-Fehler (`failed to enable clock` abwesend).
+- **Ehrlich offen (nicht unter `v54` getestet)**: visuelle Display-Prüfung (Screenshot/Sichtprüfung), Kaltstart (`#54` Akzeptanz 3 offen — `systemctl reboot` war ein Warmstart), Touch mit Finger.
+
+
 
 
