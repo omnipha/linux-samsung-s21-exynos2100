@@ -991,83 +991,93 @@ static int cs35l41_boost_config(struct device *dev, struct regmap *regmap, int b
 	unsigned char bst_lbst_val, bst_cbst_range, bst_ipk_scaled;
 	int ret;
 
-	switch (boost_ind) {
-	case 1000:	/* 1.0 uH */
-		bst_lbst_val = 0;
-		break;
-	case 1200:	/* 1.2 uH */
-		bst_lbst_val = 1;
-		break;
-	case 1500:	/* 1.5 uH */
-		bst_lbst_val = 2;
-		break;
-	case 2200:	/* 2.2 uH */
-		bst_lbst_val = 3;
-		break;
-	default:
-		dev_err(dev, "Invalid boost inductor value: %d nH\n", boost_ind);
-		return -EINVAL;
-	}
-
-	switch (boost_cap) {
-	case 0 ... 19:
-		bst_cbst_range = 0;
-		break;
-	case 20 ... 50:
-		bst_cbst_range = 1;
-		break;
-	case 51 ... 100:
-		bst_cbst_range = 2;
-		break;
-	case 101 ... 200:
-		bst_cbst_range = 3;
-		break;
-	default:
-		if (boost_cap < 0) {
-			dev_err(dev, "Invalid boost capacitor value: %d nH\n", boost_cap);
+	/*
+	 * Vendor universal2100 p3s_eur_openx_w01_r22.dts omits boost_ind and
+	 * boost_cap and leaves PWR_CTRL2 BST_EN=0 at probe; allow omitting both
+	 * so chip OTP/bootloader boost coefficients remain untouched until PMU.
+	 */
+	if (boost_ind >= 0 || boost_cap >= 0) {
+		switch (boost_ind) {
+		case 1000:	/* 1.0 uH */
+			bst_lbst_val = 0;
+			break;
+		case 1200:	/* 1.2 uH */
+			bst_lbst_val = 1;
+			break;
+		case 1500:	/* 1.5 uH */
+			bst_lbst_val = 2;
+			break;
+		case 2200:	/* 2.2 uH */
+			bst_lbst_val = 3;
+			break;
+		default:
+			dev_err(dev, "Invalid boost inductor value: %d nH\n", boost_ind);
 			return -EINVAL;
 		}
-		/* 201 uF and greater */
-		bst_cbst_range = 4;
+
+		switch (boost_cap) {
+		case 0 ... 19:
+			bst_cbst_range = 0;
+			break;
+		case 20 ... 50:
+			bst_cbst_range = 1;
+			break;
+		case 51 ... 100:
+			bst_cbst_range = 2;
+			break;
+		case 101 ... 200:
+			bst_cbst_range = 3;
+			break;
+		default:
+			if (boost_cap < 0) {
+				dev_err(dev, "Invalid boost capacitor value: %d nH\n", boost_cap);
+				return -EINVAL;
+			}
+			/* 201 uF and greater */
+			bst_cbst_range = 4;
+		}
+
+		ret = regmap_update_bits(regmap, CS35L41_BSTCVRT_COEFF,
+					 CS35L41_BST_K1_MASK | CS35L41_BST_K2_MASK,
+					 cs35l41_bst_k1_table[bst_lbst_val][bst_cbst_range]
+						<< CS35L41_BST_K1_SHIFT |
+					 cs35l41_bst_k2_table[bst_lbst_val][bst_cbst_range]
+						<< CS35L41_BST_K2_SHIFT);
+		if (ret) {
+			dev_err(dev, "Failed to write boost coefficients: %d\n", ret);
+			return ret;
+		}
+
+		ret = regmap_update_bits(regmap, CS35L41_BSTCVRT_SLOPE_LBST,
+					 CS35L41_BST_SLOPE_MASK | CS35L41_BST_LBST_VAL_MASK,
+					 cs35l41_bst_slope_table[bst_lbst_val]
+						<< CS35L41_BST_SLOPE_SHIFT |
+					 bst_lbst_val << CS35L41_BST_LBST_VAL_SHIFT);
+		if (ret) {
+			dev_err(dev, "Failed to write boost slope/inductor value: %d\n", ret);
+			return ret;
+		}
 	}
 
-	if (boost_ipk < 1600 || boost_ipk > 4500) {
-		dev_err(dev, "Invalid boost inductor peak current: %d mA\n", boost_ipk);
-		return -EINVAL;
+	if (boost_ipk >= 0 || boost_ind >= 0 || boost_cap >= 0) {
+		if (boost_ipk < 1600 || boost_ipk > 4500) {
+			dev_err(dev, "Invalid boost inductor peak current: %d mA\n", boost_ipk);
+			return -EINVAL;
+		}
+
+		bst_ipk_scaled = ((boost_ipk - 1600) / 50) + 0x10;
+
+		ret = regmap_update_bits(regmap, CS35L41_BSTCVRT_PEAK_CUR, CS35L41_BST_IPK_MASK,
+					 bst_ipk_scaled << CS35L41_BST_IPK_SHIFT);
+		if (ret) {
+			dev_err(dev, "Failed to write boost inductor peak current: %d\n", ret);
+			return ret;
+		}
 	}
 
-	ret = regmap_update_bits(regmap, CS35L41_BSTCVRT_COEFF,
-				 CS35L41_BST_K1_MASK | CS35L41_BST_K2_MASK,
-				 cs35l41_bst_k1_table[bst_lbst_val][bst_cbst_range]
-					<< CS35L41_BST_K1_SHIFT |
-				 cs35l41_bst_k2_table[bst_lbst_val][bst_cbst_range]
-					<< CS35L41_BST_K2_SHIFT);
-	if (ret) {
-		dev_err(dev, "Failed to write boost coefficients: %d\n", ret);
-		return ret;
-	}
-
-	ret = regmap_update_bits(regmap, CS35L41_BSTCVRT_SLOPE_LBST,
-				 CS35L41_BST_SLOPE_MASK | CS35L41_BST_LBST_VAL_MASK,
-				 cs35l41_bst_slope_table[bst_lbst_val]
-					<< CS35L41_BST_SLOPE_SHIFT |
-				 bst_lbst_val << CS35L41_BST_LBST_VAL_SHIFT);
-	if (ret) {
-		dev_err(dev, "Failed to write boost slope/inductor value: %d\n", ret);
-		return ret;
-	}
-
-	bst_ipk_scaled = ((boost_ipk - 1600) / 50) + 0x10;
-
-	ret = regmap_update_bits(regmap, CS35L41_BSTCVRT_PEAK_CUR, CS35L41_BST_IPK_MASK,
-				 bst_ipk_scaled << CS35L41_BST_IPK_SHIFT);
-	if (ret) {
-		dev_err(dev, "Failed to write boost inductor peak current: %d\n", ret);
-		return ret;
-	}
-
+	/* Keep boost disabled at probe (matches universal2100); DAPM PMU enables it */
 	regmap_update_bits(regmap, CS35L41_PWR_CTRL2, CS35L41_BST_EN_MASK,
-			   CS35L41_BST_EN_DEFAULT << CS35L41_BST_EN_SHIFT);
+			   CS35L41_BST_DIS_FET_OFF << CS35L41_BST_EN_SHIFT);
 
 	return 0;
 }
