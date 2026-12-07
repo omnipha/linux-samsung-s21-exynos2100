@@ -108,6 +108,15 @@
 		regulator-always-on;
 	};
 
+	vbat: regulator-vbat {
+		compatible = "regulator-fixed";
+		regulator-name = "VBAT";
+		regulator-min-microvolt = <4200000>;
+		regulator-max-microvolt = <4200000>;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
 	/*
 	 * 12 GiB DRAM map as populated by sboot on SM-G998B (mb011).
 	 * Low 2 GiB (0x80000000..0xffffffff) minus secure carveouts;
@@ -606,7 +615,7 @@
 	status = "okay";
 };
 
-/* PERIC2 USI19 / HSI2C19 (#60 Schritt 1a): bus isolation without CS35L41/ALSA */
+/* Dual CS35L41 speaker amplifiers (#60 Schritt 3 / v63: no IRQ line, no ldo2 always-on) */
 &usi_19 {
 	status = "okay";
 };
@@ -616,11 +625,45 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&hsi2c_19_bus>;
 	status = "okay";
+
+	speaker-amp@40 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x40>;
+		reset-gpios = <&gpb1 0 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&amp_va_ldo2>;
+		VP-supply = <&vbat>;
+		sound-name-prefix = "cs35l40-bot";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		#sound-dai-cells = <1>;
+	};
+
+	speaker-amp@41 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x41>;
+		reset-gpios = <&gpb1 3 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&amp_va_ldo2>;
+		VP-supply = <&vbat>;
+		sound-name-prefix = "cs35l40-rcv";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		#sound-dai-cells = <1>;
+	};
 };
 
 /* Voltages are kept as programmed by OTP / bootloader */
 &main_pmic {
 	regulators {
+		amp_va_ldo2: ldo2 {
+			regulator-name = "vdd_ldo2";
+		};
+
 		usb_ldo10: ldo10 {
 			regulator-name = "vdd085_usb";
 		};

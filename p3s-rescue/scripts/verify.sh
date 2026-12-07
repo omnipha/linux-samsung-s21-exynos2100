@@ -1926,7 +1926,7 @@ else
 	bad "vmlinux missing exynos_dsim_bl driver symbols"
 fi
 
-section "PERIC2 HSI2C19 + SND subsystem (#60 Schritt 2 / v62)"
+section "PERIC2 HSI2C19 + CS35L41 no-IRQ/no-ldo2-always-on (#60 Schritt 3 / v63)"
 for sym in CONFIG_SOUND CONFIG_SND CONFIG_SND_SOC CONFIG_SND_SOC_CS35L41_I2C; do
 	require_cfg "${sym#CONFIG_}" y
 done
@@ -1936,11 +1936,17 @@ if grep -q 'pinctrl6 = "/soc@0/pinctrl@11d30000"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'pinctrl@11d30000' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'usi@11f100c0' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'i2c@11f10000' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'cirrus,cs35l41' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'spk-amp-int-pins' "${OUTDIR}/verify-dtb.dts"; then
-	ok "DTB wires CMU_PERIC2, pinctrl6 (11d30000), and usi_19/hsi2c_19 (11f10000) cleanly without CS35L41"
+   && grep -q 'compatible = "cirrus,cs35l41"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'sound-name-prefix = "cs35l40-bot"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'sound-name-prefix = "cs35l40-rcv"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'regulator-vbat' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'regulator-name = "vdd_ldo2"' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'spk-amp-int-pins' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'cs35l41-.-reset-pins' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'cirrus,gpio2-src-select' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB wires CS35L41@40/@41 with gpb1 reset-gpios and ldo2 (no always-on, no IRQ line)"
 else
-	bad "DTB PERIC2/HSI2C19 isolation state mismatch"
+	bad "DTB CS35L41 Schritt 3 isolation state mismatch"
 fi
 if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys
@@ -1959,7 +1965,7 @@ else
 fi
 if grep -q "cs35l41_i2c_probe" "${OUTDIR}/verify-vmlinux.syms" \
    && grep -q "cs35l41_probe" "${OUTDIR}/verify-vmlinux.syms"; then
-	ok "vmlinux includes cs35l41_i2c_probe and cs35l41_probe (DT nodes disabled in v62)"
+	ok "vmlinux includes cs35l41_i2c_probe and cs35l41_probe"
 else
 	bad "vmlinux missing cs35l41 I2C codec driver symbols"
 fi
