@@ -226,7 +226,7 @@ static const struct samsung_gate_clock top_gate_clks[] __initconst = {
 	GATE(CLK_GOUT_CMU_PERIC0_BUS, "gout_cmu_peric0_bus",
 	     "mout_cmu_peric0_bus", CLK_CON_GAT_GATE_CLKCMU_PERIC0_BUS, 21,
 	     CLK_IS_CRITICAL | CLK_SET_RATE_PARENT, 0),
-	/* Keep PERIC0/HSI0 IP gates on while consumers still use fixed-clock. */
+	/* Keep PERIC0 IP gates and unconsumed HSI0 DPGTC on; HSI0 BUS/USB31DRD are held by consumers. */
 	GATE(CLK_GOUT_CMU_PERIC0_IP0, "gout_cmu_peric0_ip0",
 	     "mout_cmu_peric0_ip0", CLK_CON_GAT_GATE_CLKCMU_PERIC0_IP0, 21,
 	     CLK_IS_CRITICAL | CLK_SET_RATE_PARENT, 0),
@@ -238,10 +238,10 @@ static const struct samsung_gate_clock top_gate_clks[] __initconst = {
 	     CLK_IS_CRITICAL | CLK_SET_RATE_PARENT, 0),
 	GATE(CLK_GOUT_CMU_HSI0_BUS, "gout_cmu_hsi0_bus",
 	     "mout_cmu_hsi0_bus", CLK_CON_GAT_GATE_CLKCMU_HSI0_BUS, 21,
-	     CLK_IS_CRITICAL | CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT, 0),
 	GATE(CLK_GOUT_CMU_HSI0_USB31DRD, "gout_cmu_hsi0_usb31drd",
 	     "mout_cmu_hsi0_usb31drd", CLK_CON_GAT_GATE_CLKCMU_HSI0_USB31DRD_CPY,
-	     21, CLK_IS_CRITICAL | CLK_SET_RATE_PARENT, 0),
+	     21, CLK_SET_RATE_PARENT, 0),
 	GATE(CLK_GOUT_CMU_HSI0_DPGTC, "gout_cmu_hsi0_dpgtc",
 	     "mout_cmu_hsi0_dpgtc", CLK_CON_GAT_GATE_CLKCMU_HSI0_DPGTC_CPY,
 	     21, CLK_IS_CRITICAL | CLK_SET_RATE_PARENT, 0),
@@ -329,9 +329,12 @@ CLK_OF_DECLARE(exynos2100_cmu_top, "samsung,exynos2100-cmu-top",
 #define PLL_CON0_MUX_CLKCMU_HSI0_BUS_USER			0x0600
 #define PLL_CON0_MUX_CLKCMU_HSI0_DPGTC_USER			0x0610
 #define PLL_CON0_MUX_CLKCMU_HSI0_USB31DRD_USER			0x0620
+#define PLL_CON0_MUX_CLK_USB20PHY_USER				0x0660
 
 #define CLK_CON_MUX_MUX_CLK_HSI0_BUS				0x1000
 #define CLK_CON_MUX_MUX_CLK_HSI0_USB31DRD			0x1004
+
+#define CLK_CON_DIV_DIV_CLK_HSI0_USB31DRD			0x1800
 
 #define CLK_CON_GAT_HSI0_CMU_HSI0_PCLK				0x2000
 #define CLK_CON_GAT_D_TZPC_HSI0_PCLK				0x200c
@@ -360,8 +363,10 @@ static const unsigned long hsi0_clk_regs[] __initconst = {
 	PLL_CON0_MUX_CLKCMU_HSI0_BUS_USER,
 	PLL_CON0_MUX_CLKCMU_HSI0_DPGTC_USER,
 	PLL_CON0_MUX_CLKCMU_HSI0_USB31DRD_USER,
+	PLL_CON0_MUX_CLK_USB20PHY_USER,
 	CLK_CON_MUX_MUX_CLK_HSI0_BUS,
 	CLK_CON_MUX_MUX_CLK_HSI0_USB31DRD,
+	CLK_CON_DIV_DIV_CLK_HSI0_USB31DRD,
 	CLK_CON_GAT_HSI0_CMU_HSI0_PCLK,
 	CLK_CON_GAT_D_TZPC_HSI0_PCLK,
 	CLK_CON_GAT_LHM_AXI_P_HSI0_I_CLK,
@@ -388,12 +393,17 @@ static const unsigned long hsi0_qch_regs[] __initconst = {
 	QCH_CON_USB31DRD_QCH_SLV_LINK,
 };
 
+static const struct samsung_fixed_rate_clock hsi0_fixed_clks[] __initconst = {
+	FRATE(0, "usb20phy_clk", NULL, 0, 60000000),
+};
+
 PNAME(mout_hsi0_bus_user_p) = { "oscclk", "dout_cmu_hsi0_bus" };
 PNAME(mout_hsi0_dpgtc_user_p) = { "oscclk", "dout_cmu_hsi0_dpgtc" };
 PNAME(mout_hsi0_usb31drd_user_p) = { "oscclk", "dout_cmu_hsi0_usb31drd" };
+PNAME(mout_hsi0_usb20phy_user_p) = { "oscclk", "usb20phy_clk" };
 PNAME(mout_hsi0_bus_p) = { "mout_hsi0_bus_user", "oscclk" };
 PNAME(mout_hsi0_usb31drd_p) = {
-	"mout_hsi0_usb31drd_user", "oscclk", "oscclk", "oscclk",
+	"mout_hsi0_usb31drd_user", "oscclk", "dout_hsi0_usb31drd", "oscclk",
 };
 
 static const struct samsung_mux_clock hsi0_mux_clks[] __initconst = {
@@ -404,10 +414,18 @@ static const struct samsung_mux_clock hsi0_mux_clks[] __initconst = {
 	MUX(CLK_MOUT_HSI0_USB31DRD_USER, "mout_hsi0_usb31drd_user",
 	    mout_hsi0_usb31drd_user_p,
 	    PLL_CON0_MUX_CLKCMU_HSI0_USB31DRD_USER, 4, 1),
+	MUX(CLK_MOUT_HSI0_USB20PHY_USER, "mout_hsi0_usb20phy_user",
+	    mout_hsi0_usb20phy_user_p, PLL_CON0_MUX_CLK_USB20PHY_USER, 4, 1),
 	MUX(CLK_MOUT_HSI0_BUS, "mout_hsi0_bus", mout_hsi0_bus_p,
 	    CLK_CON_MUX_MUX_CLK_HSI0_BUS, 0, 1),
 	MUX(CLK_MOUT_HSI0_USB31DRD, "mout_hsi0_usb31drd", mout_hsi0_usb31drd_p,
 	    CLK_CON_MUX_MUX_CLK_HSI0_USB31DRD, 0, 2),
+};
+
+static const struct samsung_fixed_factor_clock hsi0_fixed_factor_clks[] __initconst = {
+	/* Vendor cal-if FIXEDFACTOR(DIV_CLK_HSI0_USB31DRD, MUX_CLK_USB20PHY_USER, 2) -> /3 */
+	FFACTOR(CLK_DOUT_HSI0_USB31DRD, "dout_hsi0_usb31drd",
+		"mout_hsi0_usb20phy_user", 1, 3, 0),
 };
 
 static const struct samsung_gate_clock hsi0_gate_clks[] __initconst = {
@@ -459,13 +477,17 @@ static const struct samsung_gate_clock hsi0_gate_clks[] __initconst = {
 	     CLK_CON_GAT_USB31DRD_USBPCS_APB_CLK, 21, CLK_SET_RATE_PARENT, 0),
 };
 
-#define HSI0_NR_CLKS		(CLK_GOUT_HSI0_USB31DRD_USBPCS_APB_CLK + 1)
+#define HSI0_NR_CLKS		(CLK_DOUT_HSI0_USB31DRD + 1)
 
 static const struct samsung_cmu_info hsi0_cmu_info __initconst = {
 	.mux_clks		= hsi0_mux_clks,
 	.nr_mux_clks		= ARRAY_SIZE(hsi0_mux_clks),
 	.gate_clks		= hsi0_gate_clks,
 	.nr_gate_clks		= ARRAY_SIZE(hsi0_gate_clks),
+	.fixed_clks		= hsi0_fixed_clks,
+	.nr_fixed_clks		= ARRAY_SIZE(hsi0_fixed_clks),
+	.fixed_factor_clks	= hsi0_fixed_factor_clks,
+	.nr_fixed_factor_clks	= ARRAY_SIZE(hsi0_fixed_factor_clks),
 	.nr_clk_ids		= HSI0_NR_CLKS,
 	.clk_regs		= hsi0_clk_regs,
 	.nr_clk_regs		= ARRAY_SIZE(hsi0_clk_regs),
