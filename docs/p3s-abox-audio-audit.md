@@ -1,6 +1,6 @@
 # Exynos 2100 (p3s) ABOX & Audio DT Audit (#60)
 
-Stand: 2026-12-07 (`main` auf `v67`/`v68`-Audio-Basis; `v66-ldo2-only` **FAIL BOOTLOOP** bestätigt, kein `cs35l41`/`gpb1`/`ldo2`).
+Stand: 2026-12-07 (`main` auf `v68-usb-audio`, **PASS**; `v66-ldo2-only` **FAIL BOOTLOOP** bestätigt, kein `cs35l41`/`gpb1`/`ldo2`).
 Quellenabgleich gegen `android_kernel_samsung_universal2100` (`arch/arm64/boot/dts/exynos/exynos2100.dts`, `arch/arm64/boot/dts/samsung/p3s/p3s_eur_openx_w01_r22.dts`, `sound/soc/samsung/abox/`).
 
 ## 0. Live-Messung auf `v67` (`d84ff445`, `bafa3102`, SSH read-only 2026-12-07 19:25 CET)
@@ -37,3 +37,21 @@ In `v62` sind `CONFIG_SOUND=y`, `CONFIG_SND=y` und `CONFIG_SND_SOC=y` aktiv, sod
 
 1. **USB-Audio (`CONFIG_SND_USB_AUDIO=y` -> `v68-usb-audio`):** Einzige Konfigurationsänderung in `p3s_rescue_defconfig` (mit Kconfig-Abhängigkeiten `CONFIG_SND_USB=y`, `CONFIG_SND_HWDEP=y`, `CONFIG_SND_RAWMIDI=y`, ohne DT-Änderung) für USB-C Audio-Adapter/DACs in `/proc/asound/cards` und PipeWire.
 2. **Bluetooth A2DP (`hci0`):** Bereits aktiv im Userspace (`BlueZ 5.82-1.1`, `PipeWire 1.4.2-1`, `WirePlumber 0.5.8-2`, `libspa-0.2-bluetooth 1.4.2-1` mit `Audio Source`/`Audio Sink`/`AVRCP`/`HFP`-UUIDs).
+
+## 5. Live-Messung BT-A2DP & WirePlumber auf `v68` (`39789e1e`, SSH 2026-12-07 19:50 CET)
+
+1. **Kernel & ALSA (`v68-usb-audio`):**
+   - `boot_id`: `39789e1e-3c5d-4cb7-809d-3dd57b48fdd0`, Kernel `7.3.0-p3s-rescue` (`618ca4ccc`, SHA `0a1093e6...`), `PASS` (`RESULT.txt`, 169 s+).
+   - `zcat /proc/config.gz`: `CONFIG_SND_USB_AUDIO=y`, `CONFIG_SND_USB=y`, `CONFIG_SND_HWDEP=y`, `CONFIG_SND_RAWMIDI=y`, `CONFIG_BT_HCIUART=y`, `CONFIG_BT_HCIUART_H4=y`, `CONFIG_BT_HCIUART_BCM=y`, `CONFIG_BT_BCM=y`.
+   - `dmesg`: `usbcore: registered new interface driver snd-usb-audio`; `hci0`: `BCM4389C1 SEMCO E53 ES40` mit Patch `brcm/BCM.samsung,p3s.hcd`; `/proc/asound/cards`: `--- no soundcards ---` (kein USB-Audio-Geraet angesteckt).
+2. **Bluetooth-Controller (`hci0`) & Pairing-/Scan-Test:**
+   - `hciconfig -a hci0` / `btmgmt info`: `BD Address: 43:89:00:00:1F:AC`, `Type: Primary Bus: UART`, `UP RUNNING`, HCI/LMP `5.2 (0xb)`, `supported settings: powered connectable fast-connectable discoverable bondable link-security ssp br/edr le advertising secure-conn ...`, `current settings: powered ssp br/edr le secure-conn cis-central`.
+   - `bluetoothctl show`: `Powered: yes`, `Discoverable: no`, `Pairable: no` (BlueZ-Standard fuer eingehende Requests ohne offenes Settings-Panel; ausgehendes `pair <MAC>` funktioniert mit `bondable`/`ssp`/`secure-conn` direkt), UUIDs u. a. `Audio Source (0000110a...)`, `Audio Sink (0000110b...)`, `A/V Remote Control (0000110e...)`, `A/V Remote Control Target (0000110c...)`, `Handsfree Audio Gateway (0000111f...)`, `Handsfree (0000111e...)`.
+   - `bluetoothctl devices` vor Scan: keine gepairten Geraete vorhanden.
+   - `bluetoothctl --timeout 6 scan on`: `SetDiscoveryFilter success`, `Discovery started` (`Discovering: yes`), innerhalb 6 s **53** Geraete via BR/EDR+BLE gefunden (darunter Audio-Beacons `4C:87:5D:13:83:81 LE-Bose Revolve+ SoundLink`, `70:26:05:3A:87:FE LE_WH-1000XM2`); danach `Discovering: no` sauber beendet.
+3. **WirePlumber `bluez-monitor`, A2DP-Codecs & Default-Sink-Wechsel:**
+   - Systemd-User-Dienste (`UID 1000` `rescue`): `pipewire.service` (`1.4.2-1`), `pipewire-pulse.service` (`1.4.2-1`, Socket `/run/user/1000/pulse/native`), `wireplumber.service` (`0.5.8-2`) und `bluetooth.service` (`bluetoothd 5.82`) alle `active (running)` ohne Absturz.
+   - SPA-Plugins in `/usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/`: `libspa-bluez5.so`, `libspa-codec-bluez5-{sbc,aptx,ldac,opus,opus-g,lc3,g722,faststream}.so` installiert (`libsbc1`, `libfreeaptx0`, `libldacbt-enc2`, `libldacbt-abr2`, `libgnome-bluetooth-3.0-13`).
+   - `journalctl -u bluetooth -b` bestaetigt 19 registrierte PipeWire/WirePlumber-MediaEndpoints auf BlueZ (`sender=:1.18`): `A2DPSource/{ldac,aptx_hd,aptx,opus_g,sbc,aptx_ll_{0,1},aptx_ll_duplex_{0,1},faststream,faststream_duplex,opus_05,opus_05_duplex}` und `A2DPSink/{aptx_hd,aptx,opus_g,sbc,opus_05,opus_05_duplex}`.
+   - `pw-dump` / `wpctl settings` / `wpctl status`: WirePlumber-Profil `main` laedt `bluetooth.audio`, `api.bluez`, `policy.default-nodes`, `policy.device.profile`, `policy.device.routes`, `policy.linking.standard`; `linking.follow-default-target = true`, `node.restore-default-targets = true`, `bluetooth.autoswitch-to-headset-profile = true`. `auto_null` (`id 35`, `"Dummy Output"`, `factory.name = "support.null-audio-sink"`, `node.virtual = "true"`) traegt keine Session-Prioritaet, sodass ein verbundener BT-A2DP-Sink (`bluez_output.*`) bzw. ein USB-DAC `Dummy Output` automatisch als Default-Sink abloest.
+   - Userspace-Befund: Keine fehlenden A2DP-/PipeWire-/WirePlumber-Pakete (keine Rootfs-Nachinstallation noetig; `pactl` aus `pulseaudio-utils` fehlt lediglich als optionales Pulse-CLI, Steuerung erfolgt ueber `wpctl`/`pw-cli` sowie Phosh Volume Control). Kein Kernel-Build fuer BT-A2DP noetig.
