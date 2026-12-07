@@ -135,3 +135,38 @@ Alle uebrigen LDOs (`LDO1..33` auf `S2MPS23`, `LDO1S..23S` auf `S2MPS24`) besitz
 5. **Verbleibende Unsicherheiten (nicht read-only klaerbar):**
    - Exakte Lasten hinter nicht in der Vendor-DT dokumentierten aktiven Rails (`LDO3`, `LDO4`, `LDO7`, `LDO17`, `LDO33`, `LDO11S`) und EVT1-`CONTROL_SEL`-Zuordnung fuer `LDO2` (kein S2MPS23-Datenblatt im Tree).
    - Ob `v69-s2mps23-opmode` (`f77f04bec`) auf Hardware sauber mit `usb_ldo10/12/6s` in `0xC0` bootet (ungetestet, Paket zurueckgezogen) und ob `cs35l41@40/@41` bei unveraendertem `0x44 = 0xec` neben `VA-supply` keine weitere Ursache (z. B. `gpb1`, I2C/ABOX-Reset) mehr ausloest.
+
+## 10. ABOX-Treiber-Inventur & Portierungsaufwand gegen Mainline 7.3 (2026-12-07 22:40 CET)
+
+Quellenabgleich gegen `android_kernel_samsung_universal2100` (`exynos2100-p3sxxx_defconfig`, `exynos2100.dts`, `p3s_eur_openx_w01_r22.dts`, `sound/soc/samsung/`) und Mainline 7.3 (`sound/soc/samsung/`, `sound/soc/codecs/cs35l41*`, `clk-exynos2100.c`, `exynos-iommu.c`, `pinctrl-exynos-arm64.c`).
+
+### 10.1 Inventur (`universal2100` / `p3s`)
+
+- **Gesamtumfang `sound/soc/samsung/` im Vendor-Tree:** **82.154 LoC** (`abox/` 62 Dateien / `52.116 LoC`, `vts/` 33 Dateien / `11.941 LoC`, Top-Level-Dateien `18.097 LoC`).
+- **Aktiver `p3s`-ABOX-Satz** (`CONFIG_SND_SOC_SAMSUNG_ABOX=m`, `ABOX_VERSION=0x30101`, `V3_1=y`, `UDMA=y`): **54 Dateien / 39.782 LoC** in `sound/soc/samsung/abox/` plus **798 LoC** Header (`include/sound/samsung/{abox,abox_ipc}.h`, `uapi/sound/sounddev_abox.h`):
+  - **Core, GIC, IPC & Failsafe:** `abox.c` (`4.059`), `abox.h` (`894`), `abox_core.c/.h` (`738`/`100`), `abox_gic.c/.h` (`417`/`138`), `abox_ipc.c/.h` (`314`/`72`), `abox_msg.c/.h` (`217`/`139`), `abox_shm.c/.h` (`62`/`57`), `abox_failsafe.c/.h` (`179`/`37`).
+  - **SoC, ASoC-Component & Topology:** `abox_soc.c/.h` + `abox_soc_31.h` (`2.352`/`93`/`2.476`), `abox_cmpnt.c/.h` (`7.566`/`224`), `abox_tplg.c/.h` (`1.592`/`55`), `abox_effect.c/.h` (`313`/`182`), `abox_atune.c/.h` (`2.273`/`68`), `abox_qos.c/.h` (`507`/`280`).
+  - **DMA & UAIF-Interfaces:** `abox_dma.c/.h` (`2.190`/`450`), `abox_rdma.c` (`2.677`), `abox_wdma.c` (`1.245`), `abox_vdma.c/.h` (`934`/`55`), `abox_udma.c/.h` (`717`/`29`), `abox_if.c/.h` (`1.203`/`80`, `UAIF0..6`/`DSIF`/`SPDY`).
+  - **Debug/Modem/Ion:** `abox_dbg.c/.h` (`1.312`/`107`), `abox_dump.c/.h` (`1.092`/`91`), `abox_log.c/.h` (`418`/`57`), `abox_proc.c/.h` (`259`/`130`), `abox_ion.c/.h` (`225`/`79`), `abox_vss.c/.h` (`147`/`39`), `abox_pci.c/.h` (`227`/`29`), `abox_util.c/.h` (`296`/`208`), `abox_memlog.h` (`82`).
+- **Machine-Treiber & Codecs:**
+  - Machine-Treiber: `sound/soc/samsung/unbound_prince.c` (**1.655 LoC**, `compatible = "samsung,unbound-prince"`, bindet `12` RDMA, `8` WDMA, `UAIF0..6`, optional `VTS`/`DP`).
+  - Speaker-Amps (`cs35l40`): Vendor `sound/soc/codecs/cs35l41*` + `bigdata_cs35l41_sysfs_cb.*` (**4.654 LoC**); Mainline 7.3 enthaelt bereits `cs35l41.c/.h` + `cs35l41-lib.c` + `cs35l41-i2c.c` + `cs35l41-spi.c` (**3.326 LoC**), benoetigt fuer `p3s` aber weiterhin die PMIC/Reset-Vorbedingungen (`vdd_ldo2`, `gpb1-0/3`) sowie Cirrus-Firmware/Tuning (`cs35l40-bot`/`rcv`).
+
+### 10.2 Abhaengigkeiten & Mainline-7.3-Luecken
+
+1. **CMU_AUD & `pd-aud`:** Fehlen in Mainline `clk-exynos2100.c` und [exynos2100.dtsi](../arch/arm64/boot/dts/exynos/exynos2100.dtsi). Vendor `pd-aud@15861880` (`exynos2100.dts:3000`) benoetigt `cmu_id = <0x18c00000>`, `need_smc = <0x18d10204>` und `flexpmu_cal_local_exynos2100.h` (`PLL_AUD0/1`, Divider & Save/Restore); `abox@18c50000` verlangt 7 Clocks (`pll`, `pll1`, `audif`, `bus`, `cnt`, `cp_pcmc`, `aud_pcmc`).
+2. **IOMMU (`sysmmu_d_aud @ 0x18d50000`):** Mainline besitzt [exynos-iommu.c](../drivers/iommu/exynos-iommu.c), aber im Port-DT fehlt `sysmmu@18d50000` (`samsung,sysmmu-v8`, `sysmmu,secure-irq`). Vendor `abox.c`/`abox_dma.c` mappen direkt ueber `iommu_map()`/`iommu_unmap()` auf `abox_iommu_domain` samt `exynos-s2mpu` und `<linux/ion.h>` (`abox_ion.c`).
+3. **ACPM / PMU / TZ-SMC & Firmware-Loader (kritischster Blocker):**
+   - `abox@18c50000` mappt `mailbox_apm` (`0x15500000`); `abox_core.c` steuert beide Calliope-CA32-Kerne per `exynos_pmu_update`/`read` (`0x36c0..0x3724`).
+   - `abox_gic.c` (`36-46, 61-71`) und `abox_core.c` (`433-453, 529`) rufen Samsung-EL3-SMC-Funktionen auf (`exynos_smc`, `exynos_smc_readsfr`, `imgloader` -> `exynos_verify_subsystem_fw()` / `exynos_request_fw_stage2_ap()`), da `abox-firmware-sram0` (`calliope_sram.bin`) mit **`samsung,fw-signed`** markiert ist; zusaetzlich werden `calliope_dram.bin`, `calliope_sram_2.bin`, `calliope_dram_2.bin` sowie `abox-ext-bin` (`dax_param.bin`, `AP_AUDIO_SLSI.bin`, `SoundBoosterParam.bin`, usw.) geladen.
+4. **Pinctrl & Vendor-APIs:** `aud-i2s0..5` (`pinctrl@10730000` PERIC1 / `pinctrl@15850000` ALIVE) fehlen im Port; zudem nutzt `abox/` **12** Vendor-Kernel-Header ohne Mainline-Entsprechung (`exynos-itmon`, `exynos-modem-ctrl`, `exynos_pm_qos`, `exynos-pmu-if`, `exynos-s2mpu`, `exynos-sci`, `exynos-smc`, `imgloader`, `memlogger`, `sysevent`, `linux/ion.h`, `sound/sec_adaptation.h`).
+
+### 10.3 Bewertung & Empfehlung
+
+- **Direkter ABOX-Vollport (`39,8 kLoC` + `unbound_prince` `1,7 kLoC` + `imgloader`/S2MPU/SMC/`ion`): NEIN.** Unverhaeltnismaessig hoher Portierungsaufwand (mehrere Wochen bis Monate) und hohes Risiko durch EL3-SMC/S2MPU-Verifikation der signierten Calliope-Firmware sowie enge Kopplung an `cal-if`/`pd-aud`/`exynos-pmu`. Mainline 7.3 bietet nur `i2s`/`idma`/`spdif` fuer aeltere Exynos-SoCs.
+- **Zwischenloesung (aktuell auf `v68` nutzbar):** **BT-A2DP** (verifiziert auf `v68`: `hci0`, WirePlumber/PipeWire `sbc`/`aptx`/`ldac`/`opus`/`lc3`, 19 MediaEndpoints) und **USB-C Audio / USB-DAC** (`CONFIG_SND_USB_AUDIO=y` aktiv in `v68`, DAC-Test ausstehend).
+- **Vorgeschlagene Teil-Issues bei spaeterem Ausbau:**
+  1. *PMIC/Amp-Voraussetzung:* Saubere S2MPS23/S2MPS24 2-Bit-Opmode-Unterstuetzung (`of_map_mode`/`set_mode` + `is_enabled` ohne Regressionen) und verifiziertes Probe der `cs35l40@40/@41` (`HSI2C19`, `gpb1-0/3`).
+  2. *SoC-Basis Audio:* `CMU_AUD` (`0x18c00000`), `pd_aud` (`0x15861880`, SMC-Bedarf pruefen), `sysmmu_aud` (`0x18d50000`) und `aud-i2s0`-Pinctrl in Mainline 7.3.
+  3. *Calliope-Spike / Minimal-ABOX:* Klaerung von signierter `calliope_sram.bin`-Ladung (`imgloader`/SMC/S2MPU) bzw. Machbarkeit eines minimalen `abox_core` + `abox_gic` + 1× `RDMA` + 1× `UAIF0` (ohne `atune`/`effect`/`vss`/`ion`/`dbg`).
+  4. *Machine/Codec-Integration:* Schlanker ASoC-Machine-Treiber (`simple-audio-card` oder Minimal-Card statt `unbound_prince.c`) + Cirrus `cs35l40`-Firmware/Tuning auf Mainline `cs35l41`.
