@@ -166,7 +166,10 @@ else
     bad "Pixman/Cairo software environment missing in /etc/environment or /etc/environment.d/"
 fi
 if [ -s "${MNT}/etc/dconf/db/local" ] \
-   && grep -q "idle-delay=uint32 0" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
+   && grep -q "idle-delay=uint32 300" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
+   && grep -q "idle-activation-enabled=true" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
+   && grep -q "lock-enabled=false" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
+   && grep -q "lock-delay=uint32 0" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
    && grep -q "idle-dim=false" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
    && grep -q "sleep-inactive-ac-type='nothing'" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
    && grep -q "require-unlock=false" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
@@ -176,12 +179,15 @@ if [ -s "${MNT}/etc/dconf/db/local" ] \
    && grep -q "mode = 1440x3200" "${MNT}/etc/phosh/phoc.ini" \
    && grep -q "disable-lock-screen=true" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
    && grep -q "require-unlock=false" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
-   && grep -q "idle-activation-enabled=false" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
+   && grep -q "idle-activation-enabled=true" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
+   && grep -q "idle-delay=300" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
+   && ( [ ! -f "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override" ] || grep -q "^idle-delay=300$" "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override" ) \
+   && grep -q 'ATTR{power/control}="on"' "${MNT}/etc/udev/rules.d/70-p3s-touch-power.rules" \
    && grep -q "Exec=/usr/libexec/phosh --unlocked" "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop" \
    && grep -q "ExecStart=/usr/libexec/phosh --unlocked" "${MNT}/etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf"; then
-    ok "Phosh configured for 1440x3200, gnome-backgrounds, compiled dconf local db (no-idle/no-dim), and unlocked systemd user service"
+    ok "Phosh configured for 1440x3200, gnome-backgrounds, compiled dconf local db (300s idle-blank/no-lock), s6sy761 power/control=on, and unlocked systemd user service"
 else
-    bad "Phosh mode, backgrounds, dconf db, or unlocked lockscreen override invalid"
+    bad "Phosh mode, backgrounds, dconf db, or 300s idle/touch-power override invalid"
 fi
 if command -v qemu-aarch64 >/dev/null 2>&1; then
     if QEMU_LD_PREFIX="${MNT}" qemu-aarch64 "${MNT}/usr/bin/glib-compile-schemas" --strict --dry-run "${MNT}/usr/share/glib-2.0/schemas" >/dev/null 2>&1; then

@@ -445,7 +445,7 @@ EOF
 sudo -n chroot "${MNT}" systemctl disable getty@tty1.service >> "${LOG}" 2>&1 || true
 sudo -n rm -f "${MNT}/etc/systemd/system/getty.target.wants/getty@tty1.service"
 
-# 10. Disable lock screen, idle sleep, and PIN in GNOME/Phosh
+# 10. Configure 300s idle screen-off without lock screen, sleep, or PIN in GNOME/Phosh (#63)
 sudo -n mkdir -p "${MNT}/etc/dconf/profile" "${MNT}/etc/dconf/db/local.d"
 sudo -n chmod 0755 "${MNT}/etc/dconf" "${MNT}/etc/dconf/profile" "${MNT}/etc/dconf/db" "${MNT}/etc/dconf/db/local.d"
 sudo -n tee "${MNT}/etc/dconf/profile/user" > /dev/null <<'EOF'
@@ -456,10 +456,11 @@ EOF
 sudo -n tee "${MNT}/etc/dconf/db/local.d/00-no-lock" > /dev/null <<'EOF'
 [org/gnome/desktop/screensaver]
 lock-enabled=false
-idle-activation-enabled=false
+lock-delay=uint32 0
+idle-activation-enabled=true
 
 [org/gnome/desktop/session]
-idle-delay=uint32 0
+idle-delay=uint32 300
 
 [org/gnome/desktop/lockdown]
 disable-lock-screen=true
@@ -577,7 +578,7 @@ HandleSuspendKey=ignore
 IdleAction=ignore
 EOF
 
-# No lock screen, no PIN, no idle blanking
+# 300s idle screen-off without lock screen or PIN (#63)
 sudo -n mkdir -p "${MNT}/usr/share/glib-2.0/schemas"
 sudo -n tee "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" > /dev/null <<'EOF'
 [org.gnome.desktop.lockdown]
@@ -585,10 +586,11 @@ disable-lock-screen=true
 
 [org.gnome.desktop.screensaver]
 lock-enabled=false
-idle-activation-enabled=false
+lock-delay=0
+idle-activation-enabled=true
 
 [org.gnome.desktop.session]
-idle-delay=0
+idle-delay=300
 
 [sm.puri.phosh.lockscreen]
 require-unlock=false
@@ -599,7 +601,7 @@ sleep-inactive-ac-type='nothing'
 sleep-inactive-battery-type='nothing'
 EOF
 if [ -f "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override" ]; then
-    sudo -n sed -i 's/^idle-delay=.*/idle-delay=0/' "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override"
+    sudo -n sed -i 's/^idle-delay=.*/idle-delay=300/' "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override"
 fi
 sudo -n chroot "${MNT}" glib-compile-schemas --strict /usr/share/glib-2.0/schemas >> "${LOG}" 2>&1
 if [ -f "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop" ]; then
