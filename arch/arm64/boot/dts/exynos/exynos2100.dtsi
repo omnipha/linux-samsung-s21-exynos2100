@@ -159,17 +159,6 @@
 		clock-output-names = "apm_mbox_pclk";
 	};
 
-	/*
-	 * G3D clock as left on by the boot firmware (PLL_G3D on, PD_EMBEDDED_G3D on;
-	 * stock gpu_dvfs_bl_config_clock = 0x35f48 = 221000 kHz).
-	 */
-	clk_g3d: clock-g3d {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <221000000>;
-		clock-output-names = "g3d";
-	};
-
 	firmware {
 		acpm_ipc: power-management {
 			compatible = "samsung,exynos2100-acpm-ipc";
@@ -807,6 +796,12 @@
 			};
 		};
 
+		pd_embedded_g3d: power-domain@15862300 {
+			compatible = "samsung,exynos2100-pd";
+			reg = <0x15862300 0x20>;
+			#power-domain-cells = <0>;
+		};
+
 		pd_hsi0: power-domain@15862480 {
 			compatible = "samsung,exynos2100-pd";
 			reg = <0x15862480 0x20>;
@@ -859,6 +854,16 @@
 			status = "disabled";
 		};
 
+		cmu_g3d: clock-controller@18400000 {
+			compatible = "samsung,exynos2100-cmu-g3d";
+			reg = <0x18400000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&cmu_top CLK_DOUT_CMU_G3D_BUS>,
+				 <&cmu_top CLK_MOUT_CMU_G3D_SHADER>,
+				 <&oscclk>;
+			clock-names = "bus", "shader", "oscclk";
+		};
+
 		/* Mali-G78 MP14 (Valhall JM); PD_EMBEDDED_G3D is left on by boot firmware. */
 		gpu: gpu@18500000 {
 			compatible = "samsung,exynos2100-mali", "arm,mali-valhall-jm";
@@ -867,7 +872,11 @@
 				     <GIC_SPI 340 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 338 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "job", "mmu", "gpu";
-			clocks = <&clk_g3d>;
+			clocks = <&cmu_g3d CLK_GOUT_G3D_GPU_CLK_STACKS>,
+				 <&cmu_g3d CLK_GOUT_G3D_GPU_CLK>,
+				 <&cmu_g3d CLK_GOUT_G3D_GPU_CLK_COREGROUP>;
+			clock-names = "gpu", "bus", "bus_ace";
+			power-domains = <&pd_embedded_g3d>;
 			/* vendor: system-coherency = <0> (ACE-Lite) */
 			dma-coherent;
 			status = "disabled";
