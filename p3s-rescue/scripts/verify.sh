@@ -1757,6 +1757,28 @@ else
 fi
 rm -rf "${CLK_SIM}"
 
+section "#47 soak acceptance & brcmfmac P2P patch/analysis docs"
+ACCEPT_DOC="${REPO_DIR}/docs/p3s-acceptance-matrix.md"
+P2P_DOC="${REPO_DIR}/docs/p3s-brcmfmac-p2p-analysis.md"
+P2P_PATCH="${REPO_DIR}/docs/brcmfmac-bcm4389-skip-p2pdev.patch"
+if [ -s "${ACCEPT_DOC}" ] \
+   && grep -q '3a0583a0-a19d-4c1c-8a4d-1c68f45cbed6' "${ACCEPT_DOC}" \
+   && grep -q 'stalls=0' "${ACCEPT_DOC}" \
+   && grep -q 'pstore.*leer' "${ACCEPT_DOC}" \
+   && ! grep -qiE '(wpa_passphrase|psk=|passphrase=|BEGIN .*PRIVATE KEY)' "${ACCEPT_DOC}"; then
+	ok "p3s-acceptance-matrix.md records #47 v54 soak (3a0583a0, stalls=0, pstore empty) without secrets"
+else
+	bad "p3s-acceptance-matrix.md missing #47 v54 soak record or failed secret scan"
+fi
+if [ -s "${P2P_DOC}" ] && [ -s "${P2P_PATCH}" ] \
+   && grep -q 'brcmf_p2p_create_p2pdev' "${P2P_DOC}" \
+   && grep -q 'brcmf_cfg80211_add_iface' "${P2P_DOC}" \
+   && git -C "${REPO_DIR}" apply --check "${P2P_PATCH}" >/dev/null 2>&1; then
+	ok "brcmfmac P2P analysis doc exists and proposed patch applies cleanly with git apply --check"
+else
+	bad "brcmfmac P2P analysis doc missing or proposed patch fails git apply --check"
+fi
+
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"
