@@ -97,4 +97,41 @@ Quellenvergleich zwischen `android_kernel_samsung_universal2100` (`drivers/regul
   - 2-Bit-Opmode-Konstanten analog Vendor `s2mps23` eingefuehrt: `S2MPS2X_OPMODE_OFF = 0x0`, `S2MPS2X_OPMODE_SUSPEND = 0x1`, `S2MPS2X_OPMODE_LOWPOWER = 0x2`, `S2MPS2X_OPMODE_ON = 0x3`.
   - `S2MPS2X_ENABLE_ON` von `BIT(6)` (`0x40`, Mode `0x01`) auf `FIELD_PREP(S2MPS2X_ENABLE_MASK, S2MPS2X_OPMODE_ON)` (`0xC0`, Mode `0x03`, Always-ON) geaendert. Damit schreiben und pruefen `regulator_enable_regmap()` / `regulator_is_enabled_regmap()` konsistent Mode `0x03` (`0xC0`).
   - Bestehende LDO-Maske (`GENMASK(7, 6)` / `GENMASK(5, 0)`), Spannungsgruppen (`[1..4]`), DT (`exynos2100-p3s.dts`: weiterhin ohne `vdd_ldo2`/`cs35l41`/`gpb1`/`ldo2`) und SSH-Geraetestand bleiben unveraendert.
-- **Paket:** `v69-s2mps23-opmode` (`BOOT-READY`, `boot` ONLY, Fallback `v62` `3a1f09a0`). Erwartung nach Flash: `/sys/class/regulator/regulator.12/state` (`ldo2`) wechselt durch Auslesen von `0x44 = 0xec` von `disabled` auf `enabled`, und USB-LDOs (`usb_ldo10`, `usb_ldo12`, `usb_ldo6s`) laufen auf Mode `0x03` (`0xC0`).
+- **Paket:** `v69-s2mps23-opmode` (`BOOT-READY` vor Korrektur 21:19 erzeugt -> **`FLASH-REQUEST.txt` auf `CANCELLED / DO-NOT-FLASH` gesetzt**, nicht geflasht; siehe §9).
+
+## 9. Read-only Systemaudit: Betroffene Regulatoren & Risiken eines Opmode-Fixes (2026-12-07 21:19 CET)
+
+*Hinweis zu vor der 21:19-Korrektur entstandenen Artefakten:* Commit `f77f04bec` (`s2mps2x-acpm-regulator.c` `S2MPS2X_ENABLE_ON=0xC0`, `verify.sh`, `docs/`) wurde bereits vor Eingang der Korrektur um 21:17 gepusht und `/home/gregor/phone-second-life-data/mb011/images/v69-s2mps23-opmode/boot.img` (`da6e5988...`) erzeugt; dessen `FLASH-REQUEST.txt` wurde auf `CANCELLED / DO-NOT-FLASH` umgestellt. Im aktuellen Read-only-Anschlussaudit (SSH `192.168.178.155` auf laufendem `v68`, `boot_id` `39789e1e-3c5d-4cb7-809d-3dd57b48fdd0`, Uptime `1:39`) wurden **keine** Kernel-/DT-/Regulator-Schreibzugriffe vorgenommen.
+
+### 9.1 Bestandsaufnahme auf `v68` (`pmic-main` S2MPS23 + `pmic-sub` S2MPS24)
+
+Beide PMICs teilen sich [s2mps2x-acpm-regulator.c](../drivers/regulator/s2mps2x-acpm-regulator.c). Im Port (`v68`-Stand mit `S2MPS2X_ENABLE_ON = BIT(6) = 0x40`) sind genau **3** ACPM-LDOs ueber DT-Verbraucher angebunden:
+- `usb_ldo10` (`pmic-main` Reg `0x4d = 0x4a`, `0b01`, `850 mV`, `10c00000.phy-dvdd-usb20`, `users=1`) — Vendor-DT `initial-mode = <0x03>`
+- `usb_ldo12` (`pmic-main` Reg `0x4f = 0x68`, `0b01`, `1700 mV`, `10c00000.phy-vddh-usb20`, `users=1`) — Vendor-DT `initial-mode = <0x03>`
+- `usb_ldo6s` (`pmic-sub` Reg `0x45 = 0x70`, `0b01`, `3300 mV`, `10c00000.phy-vdd33-usb20`, `users=1`) — Vendor-DT `initial-mode = <0x03>`
+
+Alle uebrigen LDOs (`LDO1..33` auf `S2MPS23`, `LDO1S..23S` auf `S2MPS24`) besitzen auf `v68` keinen DT-Knoten (`constraints == NULL`):
+1. **14 von 33 `S2MPS23`-LDOs + 5 von 23 `S2MPS24`-LDOs stehen im Bootloader-Register auf Mode `0b11` (`0xC0`, `Mode 0x03`, Always-ON)** und werden unter `v68` (`val == 0x40`) im sysfs **faelschlich als `state=disabled`** gemeldet:
+   - `pmic-main`: `LDO1` (`0x43=0xda`), `LDO2` (`0x44=0xec`), `LDO6` (`0x49=0xd0`), `LDO7` (`0x4a=0xce`), `LDO8` (`0x4b=0xda`), `LDO9` (`0x4c=0xca`), `LDO11` (`0x4e=0xe8`), `LDO13` (`0x50=0xc6`), `LDO17` (`0x54=0xd4`), `LDO19` (`0x57=0xe8`), `LDO22` (`0x5a=0xec`), `LDO23` (`0x5b=0xec`), `LDO29` (`0x61=0xec`), `LDO31` (`0x63=0xec`).
+   - `pmic-sub`: `LDO1S` (`0x40=0xd0`), `LDO4S` (`0x43=0xe6`), `LDO11S` (`0x4a=0xe6`), `LDO14S` (`0x4d=0xe6`), `LDO18S` (`0x51=0xe8`).
+2. **5 `S2MPS23`-LDOs + 7 `S2MPS24`-LDOs stehen im Live-Register auf Mode `0b01` (`0x40`, `Mode 0x01`, `SEC_OPMODE_SUSPEND`/PWREN)** und erscheinen unter `v68` als `state=enabled`:
+   - `pmic-main`: `LDO3` (`0x45=0x4e`), `LDO4` (`0x46=0x56`), `LDO10` (`0x4d=0x4a`), `LDO12` (`0x4f=0x68`), `LDO33` (`0x65=0x50`).
+   - `pmic-sub`: `LDO2S` (`0x41=0x52`), `LDO3S` (`0x42=0x50`), `LDO5S` (`0x44=0x66`), `LDO6S` (`0x45=0x70`), `LDO7S` (`0x46=0x40`), `LDO8S` (`0x47=0x40`), `LDO22S` (`0x55=0x50`).
+3. **Abweichungen zwischen Bootloader-Istzustand und Vendor-DT (`p3s_eur_openx_w01_r22.dts`):**
+   - `LDO6`, `LDO8`, `LDO9`, `LDO11`, `LDO22`, `LDO31` sowie `LDO1S`, `LDO4S`, `LDO14S` starten ab Bootloader als **`0b11` (Always-ON)**, waehrend die Vendor-DT fuer sie `regulator-initial-mode = <0x01>` (+ `regulator-always-on`) setzt.
+   - `LDO10`, `LDO12`, `LDO6S` (alle 3 USB-LDOs) tragen in der Vendor-DT `initial-mode = <0x03>`, laufen auf `v68` wegen `BIT(6)` aber mit **`0b01`** (`0x4a`/`0x68`/`0x70`).
+
+### 9.2 Risiken eines spaeteren Opmode-Fixes fuer andere Rails (Code- & Datenbasis)
+
+1. **Aktive USB-PHY-Rails (`usb_ldo10`, `usb_ldo12`, `usb_ldo6s`) beim Umschalten `0x40 -> 0xC0`:**
+   - Ein globaler Fix mit `ENABLE_ON = 0xC0` laesst `exynos5-usb3drd_phy` beim naechsten Boot `0xC0` statt `0x40` in alle drei aktiven USB-LDOs schreiben (inkl. `S2MPS24 LDO6S`). Zwar stimmt `0x03` mit der Vendor-DT ueberein, praktisch getestet ist auf dem Port bisher aber ausschliesslich `0x40` (`v62`/`v67`/`v68`); bei unerwartetem PMIC-/USB-PHY-Verhalten waeren USB-NCM/ACM (`172.16.42.2`) betroffen.
+2. **Dilemma in `is_enabled()` (`val == 0xC0` vs. `(val & 0xC0) != 0`):**
+   - **Bei strengem `val == 0xC0` (`regulator_is_enabled_regmap` mit `enable_val = 0xC0`):** Alle 12 unter `v68` auf `0b01` laufenden Rails (`LDO3/4/33`, `LDO2S/3S/5S/7S/8S/22S` sowie `LDO10/12/6S` vor PHY-Enable) werden nun umgekehrt als **`disabled`** angezeigt; ausserdem wuerde ein zukuenftiger DT-Verbraucher einer `0x01`-Rail (`LDO6/8/9/11/22/31/1S..4S/14S/22S`) beim Enable zwangsweise auf `0x03` (`Always-ON`, ohne `PWREN`-Gating) umgestellt.
+   - **Bei `(val & 0xC0) != 0` wie im Vendor-Treiber (`s2m_is_enabled_regmap()`):** `_regulator_enable()` ([core.c:3158-3182](../drivers/regulator/core.c)) ueberspringt `ops->enable()`, sobald `_regulator_is_enabled() > 0` meldet. Eine Rail, die ab Bootloader in `0b01` startet (`LDO10/12/6S` oder eine `PWREN`-Rail), wuerde beim `enable()` daher **nicht** auf `0x03` angehoben, solange `set_mode()`/`of_map_mode()` fehlen.
+3. **Fehlendes `of_map_mode` / `set_mode` fuer zukuenftige DT-Rails (`0x01` vs. `0x03`):**
+   - Die Vendor-DT unterscheidet pro Rail gezielt zwischen `initial-mode = <0x01>` (`PWREN`-abhaengig fuer SoC-/Suspend-Domaenen) und `<0x03>` (`Always-ON`). Ohne `of_map_mode`/`set_mode` zwingt eine globale `ENABLE_ON`-Konstante entweder alle neu verdrahteten Rails in `0x03` (Verlust von `PWREN`-Gating / hoeherer Standby-Strom) oder bei `0x40` in `0x01` (Absturzgefahr wie bei `LDO2`).
+4. **`regulator_late_cleanup()` nach 30 s (`drivers/regulator/core.c:6806-6848`) fuer `0b11`-Bootloader-Rails:**
+   - Solange eine Rail keinen DT-Knoten besitzt (`constraints == NULL`), laesst `regulator_late_cleanup()` sie unberuehrt. Wird kuenftig eine `0b11`-Bootloader-Rail (`LDO1`, `LDO6..9`, `LDO11`, `LDO13`, `LDO19`, `LDO22/23/29/31`, `LDO1S/4S/14S/18S`) in den DT aufgenommen, **ohne** `regulator-always-on` (oder aktiven Consumer binnen 30 s) zu setzen, schaltet `regulator_late_cleanup()` sie nach 30 s hart auf `0x00` (`OFF`) ab, sobald `is_enabled()` `0b11` als `true` erkennt (unter `v68` wurde dies bisher durch den `disabled`-Fehlbericht maskiert).
+5. **Verbleibende Unsicherheiten (nicht read-only klaerbar):**
+   - Exakte Lasten hinter nicht in der Vendor-DT dokumentierten aktiven Rails (`LDO3`, `LDO4`, `LDO7`, `LDO17`, `LDO33`, `LDO11S`) und EVT1-`CONTROL_SEL`-Zuordnung fuer `LDO2` (kein S2MPS23-Datenblatt im Tree).
+   - Ob `v69-s2mps23-opmode` (`f77f04bec`) auf Hardware sauber mit `usb_ldo10/12/6s` in `0xC0` bootet (ungetestet, Paket zurueckgezogen) und ob `cs35l41@40/@41` bei unveraendertem `0x44 = 0xec` neben `VA-supply` keine weitere Ursache (z. B. `gpb1`, I2C/ABOX-Reset) mehr ausloest.
