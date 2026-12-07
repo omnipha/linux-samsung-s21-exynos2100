@@ -330,4 +330,85 @@ Nach dem Flashen von `v53-cmu-dpu` durch den Supervisor (ohne `clk_ignore_unused
 5. **Display- & Gesamt-Regressionstest**:
    - Sichtbare Phosh/DECON0-Ausgabe (`phoc`/`phosh`, kein schwarzer Bildschirm!), USB NCM (`172.16.42.2`), `ttyACM0`, key-only SSH, UFS `sda34` `rw`, Touch `s6sy792`, WLAN (`wlp1s0` stage 7), GPU (`p3s-gpu-init --target 4`).
 
+### 8.4 Messung `v53-cmu-dpu` (`8bca60dc-c554-46d3-b29e-bff5e1c92c5e`, Warmstart-PASS)
+
+Supervisor-Messung auf `mb011` (`2026-12-07 06:39–06:46 Europe/Berlin`, Commit `911dac0e5`, `~/phone-second-life-data/mb011/images/v53-cmu-dpu/RESULT.txt` & `measure-clk-pd-v53-20261207-0644-stage4.txt` SHA-256 `0c5e66e8b087b0d85ffa53c2b48c113a1e9679b57aa881360ff30aaf964bd436`):
+- **Etappe 3 PASS (Warmboot-Teiltest)** (`verify.sh` `318 passed, 0 failed`): `19c00000.clock-controller` (`cmu_dpuf0`) & `19e00000.clock-controller` (`cmu_dpub`) gebunden (`drv=exynos2100-cmu`, `dt_clks=yes`), `clk_orphan_summary` leer, `chosen:framebuffer` (`simple-framebuffer` / `fb0 simpledrmdrmfb`, `dt_clks=yes`, `dt_pds=yes`) hält alle 6 DPU-IP-Gates (`enable=1, hw=Y`, `663 MHz`) sowie `pd_dpub` (`15862000`), `pd_dpuf0` (`15862080`), `pd_dpuf1` (`15862100`) `on` (`genpd:{0,1,2}:chosen:framebuffer` `active`); `pd_hsi0` (`15862480`) & `pd_embedded_g3d` (`15862300`) `on`; USB/`ttyACM0`/SSH/UFS `rw`/Phosh (`greetd`/`phoc`/`phosh`)/Touch `s6sy761`/WLAN stage 7/GPU stage 4 (`p3s-gpu-accept` `9/9`) grün, kein `dmesg`-Fehler.
+- **Nicht getestet unter `v53`**: visuelle Display-Prüfung (Screenshot/Kamera; `simpledrm`/`fb0` + `DECON0 TE trigger unmasked` ok), Kaltstart (`#54` offen), Touch mit Finger.
+- **Verbleibender Rest aus `v53`**: `10430000.pinctrl`, `10730000.pinctrl`, `11040000.pinctrl` (`dt_clks=no`), `CMU_PERIC1` (`0x10700000`) unmodelliert (`gout_cmu_peric1_bus` noch `CLK_IS_CRITICAL`, `dout_cmu_peric1_bus` `enable=0`), toter `fixed-clock` `usi_200m` (`0` Consumer), sowie Consumer-gehaltene `CLK_IS_CRITICAL`-Flags auf `gout_cmu_peric0_bus`, `gout_cmu_hsi1_bus`, `gout_hsi1_gpio_pclk`.
+
+---
+
+## 9. Issue #56 Etappe 4 (`v54-cmu-peric1-pinctrl`): `CMU_PERIC1`, `pinctrl_peric0/peric1/hsi1` & Rest-Audit
+
+Single-Variable-Änderung in Etappe 4 gegen `v53-cmu-dpu` (`911dac0e5`, **Fallback** `boot.img` SHA-256 `ecb8cc0fdef93cf4016b13383c2d74f6b365822b81703626e1984d52160fb5b5`):
+- **Scope**: Modellierung von `CMU_PERIC1` (`0x10700000`, `samsung,exynos2100-cmu-peric1`, `peric1_cmu_info`, `peric1_qch_regs`), Clock-Verdrahtung aller aktiven `CMU_PERIC0`/`CMU_PERIC1`/`CMU_HSI1`-Pinctrl-Controller (`pinctrl_peric0`, `pinctrl_peric1`, `pinctrl_hsi1`), Registrierung der bereits in `peric0_clk_regs[]` gepflegten `PERIC0`-Gates (`GPIO_PCLK`, `CMU_PCLK`, `LHM_AXI_P`, `SYSREG_PCLK`) + `QCH_CON_GPIO_PERIC0_QCH`, Bereinigung redundanter `CLK_IS_CRITICAL`-Flags auf Consumer-gehaltenen Gates (`gout_cmu_peric0_bus`, `gout_cmu_peric1_bus`, `gout_cmu_hsi1_bus`, `gout_hsi1_gpio_pclk`) und Entfernung des unbenutzten `fixed-clock`-Knotens `clk_usi_200m`.
+
+### 9.1 Pro-Clock- & Pro-Domain-Begründung (`v54-cmu-peric1-pinctrl` inkl. Gesamtabschluss)
+
+| Takt / Domain (Register / ID) | Pfad / Verbraucher (`v54`) | Flag / Schutz | Begründung |
+|---|---|---|---|
+| `cmu_peric1` (`0x10700000`) & `mout_peric1_bus_user` (`0x0600` `[4]`) | `CMU_TOP`: `dout_cmu_peric1_bus` (`66.67 MHz`) -> `10700000.clock-controller` (`"bus"`), `oscclk` (`26 MHz`) | MUX (`.clk_name = "bus"`) | Instanziiert `CMU_PERIC1` analog zu `CMU_PERIC0`/`CMU_HSI0`/`CMU_HSI1`; `exynos_arm64_enable_bus_clk()` hält `"bus"` dauerhaft mit `enable_cnt >= 1` aktiv. |
+| `gout_cmu_peric1_bus` (`CMU_TOP` `0x20d4`) | `dout_cmu_peric1_bus` -> `10700000.clock-controller` (`"bus"`) + `CMU_PERIC1`-Kinder | `CLK_SET_RATE_PARENT` (**`CLK_IS_CRITICAL` entfernt**) | Wird dauerhaft von `10700000.clock-controller` (`"bus"`, `core_initcall`) und den `CMU_PERIC1`-Infra-Gates gehalten (`enable_cnt >= 2`). |
+| `gout_peric1_gpio_pclk` (`0x2018`, QCH `0x301c`) | `pinctrl_peric1` (`10730000.pinctrl`, `"pclk"`; `gpp12-2` `WL_REG_ON`, `gpg2-0` `UFS_VCC`) | `0` (kein `CLK_IS_CRITICAL`, dynamisch) | `samsung_pinctrl_probe()` (`postcore_initcall`, nach `core_initcall` `cmu_peric1`) ruft `devm_clk_get_optional_prepared(dev, "pclk")` (`prepare_cnt = 1`) und rahmt jeden GPIO/Pinconf/EINT-Registerzugriff mit `clk_enable()`/`clk_disable()` ein (`enable_cnt = 0, hw = N` im Idle). |
+| 8 `CMU_PERIC1` Infra-Gates (`cmu_pclk` `0x2004`, `d_tzpc_pclk` `0x2014`, `lhm_axi_p_csisperic1` `0x201c`, `lhm_axi_p` `0x2020`, `rstnsync_busp` `0x20dc`, `rstnsync_oscclk` `0x20e0`, `sysreg_pclk` `0x2108`, `xiu_p_aclk` `0x211c`) + 6 `peric1_qch_regs` (`0x3018..0x3028`, `0x3088`) | `BLK_PERIC1` Bus-, TZPC-, Sysreg-, Reset-Sync- und Q-Channel-Infrastruktur (kein DT-Consumer) | **`CLK_IS_CRITICAL`** + QCH `ENABLE=0, CLOCK_REQ=1` | Keine DT-/Treiber-Consumer vorhanden; Abschalten durch `clk_disable_unused()` nach `GATE_MANUAL`-Init würde APB-Zugriffe auf `0x10730000` (`WL_REG_ON`/`UFS_VCC`) sofort blockieren. |
+| `gout_cmu_peric0_bus` (`CMU_TOP` `0x20cc`) | `dout_cmu_peric0_bus` (`66.67 MHz`) -> `10400000.clock-controller` (`"bus"`) + `CMU_PERIC0`-Kinder | `CLK_SET_RATE_PARENT` (**`CLK_IS_CRITICAL` entfernt**) | `10400000.clock-controller` (`"bus"`) + `gout_peric0_busp` + `gout_peric0_usi01_pclk` + neue `CMU_PERIC0`-Infra-Gates halten `gout_cmu_peric0_bus` dauerhaft mit `enable_cnt >= 2` aktiv. |
+| `gout_peric0_gpio_pclk` (`0x2010`, QCH `0x3008`) | `pinctrl_peric0` (`10430000.pinctrl`, `"pclk"`; `hsi2c_{1,2,8}_bus`) | `0` (kein `CLK_IS_CRITICAL`, dynamisch) | Register `0x2010` lag bereits in `peric0_clk_regs[]`; jetzt sauber im CCF für `10430000.pinctrl` verdrahtet (`prepare_cnt = 1`, `enable_cnt = 0, hw = N` im Idle). |
+| `gout_peric0_{cmu_pclk,lhm_axi_p,sysreg_pclk}` (`0x2004`, `0x2014`, `0x20e4`) | `BLK_PERIC0` CMU/AXI-Bridge/Sysreg-Gates (kein DT-Consumer) | **`CLK_IS_CRITICAL`** | Offsets lagen bereits in `peric0_clk_regs[]` (`GATE_MANUAL=1` ohne CCF-Sichtbarkeit); explizite CCF-Registrierung mit `CLK_IS_CRITICAL` analog zu `HSI0`/`G3D`/`DPUB`/`DPUF0`/`PERIC1`. |
+| `gout_cmu_hsi1_bus` (`CMU_TOP` `0x208c`) | `dout_cmu_hsi1_bus` (`266.5 MHz`) -> `11000000.clock-controller` (`"bus"`), `pcie@113b0000`, `CMU_HSI1`-Kinder | `CLK_SET_RATE_PARENT` (**`CLK_IS_CRITICAL` entfernt**) | `11000000.clock-controller` (`"bus"`) + `13100000.ufs` (`core_clk`) + `pcie@113b0000` (ab Stage 2) + `CMU_HSI1`-Infra-Gates halten sie dauerhaft aktiv (`enable_cnt >= 2`). |
+| `gout_hsi1_gpio_pclk` (`0x200c`, QCH `0x3028`) | `pinctrl_hsi1` (`11040000.pinctrl`, `"pclk"`; `ufs_rst_n`, `ufs_refclk_out`, `pcie0_clkreq`, `pcie0_perst`) | `0` (**`CLK_IS_CRITICAL` entfernt**, dynamisch) | `pinctrl_hsi1` übernimmt `"pclk"` via `devm_clk_get_optional_prepared()` + `clk_enable()`/`clk_disable()` bei UFS- und PCIe0-Stage-2-Pinzugriffen (`prepare_cnt = 1`, `enable_cnt = 0, hw = N` im Idle). |
+| `clk_usi_200m` (`clock-usi-200m`) | `exynos2100.dtsi` (`fixed-clock` `200 MHz`) | **entfernt** | Toter Platzhalter vor Einführung von `cmu_peric0` mit `0` Verbrauchern. |
+| **Verbleibende bewusste `CLK_IS_CRITICAL` / `CLK_IGNORE_UNUSED` / `fixed-clock` (kein fehlender aktiver Consumer)** | — | — | 1. `gout_cmu_peric0_ip0`, `gout_cmu_peric0_ip1`, `gout_peric0_busp`, `gout_peric0_usi01_{pclk,ipclk}` (`CLK_IS_CRITICAL`), `gout_peric0_rstnsync_usi*` (`CLK_IGNORE_UNUSED`): `ip1` hat auf `p3s` keinen aktiven Parent-Select (`enable=0`), `usi01` sichert `max77705` Type-C/Charger (`verify.sh`-Gate), `busp`/`rstnsync` ohne Treiber.<br>2. `gout_cmu_hsi0_dpgtc` (`CLK_IS_CRITICAL`): `DP_LINK` unbenutzt; `exynos_arm64_enable_bus_clk()` hält nur `"bus"`.<br>3. `gout_cmu_hsi1_ufs_embd` + `gout_hsi1_ufs_embd_{aclk,clk_unipro,fmp_clk}` + `gout_hsi1_rstnsync_ufs_embd` (`CLK_IS_CRITICAL`): `ufs-exynos.ko` (`=m`) lädt im Initramfs **nach** `clk_disable_unused()`, `fmp`/`rstnsync` ohne DT-Consumer (wie `clk-gs101.c`).<br>4. Alle Block-Infra-Gates (`HSI0` 11, `HSI1` 11, `G3D` 11, `DPUB` 6, `DPUF0` 17, `PERIC1` 8, `PERIC0` 3) + `_SWITCH`/`_ALT`-Mux-Alternativen (`gout_cmu_g3d_switch`, `gout_cmu_dpub_bus`, `gout_cmu_dpuf0_bus`, `CLK_IGNORE_UNUSED`): ohne DT-Treiber.<br>5. `clk_apm_mbox` (`fixed-clock` `100 MHz` für `15900000.mailbox`), `pinctrl_alive` (`15850000`), `pinctrl_cmgpeint` (`14ec0000`): liegen in `BLK_ALIVE` (`0x15800000`, hostet ACPM/GREBE-MCU & `I3C_PMIC`) bzw. `BLK_CMGP` (always-on Wake/EINT); bewusst **nicht** durch `GATE_MANUAL` angefasst, um ACPM/PMIC/Wakeup nicht zu gefährden. |
+| **PM-Domains (`exynos-pm-domains`)** | `pd_hsi0` (`0x15862480`), `pd_dpub` (`0x15862000`), `pd_dpuf0` (`0x15862080`), `pd_dpuf1` (`0x15862100`), `pd_embedded_g3d` (`0x15862300`) | **vollständig** | Alle 5 Domains der aktiven `p3s`-Consumer (USB, DECON0/DPUF0/DPUF1, Mali-G78) sind modelliert und gebunden; übrige Vendor-PDs (`itp`, `dns`, `vpd*`, `mfc*`, `npu*`, `vts`, Kamera) haben keinen aktiven Treiber auf `p3s`. **Kein unmodellierter Rest.** |
+
+### 9.2 Read-only Messliste für `v54-cmu-peric1-pinctrl` auf `mb011`
+
+Nach dem Flashen von `v54-cmu-peric1-pinctrl` durch den Supervisor (ohne `clk_ignore_unused` / ohne `pd_ignore_unused`) read-only mit `p3s-rescue/scripts/measure-clk-pd.sh` erfassen:
+1. **Cmdline & Kernel-Log**:
+   - `/proc/cmdline` und `/proc/device-tree/chosen/bootargs` enthalten weder `clk_ignore_unused` noch `pd_ignore_unused`.
+   - `dmesg` zeigt `clk: Disabling unused clocks` und `PM: genpd: Disabling unused power domains`, ohne `exynos2100-cmu`, `samsung-pinctrl` (`failed to enable clock`), `exynos-pd` oder Treiberfehler.
+2. **`/sys/kernel/debug/clk/clk_orphan_summary`**:
+   - Leer (`0` Orphan-Clocks).
+3. **`/sys/kernel/debug/clk/clk_summary` (Etappe-4-Änderungen)**:
+   - `usi_200m` ist **verschwunden**.
+   - `gout_cmu_peric1_bus` -> `dout_cmu_peric1_bus` (`66666667 Hz`): `enable_cnt >= 2`, `hw = Y`, Consumer `10700000.clock-controller` `"bus"`.
+   - `mout_peric1_bus_user` (`enable_cnt >= 8`):
+     - `gout_peric1_gpio_pclk`: Consumer `10730000.pinctrl` `"pclk"`, `prepare_cnt = 1`, im Idle `enable_cnt = 0, hw = N`.
+     - Alle 8 `CMU_PERIC1`-Infra-Gates (`gout_peric1_{cmu_pclk,d_tzpc_pclk,lhm_axi_p_csisperic1,lhm_axi_p,rstnsync_busp,rstnsync_oscclk,sysreg_pclk,xiu_p_aclk}`): `enable_cnt = 1`, `hw = Y`.
+   - `gout_cmu_peric0_bus` -> `dout_cmu_peric0_bus` (`66666667 Hz`): `enable_cnt >= 2`, `hw = Y`, Consumer `10400000.clock-controller` `"bus"`.
+   - `gout_peric0_gpio_pclk`: Consumer `10430000.pinctrl` `"pclk"`, `prepare_cnt = 1`, im Idle `enable_cnt = 0, hw = N`.
+   - `gout_peric0_{cmu_pclk,lhm_axi_p,sysreg_pclk}`: `enable_cnt = 1`, `hw = Y`.
+   - `gout_cmu_hsi1_bus` -> `dout_cmu_hsi1_bus` (`266500000 Hz`): `enable_cnt >= 2`, `hw = Y`, Consumer `11000000.clock-controller` `"bus"`.
+   - `gout_hsi1_gpio_pclk`: Consumer `11040000.pinctrl` `"pclk"`, `prepare_cnt = 1`, im Idle `enable_cnt = 0, hw = N`.
+4. **Platform-Devices (`measure-clk-pd.sh`)**:
+   - `10700000.clock-controller`: `drv=exynos2100-cmu`, `dt_clks=yes` (nicht mehr `<absent>`).
+   - `10430000.pinctrl`, `10730000.pinctrl`, `11040000.pinctrl`: alle drei `drv=samsung-pinctrl`, **`dt_clks=yes`**.
+   - Alle übrigen CMUs (`10400000`, `10a00000`, `11000000`, `18400000`, `19c00000`, `19e00000`), alle 5 PDs (`15862000`, `15862080`, `15862100`, `15862300`, `15862480`), `chosen:framebuffer`, USB, UFS, I2C, GPU, PCIe unverändert grün.
+5. **Regressionstest (insbesondere Pinctrl-Consumer!)**:
+   - **WLAN (`pinctrl_peric1` `gpp12-2` + `pinctrl_hsi1` `gpf0-0`/`gpf0-1`)**: `p3s-pcie-wlan` Stage 1 (`wlan-enable`) + Stage 2 (`pcie0_clkreq`/`pcie0_perst`) + Stage 7 (`wlp1s0` up, ping/SSH über WLAN-IP).
+   - **UFS (`pinctrl_peric1` `gpg2-0` + `pinctrl_hsi1` `gpf2-0`/`gpf2-1`)**: `sda34` `rw` als `/`.
+   - **I2C/Touch/PMIC (`pinctrl_peric0` `gpp0-2/3`, `gpp1-0/1`, `gpp4-0/1`)**: `s2dos05`, `max77705`, `s6sy761` an `2-0048` gebunden.
+   - USB NCM (`172.16.42.2`), `ttyACM0`, key-only SSH, Phosh/DECON0 (`simpledrm`/`fb0`), GPU Stage 4 (`p3s-gpu-init --target 4`, `p3s-gpu-accept`).
+
+### 9.3 Issue #56 Abschlussprüfung (kein Close — offene Punkte)
+
+Mit Etappe 4 (`v54-cmu-peric1-pinctrl`) sind **alle** in `docs/p3s-clk-pd-audit.md` identifizierten aktiven `p3s`-Consumer-CMUs (`CMU_TOP`, `CMU_PERIC0`, `CMU_PERIC1`, `CMU_HSI0`, `CMU_HSI1`, `CMU_G3D`, `CMU_DPUB`, `CMU_DPUF0`), PM-Domains (`pd_hsi0`, `pd_dpub`, `pd_dpuf0`, `pd_dpuf1`, `pd_embedded_g3d`) und Pinctrl-Clocks (`pinctrl_peric0`, `pinctrl_peric1`, `pinctrl_hsi1`) vollständig modelliert und ohne `clk_ignore_unused` / `pd_ignore_unused` verdrahtet. Es verbleibt kein unmodellierter Consumer-Rest für `#56`.
+
+**Offene Punkte (daher Issue #56 noch NICHT schließen):**
+1. **Geräte-Verifikation von `v54-cmu-peric1-pinctrl` auf `mb011`**: Warmstart-Flash und `measure-clk-pd.sh`-Nachweis durch den Supervisor stehen noch aus (WLAN-Bring-up über dynamisch gegatetes `pinctrl_peric1` + `pinctrl_hsi1`, `dt_clks=yes` auf allen drei Pinctrl-Instanzen, `clk_orphan_summary` leer).
+2. **Sichtbare Display-/Funktionsprüfung**: Phosh/DECON0 visuell (Screenshot oder Sichtprüfung) sowie manueller Fingertest auf `s6sy761` (`2-0048`) wurden unter `v53` noch nicht durchgeführt.
+3. **Bekannter Langzeit-Ausbau außerhalb Scope `#56` (nur bei Bedarf künftiger Treiber)**: `CMU_ALIVE` (`clk_apm_mbox`, `pinctrl_alive`), `CMU_CMGP` (`pinctrl_cmgpeint`), `CMU_DPUF1` (für vollwertiges Exynos-DRM), sowie PMUCAL-Sequenzen für echtes PD-Power-Off (`exynos-pm-domains` suspend/idle).
+
+### 9.4 Voraussetzungen für nächstes Issue #54 (Kaltstart-Abnahme)
+
+Sobald `v54-cmu-peric1-pinctrl` im Warmboot auf `mb011` (`RESULT.txt` PASS) bestätigt ist, kann **Issue #54** in die abschließende Kaltstart-Prüfung gehen. Voraussetzungen dafür:
+1. **Saubere `v54`-Warmboot-Basis**: `boot.img` auf `sda13` mit `verify.sh` grün, `/proc/cmdline` + `/proc/device-tree/chosen/bootargs` ohne `clk_ignore_unused` und ohne `pd_ignore_unused`, `clk_orphan_summary` leer, alle 5 PDs (`pd_hsi0`, `pd_dpub`, `pd_dpuf0`, `pd_dpuf1`, `pd_embedded_g3d`) `on`.
+2. **Echter Kaltstart (Power-Off -> Power-On)**: Gerät vollständig stromlos schalten (`poweroff` bzw. Hardware-Tasten-Kaltstart, **kein** `systemctl reboot` Warmstart), `boot_id` vor/nach Power-Cycle vergleichen und kalten Boot-Reset-Pfad von `sboot` nachweisen (inkl. sauberer Bootloader-PLL/PD-Initialisierung ohne Vorzustand aus vorherigem Linux-Lauf).
+3. **Vollständige Kaltstart-Messung nach Boot**:
+   - `dmesg` zeigt `clk: Disabling unused clocks` und `PM: genpd: Disabling unused power domains` ohne Fehler/Timeouts.
+   - `p3s-rescue/scripts/measure-clk-pd.sh` (Stage 0 und nach `p3s-gpu-init --target 4` / `p3s-pcie-wlan` Stage 7): `clk_orphan_summary` leer, alle CMUs/PDs/Pinctrl-Clocks identisch zum Warmboot aktiv.
+   - Regression auf kalter Hardware: USB NCM (`172.16.42.2`) + `ttyACM0` + key-only SSH, UFS `sda34` `rw`, Phosh/DECON0 (inkl. visueller Display-/Screenshot-Prüfung), Touch `s6sy761` (inkl. Finger-Check falls vor Ort möglich), WLAN (`wlp1s0` Stage 7 + SSH über WLAN), GPU Stage 4 (`p3s-gpu-accept` PASS).
+4. **Ramoops-/Fallback-Bereitschaft**: `pstore`/ramoops (`0x8f000000`) nach Kaltstart sauber; bekannter Fallback `v53` (`ecb8cc0fdef93cf4016b13383c2d74f6b365822b81703626e1984d52160fb5b5`) bzw. TWRP-Recovery griffbereit.
+
+
 
