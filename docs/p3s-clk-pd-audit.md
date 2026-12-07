@@ -157,3 +157,51 @@ Supervisor-Messung auf `mb011` (2026-12-07 04:53–04:59 Europe/Berlin, Image `v
   - **Akzeptanz 3 (Kaltstart)**: `systemctl reboot` war ein Warmstart; ein nachgewiesener Kaltstart (Power-off / harter Boot) steht aus.
   - **Akzeptanz 1 (Consumer-Verdrahtung DPU/G3D)**: `pd_dpub` (`0x15862000`), `pd_dpuf0` (`0x15862080`), `pd_dpuf1` (`0x15862100`) und `pd_embedded_g3d` (`0x15862300`) sind in `arch/arm64/boot/dts/exynos/exynos2100.dtsi` **nicht modelliert** (ebenso `CMU_HSI0` `0x10a00000`, `CMU_DPUB` `0x19e00000`, `CMU_DPUF0` `0x19c00000`, `CMU_G3D` `0x18400000` und `pinctrl_peric1`/`pinctrl_peric0` `clocks`-Bindings), wurden daher von `genpd_power_off_unused()` nicht abgeschaltet (`pd_hsi0` bleibt über `10c00000.phy` + `10e00000.usb` aktiv).
   - **Offene Funktionsmessungen unter `v50`**: Touch mit Finger, Phosh-Screenshot und `glmark2` nicht getestet.
+
+---
+
+## 6. Issue #56 Etappe 1 (`v51-cmu-hsi0`): `CMU_HSI0` (`0x10a00000`) & USB-Consumer-Verdrahtung
+
+Single-Variable-Änderung gegen `v50` (`80fd5cb0a`, `boot.img` Fallback SHA-256 `87999e6303d026d6dcbba358df29c684e13e6babf7ee3bfb03ffbd695db0c438`):
+- `exynos2100.dtsi` instanziiert `cmu_hsi0: clock-controller@10a00000` (`samsung,exynos2100-cmu-hsi0`) mit Parents `bus` (`CLK_DOUT_CMU_HSI0_BUS`, in `v50` `266.5 MHz`), `dpgtc` (`CLK_DOUT_CMU_HSI0_DPGTC`, `133.25 MHz`), `usb31drd` (`CLK_DOUT_CMU_HSI0_USB31DRD`, `20 MHz`), `oscclk` (`26 MHz`).
+- `clk-exynos2100.c` & `samsung,exynos2100-cmu.h` ergänzen `PLL_CON0_MUX_CLK_USB20PHY_USER` (`0x0660`, Eltern `oscclk` / `usb20phy_clk` `60 MHz`) und `CLK_CON_DIV_DIV_CLK_HSI0_USB31DRD` (`0x1800`, Vendor `cmucal-node.c:4015` `FIXEDFACTOR(DIV_CLK_HSI0_USB31DRD, MUX_CLK_USB20PHY_USER, 2)` -> `/3` = `20 MHz`, `FFACTOR` analog zu `CLK_DOUT_CMU_HSI1_PCIE`) als Parent `2` von `mout_hsi0_usb31drd` (`0x1004`).
+- `usbdrd_phy` (`10c00000.phy`) wird von `clk_hsi0_bus`/`clk_hsi0_26m` auf `cmu_hsi0` + `oscclk` umgestellt (`phy` = `ACLK_PHYCTRL`, `ref` = `oscclk` `26 MHz` für `exynos5_rate_to_clk()`, `ctrl_aclk` = `ACLK_PHYCTRL`, `ctrl_pclk` = `USBPCS_APB_CLK`, `scl_pclk` = `USBDPPHY_SCL_APB`); `usb_dwc3` (`10e00000.usb`) erhält `bus_early` = `BUS_CLK_EARLY` und `ref` = `REF_CLK_40`. Die Platzhalter `clk_hsi0_26m` und `clk_hsi0_bus` entfallen.
+
+### 6.1 Pro-Clock-Begründung & USB-Risikoanalyse (`v51-cmu-hsi0`)
+
+| Clock (Register / ID) | Pfad / Verbraucher (`v51`) | `CLK_IS_CRITICAL` | Pro-Clock-Begründung & USB-Risiko |
+|---|---|---|---|
+| `gout_cmu_hsi0_bus` (`CMU_TOP` `0x207c`) | `dout_cmu_hsi0_bus` -> `10a00000.clock-controller` (`bus`), `10e00000.usb` (`bus_early`), 11 HSI0-Infra-Gates | **entfernt** | `exynos_arm64_enable_bus_clk()` auf `10a00000.clock-controller` (`core_initcall`) und `dwc3_clk_enable()` + `pm_runtime_forbid()` auf `10e00000.usb` halten `gout_cmu_hsi0_bus` dauerhaft mit `enable_cnt >= 2` aktiv (`clk_disable_unused()` tastet sie nicht an). |
+| `gout_cmu_hsi0_usb31drd` (`CMU_TOP` `0x20f8`) | `dout_cmu_hsi0_usb31drd` (`20 MHz`) -> `mout_hsi0_usb31drd_user` (`0x0620`) -> `mout_hsi0_usb31drd` (`0x1004`) -> `gout_hsi0_usb31drd_ref_clk_40` -> `10e00000.usb` (`ref`) | **entfernt** | Laut Vendor `cmucal-vclklut.c` (`mux_clk_hsi0_usb31drd_nm_lut_params = { 0 }`) und `v50`-Messung (`dout_cmu_hsi0_usb31drd = 20 MHz`) selektiert `0x1004` den Pfad `mout_hsi0_usb31drd_user`; `10e00000.usb` hält `REF_CLK_40` via `dwc3_clk_enable()` + `pm_runtime_forbid()` dauerhaft aktiv (`enable_cnt >= 1`). **Risiko**: Falls `10e00000.usb` vor `late_initcall_sync` scheitert oder `0x1004` HW-seitig auf `dout_hsi0_usb31drd` steht, greift Fallback auf `v50`. |
+| `gout_cmu_hsi0_dpgtc` (`CMU_TOP` `0x20f4`) | `dout_cmu_hsi0_dpgtc` -> `mout_hsi0_dpgtc_user` (`0x0610`) -> kein aktiver DP-Verbraucher | **beibehalten** | `exynos_arm64_enable_bus_clk()` aktiviert nur `"bus"`, nicht `"dpgtc"`; `DP_LINK` hat keinen DT-/Treiber-Consumer. Ohne `CLK_IS_CRITICAL` würde `clk_disable_unused()` `gout_cmu_hsi0_dpgtc` abschalten. |
+| `gout_hsi0_usb31drd_bus_clk_early` (`0x2030`) | `10e00000.usb` (`bus_early`) | `0` (`CLK_SET_RATE_PARENT`) | Dauerhaft durch `dwc3_clk_enable()` + `pm_runtime_forbid()` gehalten (`enable_cnt = 1`, `hw = Y`). Kern-Busclock des DWC3-Links. |
+| `gout_hsi0_usb31drd_ref_clk_40` (`0x2034`) | `10e00000.usb` (`ref`) | `0` (`CLK_SET_RATE_PARENT`) | Dauerhaft durch `dwc3_clk_enable()` + `pm_runtime_forbid()` gehalten (`enable_cnt = 1`, `hw = Y`); `dwc3_ref_clk_period()` berechnet `DWC3_GUCTL`/`DWC3_GFLADJ` aus `20 MHz` (`period = 50 ns`). |
+| `gout_hsi0_usb31drd_aclk_phyctrl` (`0x202c`) | `10c00000.phy` (`phy`, `ctrl_aclk`) | `0` (`CLK_SET_RATE_PARENT`) | `phy-exynos5-usbdrd.c` (`gs101_usbdrd_phy_ops` / `exynos850_usbdrd_phy_init`, `set_mode`, `orien_sw_set`) aktiviert `phy_drd->clks` vor PHY-MMIO und schaltet sie danach wieder ab (`hw = N` im Idle, identisch zu `clk-gs101.c`/`clk-exynos990.c`). **USB-Risiko**: Falls Exynos-2100-PHYCTRL im laufenden Gadget-Betrieb ein ununterbrochenes `ACLK_PHYCTRL` erfordert statt reinem MMIO-Takt, bricht USB nach `phy_init()` ab (dann Fallback `v50` + `CLK_IS_CRITICAL` auf `ACLK_PHYCTRL`). |
+| `gout_hsi0_usb31drd_usbdpphy_scl_apb` (`0x203c`), `gout_hsi0_usb31drd_usbpcs_apb_clk` (`0x2040`) | `10c00000.phy` (`scl_pclk`, `ctrl_pclk`) | `0` (`CLK_SET_RATE_PARENT`) | APB-Registertakte für PMA-SCL (`0x10ae0000`) und PCS (`0x10af0000`); während `phy_init`/`set_mode`/`orien_sw_set` aktiv, im HS-Only-Betrieb (`maximum-speed = "high-speed"`) im Idle gegatet (`hw = N`), wie in `clk-gs101.c`. |
+| `mout_hsi0_usb20phy_user` (`0x0660`), `dout_hsi0_usb31drd` (`0x1800`) | `usb20phy_clk` (`60 MHz`) -> `/3` (`20 MHz`) -> `mout_hsi0_usb31drd` `[2]` | — (Mux/FFACTOR) | Keine Gate-Op (`clk_disable_unused()` unberührt); ergänzt fehlendes Vendor-Element `DIV_CLK_HSI0_USB31DRD`. |
+| 11 HSI0-Infra-Gates (`cmu_pclk` `0x2000`, `d_tzpc_pclk` `0x200c`, `lhm_axi_p` `0x2010`, `lhs_acel_d` `0x2014`, `ppmu_bus1_{aclk,pclk}` `0x2018`/`0x201c`, `rstnsync_bus` `0x2020`, `sysmmu_usb_clk_s2` `0x2024`, `sysreg_pclk` `0x2028`, `vgen_lite_clk` `0x2044`, `xiu_d1_aclk` `0x205c`) | Bus-/Sysreg-/SysMMU-/Reset-Sync-Infrastruktur von `CMU_HSI0` (kein DT-Consumer) | **beibehalten** | Keiner dieser 11 Gates hat einen Treiber-/DT-Verbraucher (`sysreg_hsi0`, `sysmmu_usb`, `lhm_axi_p`, `lhs_acel_d`, `xiu_d1_aclk` sind nicht im DT als Consumer gebunden). Abschalten von `lhm_axi_p`, `lhs_acel_d`, `sysmmu_usb_clk_s2`, `xiu_d1_aclk` oder `rstnsync_bus` würde USB-MMIO/DMA sofort töten -> `CLK_IS_CRITICAL` zwingend behalten. |
+
+### 6.2 Read-only Messliste für `v51-cmu-hsi0` auf `mb011`
+
+Nach dem Flashen von `v51-cmu-hsi0` durch den Supervisor (ohne Schreibzugriff / ohne `clk_ignore_unused` / ohne `pd_ignore_unused`) read-only erfassen (`p3s-rescue/scripts/measure-clk-pd.sh`):
+1. **Cmdline & Kernel-Log**:
+   - `/proc/cmdline` enthält weder `clk_ignore_unused` noch `pd_ignore_unused`.
+   - `dmesg` zeigt `clk: Disabling unused clocks` und `PM: genpd: Disabling unused power domains`, ohne `exynos2100-cmu` / `dwc3` / `exynos5-usbdrd` Fehler oder Probe-Deferrals.
+2. **`/sys/kernel/debug/clk/clk_orphan_summary`**:
+   - Muss leer sein (`0` Orphan-Clocks; insbesondere `usb20phy_clk`, `mout_hsi0_usb20phy_user`, `dout_hsi0_usb31drd`, `mout_hsi0_*` sauber unter `oscclk` / `cmu_top` eingehängt).
+3. **`/sys/kernel/debug/clk/clk_summary` (HSI0-Teilbaum)**:
+   - `hsi0_bus` und `hsi0_usb_ref` sind **verschwunden** (keine `fixed-clock`-Platzhalter mehr).
+   - `oscclk`: hat `10c00000.phy` (`ref`, `26000000 Hz`, `enable_cnt >= 0`) als direkten Verbraucher sowie `dout_cmu_hsi0_*` / `mout_hsi0_*`.
+   - `gout_cmu_hsi0_bus` (`533000000 Hz`) -> `dout_cmu_hsi0_bus` (`266500000 Hz`): `enable_cnt >= 2` (`10a00000.clock-controller` `bus` + `mout_hsi0_bus_user` Kinder), `hw = Y`.
+   - `gout_cmu_hsi0_usb31drd` (`400000000 Hz`) -> `dout_cmu_hsi0_usb31drd` (`20000000 Hz`): `enable_cnt >= 1` (gehalten über `10e00000.usb` `ref`, sofern `0x1004` = `mout_hsi0_usb31drd_user`), `hw = Y`.
+   - `gout_cmu_hsi0_dpgtc` (`533000000 Hz`): `enable_cnt = 1` (`CLK_IS_CRITICAL`), `hw = Y`.
+   - `gout_hsi0_usb31drd_bus_clk_early`: `enable_cnt = 1`, `prepare_cnt = 1`, `hw = Y`, Verbraucher `10e00000.usb` (`bus_early`).
+   - `gout_hsi0_usb31drd_ref_clk_40` (`20000000 Hz`): `enable_cnt = 1`, `prepare_cnt = 1`, `hw = Y`, Verbraucher `10e00000.usb` (`ref`).
+   - `gout_hsi0_usb31drd_aclk_phyctrl`, `gout_hsi0_usb31drd_usbdpphy_scl_apb`, `gout_hsi0_usb31drd_usbpcs_apb_clk`: Verbraucher `10c00000.phy` (`phy`/`ctrl_aclk`, `scl_pclk`, `ctrl_pclk`), im Idle `enable_cnt = 0`, `hw = N` (nur während `phy_init`/`set_mode`/`orien_sw_set` aktiv).
+   - Alle 11 HSI0-Infra-Gates (`gout_hsi0_cmu_pclk` .. `gout_hsi0_xiu_d1_aclk`): `enable_cnt = 1`, `hw = Y`.
+4. **`/sys/kernel/debug/pm_genpd/pm_genpd_summary` & Platform-States**:
+   - `power-domain@15862480` (`pd_hsi0`): Status `on`, Verbraucher `10c00000.phy` (`active`, `rpm_ctrl=on`, `SW`) und `10e00000.usb` (`active`, `rpm_ctrl=on`, `SW`).
+   - `10a00000.clock-controller`: `drv=exynos2100-cmu`, `dt_clks=yes` (nicht mehr `<absent>`).
+   - `10c00000.phy` & `10e00000.usb`: `dt_clks=yes`, `dt_pds=yes`, `rpm_status=active`, `rpm_ctrl=on`.
+5. **USB- & Gesamt-Regressionstest**:
+   - USB NCM (`172.16.42.2`), `ttyACM0`, key-only SSH, UFS `sda34` `rw`, Phosh/DECON0, Touch `s6sy792`, PCIe/WLAN (`wlp1s0` stage 7), GPU (`p3s-gpu-init` stage 4). Bei USB-Verlust: sofortiger Fallback auf `v50` (`87999e6303d026d6dcbba358df29c684e13e6babf7ee3bfb03ffbd695db0c438`).
