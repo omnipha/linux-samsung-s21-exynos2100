@@ -10,6 +10,7 @@ When supplied locally under gitignored `p3s-rescue/firmware/p3s/` (or via
 - `brcmfmac4389-pcie.bin` -> staged as `/lib/firmware/brcm/brcmfmac4389-pcie.bin`
 - `brcmfmac4389-pcie.clm_blob` -> staged as `/lib/firmware/brcm/brcmfmac4389-pcie.clm_blob`
 - `brcmfmac4389-pcie.txt` -> staged as `/lib/firmware/brcm/brcmfmac4389-pcie.txt`
+- `BCM.samsung,p3s.hcd` (optional Bluetooth patchram, e.g. `bcm4389C1_semco.hcd` starting at `BRCMcfgS` `0x00250000` with the 11-byte pre-Minidriver AXI header removed) -> staged as `/lib/firmware/brcm/BCM.samsung,p3s.hcd`
 
 Optional stock p3s stepping/module fallback variants placed under
 `p3s-rescue/firmware/p3s/alt/` are staged into `/lib/firmware/brcm-p3s/` so

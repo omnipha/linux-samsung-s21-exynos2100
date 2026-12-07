@@ -234,6 +234,15 @@ if [ "${_fw_strict}" -eq 1 ]; then
 			bad "cpio missing /lib/firmware/brcm-p3s/${_alt_req}"
 		fi
 	done
+	if [ -s "${_local_fw_dir}/BCM.samsung,p3s.hcd" ]; then
+		_bt_ehcd=$(sha256sum "${_local_fw_dir}/BCM.samsung,p3s.hcd" | cut -d' ' -f1)
+		if [ -s "${CPIO_DIR}/lib/firmware/brcm/BCM.samsung,p3s.hcd" ] \
+		   && [ "$(sha256sum "${CPIO_DIR}/lib/firmware/brcm/BCM.samsung,p3s.hcd" | cut -d' ' -f1)" = "${_bt_ehcd}" ]; then
+			ok "cpio carries verified local BCM.samsung,p3s.hcd under /lib/firmware/brcm/"
+		else
+			bad "cpio missing or mismatched BCM.samsung,p3s.hcd"
+		fi
+	fi
 else
 	_fw_chk_out=$(_check_p3s_fw_tree "${CPIO_DIR}" 1 || true)
 	ok "WLAN firmware gate (non-strict, no local inputs): ${_fw_chk_out}"
@@ -260,7 +269,7 @@ else
 	bad "WLAN zero-byte NVRAM negative control failed: ${_neg_zero_out}"
 fi
 rm -rf "${_neg_fw}"
-_git_fw_tracked=$(git -C "${REPO_DIR}" ls-files 'p3s-rescue/firmware/' | grep -E '\.(bin|clm_blob|txt)$' || true)
+_git_fw_tracked=$(git -C "${REPO_DIR}" ls-files 'p3s-rescue/firmware/' | grep -E '\.(bin|clm_blob|txt|hcd)$' || true)
 if [ -z "${_git_fw_tracked}" ]; then
 	ok "git tracks zero proprietary firmware/CLM/NVRAM files in p3s-rescue/firmware/"
 else
@@ -1835,6 +1844,44 @@ if grep -q "max17042_platform_probe" "${OUTDIR}/verify-vmlinux.syms" \
 	ok "vmlinux includes max17042_platform_probe and max77705_hwmon_probe"
 else
 	bad "vmlinux missing max17042_platform_probe or max77705_hwmon_probe"
+fi
+
+section "BCM4389 Bluetooth (uart@10840000 + pinctrl_cmgp) (#61)"
+for sym in CONFIG_SERIAL_SAMSUNG CONFIG_SERIAL_DEV_BUS CONFIG_RFKILL CONFIG_BT CONFIG_BT_HCIUART CONFIG_BT_HCIUART_BCM; do
+	require_cfg "${sym#CONFIG_}" y
+done
+if grep -q 'pinctrl@14e30000' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'syscon@10721000' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'usi@108400c0' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'serial@10840000' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'compatible = "brcm,bcm4349-bt"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'uart-has-rtscts' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB wires pinctrl_cmgp (14e30000), sysreg_peric1, usi_uart_bt, serial_1, and brcm,bcm4349-bt"
+else
+	bad "DTB missing Bluetooth pinctrl_cmgp, USI/UART1, or brcm,bcm4349-bt nodes"
+fi
+if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1]).read()
+for sym in ("CLK_GOUT_CMU_PERIC1_IP0", "CLK_GOUT_CMU_PERIC1_IP1",
+            "CLK_GOUT_PERIC1_RSTNSYNC_UART_BT",
+            "CLK_GOUT_PERIC1_UART_BT_IPCLK", "CLK_GOUT_PERIC1_UART_BT_PCLK"):
+    m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
+    if not m or "CLK_IS_CRITICAL" in m.group(0):
+        sys.exit(1)
+PYEOF
+then
+	ok "CMU_PERIC1 UART_BT clocks use dynamic consumer gating (no CLK_IS_CRITICAL)"
+else
+	bad "CMU_PERIC1 UART_BT clocks missing or marked CLK_IS_CRITICAL"
+fi
+if grep -q "s3c24xx_serial_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "exynos_usi_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "bcm_serdev_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "btbcm_initialize" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes samsung-uart, exynos-usi, bcm_serdev_probe, and btbcm_initialize"
+else
+	bad "vmlinux missing UART/USI/BCM Bluetooth driver symbols"
 fi
 
 section "packaged boot.img (if present)"

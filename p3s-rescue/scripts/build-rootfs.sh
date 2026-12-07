@@ -715,6 +715,11 @@ for fw_name in brcmfmac4389-pcie.bin brcmfmac4389-pcie.clm_blob brcmfmac4389-pci
         WLAN_FW_MISSING=1
     fi
 done
+if [ -s "${WLAN_FW_DIR}/BCM.samsung,p3s.hcd" ]; then
+    sudo -n cp "${WLAN_FW_DIR}/BCM.samsung,p3s.hcd" "${MNT}/lib/firmware/brcm/BCM.samsung,p3s.hcd"
+    sudo -n chmod 0644 "${MNT}/lib/firmware/brcm/BCM.samsung,p3s.hcd"
+    sudo -n chown 0:0 "${MNT}/lib/firmware/brcm/BCM.samsung,p3s.hcd"
+fi
 if [ -d "${WLAN_FW_DIR}/alt" ]; then
     for fw_src in "${WLAN_FW_DIR}/alt/"*; do
         [ -s "${fw_src}" ] || continue

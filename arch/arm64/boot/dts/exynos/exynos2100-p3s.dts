@@ -529,6 +529,54 @@
 	};
 };
 
+&pinctrl_peric0 {
+	bt_btwake: bt-btwake-pins {
+		samsung,pins = "gpp14-0";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+	};
+};
+
+&pinctrl_cmgp {
+	bt_en: bt-en-pins {
+		samsung,pins = "gpm8-0";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+	};
+};
+
+&pinctrl_cmgpeint {
+	bt_hostwake: bt-hostwake-pins {
+		samsung,pins = "gpa2-3";
+		samsung,pin-function = <15>;
+		samsung,pin-pud = <1>;
+	};
+};
+
+&usi_uart_bt {
+	samsung,clkreq-on;
+	status = "okay";
+};
+
+&serial_1 {
+	assigned-clocks = <&cmu_peric1 CLK_MOUT_PERIC1_IP0_USER>,
+			  <&cmu_peric1 CLK_MOUT_PERIC1_UART_BT>;
+	assigned-clock-parents = <&cmu_top CLK_DOUT_CMU_PERIC1_IP0>,
+				 <&cmu_peric1 CLK_MOUT_PERIC1_IP0_USER>;
+	uart-has-rtscts;
+	status = "okay";
+
+	bluetooth {
+		compatible = "brcm,bcm4349-bt";
+		max-speed = <3000000>;
+		device-wakeup-gpios = <&gpp14 0 GPIO_ACTIVE_HIGH>;
+		host-wakeup-gpios = <&gpa2 3 GPIO_ACTIVE_HIGH>;
+		shutdown-gpios = <&gpm8 0 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_en &bt_btwake &bt_hostwake>;
+	};
+};
+
 /*
  * Omit "default" pinctrl state so pinctrl_bind_pins() does not drive
  * pcie0_perst (gpf0-1 OUTPUT) or touch pcie0_clkreq (gpf0-0) at boot;

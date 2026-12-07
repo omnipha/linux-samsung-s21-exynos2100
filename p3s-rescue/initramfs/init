@@ -193,7 +193,7 @@ try_switch_root() {
         fi
         if [ -d "${_newroot}/lib" ]; then
             _synced_fw=0
-            for _fwf in brcmfmac4389-pcie.bin brcmfmac4389-pcie.clm_blob brcmfmac4389-pcie.txt; do
+            for _fwf in brcmfmac4389-pcie.bin brcmfmac4389-pcie.clm_blob brcmfmac4389-pcie.txt BCM.samsung,p3s.hcd; do
                 if [ -s "${_src_fw_brcm}/${_fwf}" ]; then
                     mkdir -p "${_newroot}/lib/firmware/brcm" 2>/dev/null || true
                     cp -f "${_src_fw_brcm}/${_fwf}" "${_newroot}/lib/firmware/brcm/${_fwf}" 2>/dev/null || true

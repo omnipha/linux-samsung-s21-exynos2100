@@ -344,6 +344,12 @@ if [ "${P3S_REQUIRE_WLAN_FW:-0}" = "1" ] && [ "${WLAN_FW_MISSING}" -ne 0 ]; then
 	echo "ERROR: P3S_REQUIRE_WLAN_FW=1 and required WLAN firmware input(s) missing in ${WLAN_FW_DIR}" >&2
 	exit 1
 fi
+if [ -s "${WLAN_FW_DIR}/BCM.samsung,p3s.hcd" ]; then
+	cp "${WLAN_FW_DIR}/BCM.samsung,p3s.hcd" "${ROOT}/lib/firmware/brcm/BCM.samsung,p3s.hcd"
+	chmod 0644 "${ROOT}/lib/firmware/brcm/BCM.samsung,p3s.hcd"
+	WLAN_FW_STAGED+=("BCM.samsung,p3s.hcd")
+	echo "bt firmware staged: /lib/firmware/brcm/BCM.samsung,p3s.hcd size=$(stat -c %s "${WLAN_FW_DIR}/BCM.samsung,p3s.hcd") sha256=$(sha256_of "${ROOT}/lib/firmware/brcm/BCM.samsung,p3s.hcd")" | tee -a "${LOG}"
+fi
 
 AUTHKEYS="${P3S_AUTHORIZED_KEYS:-}"
 if [ -n "${AUTHKEYS}" ] && [ -f "${AUTHKEYS}" ]; then
