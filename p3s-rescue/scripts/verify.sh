@@ -1926,9 +1926,9 @@ else
 	bad "vmlinux missing exynos_dsim_bl driver symbols"
 fi
 
-# Baseline after v63/v64/v65 FAIL BOOTLOOPs: keep audio DT cleanly at v62 (no cs35l41/gpb1/ldo2 DT nodes)
-section "PERIC2 HSI2C19 + SND subsystem (#60 v62 clean baseline; no cs35l41/gpb1/ldo2)"
-for sym in CONFIG_SOUND CONFIG_SND CONFIG_SND_SOC CONFIG_SND_SOC_CS35L41_I2C; do
+# Baseline after v63/v64/v65/v66 FAIL BOOTLOOPs: keep audio DT cleanly at v62 (no cs35l41/gpb1/ldo2 DT nodes)
+section "PERIC2 HSI2C19 + SND + USB Audio (#60 v68-usb-audio; no cs35l41/gpb1/ldo2)"
+for sym in CONFIG_SOUND CONFIG_SND CONFIG_SND_SOC CONFIG_SND_SOC_CS35L41_I2C CONFIG_SND_USB CONFIG_SND_USB_AUDIO CONFIG_SND_HWDEP CONFIG_SND_RAWMIDI; do
 	require_cfg "${sym#CONFIG_}" y
 done
 if grep -q 'pinctrl6 = "/soc@0/pinctrl@11d30000"' "${OUTDIR}/verify-dtb.dts" \
@@ -1950,6 +1950,11 @@ if git -C "${REPO_DIR}" diff --quiet 2f5a02e60 -- sound/; then
 	ok "sound/ subtree matches unmodified v62 baseline (2f5a02e60)"
 else
 	bad "sound/ subtree differs from v62 baseline (2f5a02e60)"
+fi
+if grep -q "snd_usb_rediscover_devices" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes snd-usb-audio driver (snd_usb_rediscover_devices)"
+else
+	bad "vmlinux missing snd-usb-audio driver symbols"
 fi
 if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys
