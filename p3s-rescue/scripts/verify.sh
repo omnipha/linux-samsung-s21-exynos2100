@@ -441,8 +441,6 @@ src = open(sys.argv[1]).read()
 for sym in ("CLK_GOUT_CMU_HSI0_DPGTC",
             "CLK_GOUT_CMU_PERIC0_BUS", "CLK_GOUT_CMU_PERIC0_IP0", "CLK_GOUT_CMU_PERIC0_IP1",
             "CLK_GOUT_CMU_PERIC1_BUS",
-            "CLK_GOUT_CMU_DPUB", "CLK_GOUT_CMU_DPUB_BUS",
-            "CLK_GOUT_CMU_DPUF0", "CLK_GOUT_CMU_DPUF0_BUS",
             "CLK_GOUT_CMU_HSI1_BUS", "CLK_GOUT_CMU_HSI1_UFS_EMBD",
             "CLK_GOUT_HSI1_UFS_EMBD_ACLK",
             "CLK_GOUT_HSI1_UFS_EMBD_CLK_UNIPRO",
@@ -460,13 +458,30 @@ for sym in ("CLK_GOUT_CMU_HSI0_DPGTC",
             "CLK_GOUT_G3D_LHS_AXI_P_INT_I_CLK", "CLK_GOUT_G3D_RSTNSYNC_BUSD",
             "CLK_GOUT_G3D_RSTNSYNC_BUSP", "CLK_GOUT_G3D_SYSREG_PCLK",
             "CLK_GOUT_G3D_VGEN_LITE_CLK",
+            "CLK_GOUT_DPUB_CMU_PCLK", "CLK_GOUT_DPUB_D_TZPC_PCLK",
+            "CLK_GOUT_DPUB_LHM_AXI_P_I_CLK", "CLK_GOUT_DPUB_RSTNSYNC_BUSD",
+            "CLK_GOUT_DPUB_RSTNSYNC_BUSP", "CLK_GOUT_DPUB_SYSREG_PCLK",
+            "CLK_GOUT_DPUF0_CMU_PCLK", "CLK_GOUT_DPUF0_LHM_AXI_D_DPUF1DPUF0",
+            "CLK_GOUT_DPUF0_D_TZPC_PCLK", "CLK_GOUT_DPUF0_LHM_AXI_P_I_CLK",
+            "CLK_GOUT_DPUF0_LHS_AXI_D0_I_CLK", "CLK_GOUT_DPUF0_LHS_AXI_D1_I_CLK",
+            "CLK_GOUT_DPUF0_PPMU_D0_ACLK", "CLK_GOUT_DPUF0_PPMU_D0_PCLK",
+            "CLK_GOUT_DPUF0_PPMU_D1_ACLK", "CLK_GOUT_DPUF0_PPMU_D1_PCLK",
+            "CLK_GOUT_DPUF0_RSTNSYNC_BUSD", "CLK_GOUT_DPUF0_RSTNSYNC_BUSP",
+            "CLK_GOUT_DPUF0_SYSMMU_D0_CLK_S1", "CLK_GOUT_DPUF0_SYSMMU_D0_CLK_S2",
+            "CLK_GOUT_DPUF0_SYSMMU_D1_CLK_S1", "CLK_GOUT_DPUF0_SYSMMU_D1_CLK_S2",
+            "CLK_GOUT_DPUF0_SYSREG_PCLK",
             "CLK_GOUT_PERIC0_BUSP"):
     m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
     if not m or "CLK_IS_CRITICAL" not in m.group(0):
         sys.exit(1)
 for sym in ("CLK_GOUT_CMU_HSI0_BUS", "CLK_GOUT_CMU_HSI0_USB31DRD",
             "CLK_GOUT_CMU_G3D_BUS", "CLK_GOUT_G3D_GPU_CLK",
-            "CLK_GOUT_G3D_GPU_CLK_COREGROUP", "CLK_GOUT_G3D_GPU_CLK_STACKS"):
+            "CLK_GOUT_G3D_GPU_CLK_COREGROUP", "CLK_GOUT_G3D_GPU_CLK_STACKS",
+            "CLK_GOUT_CMU_DPUB", "CLK_GOUT_CMU_DPUB_BUS",
+            "CLK_GOUT_CMU_DPUF0", "CLK_GOUT_CMU_DPUF0_BUS",
+            "CLK_GOUT_DPUB_AD_APB_DECON_MAIN_PCLKM", "CLK_GOUT_DPUB_ACLK_DECON",
+            "CLK_GOUT_DPUF0_AD_APB_DMA_PCLKM", "CLK_GOUT_DPUF0_ACLK_DMA",
+            "CLK_GOUT_DPUF0_ACLK_DPP", "CLK_GOUT_DPUF0_ACLK_C2SERV"):
     m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
     if not m or "CLK_IS_CRITICAL" in m.group(0):
         sys.exit(1)
@@ -475,22 +490,28 @@ for req in ("CLK_CON_DIV_DIV_CLK_HSI0_USB31DRD",
             "CLK_DOUT_HSI0_USB31DRD",
             "CLK_FOUT_G3D_PLL",
             "g3d_cmu_info",
-            "samsung,exynos2100-cmu-g3d"):
+            "samsung,exynos2100-cmu-g3d",
+            "dpub_cmu_info",
+            "dpuf0_cmu_info",
+            "samsung,exynos2100-cmu-dpub",
+            "samsung,exynos2100-cmu-dpuf0"):
     if req not in src:
         sys.exit(1)
 for sym in ("CLK_GOUT_PERIC0_RSTNSYNC_USI_I2C", "CLK_GOUT_PERIC0_RSTNSYNC_USI00",
             "CLK_GOUT_PERIC0_RSTNSYNC_USI01", "CLK_GOUT_PERIC0_RSTNSYNC_USI02",
             "CLK_GOUT_PERIC0_RSTNSYNC_USI03", "CLK_GOUT_PERIC0_RSTNSYNC_USI04",
             "CLK_GOUT_PERIC0_RSTNSYNC_USI05",
-            "CLK_GOUT_CMU_G3D_SWITCH"):
+            "CLK_GOUT_CMU_G3D_SWITCH",
+            "CLK_GOUT_CMU_DPUB_BUS",
+            "CLK_GOUT_CMU_DPUF0_BUS"):
     m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
     if not m or "CLK_IGNORE_UNUSED" not in m.group(0):
         sys.exit(1)
 PYEOF
 then
-	ok "CMU_TOP/HSI0/G3D/PERIC0/HSI1 critical flags, DIV_CLK_HSI0_USB31DRD, and consumer-held HSI0/G3D gates verified (#56)"
+	ok "CMU_TOP/HSI0/G3D/DPUB/DPUF0/PERIC0/HSI1 critical flags and consumer-held gates verified (#56)"
 else
-	bad "CMU_TOP/HSI0/G3D/PERIC0/HSI1 clock guard check failed"
+	bad "CMU_TOP/HSI0/G3D/DPUB/DPUF0/PERIC0/HSI1 clock guard check failed"
 fi
 if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
 import re, sys
@@ -536,14 +557,61 @@ for node in (r"phy@10c00000", r"usb@10e00000"):
     m = re.search(rf"{node}\s*\{{(.*?)\n\t+\}};", dts, re.S)
     if not m or f"power-domains = <{ph}>" not in m.group(1):
         sys.exit(1)
-for unmodeled in ("15862000", "15862080", "15862100"):
-    if f"power-domain@{unmodeled}" in dts:
-        sys.exit(1)
 PYEOF
 then
-	ok "DTB wires pd_hsi0 (0x15862480) to USB PHY + DWC3 and leaves DPU PDs unmodeled (#54/#56)"
+	ok "DTB wires pd_hsi0 (0x15862480) to USB PHY + DWC3 (#54/#56)"
 else
-	bad "DTB pd_hsi0 consumer wiring or DPU PD isolation check failed"
+	bad "DTB pd_hsi0 consumer wiring check failed"
+fi
+if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+dts = open(sys.argv[1]).read()
+osc = re.search(r"clock-oscclk\s*\{(.*?)\};", dts, re.S)
+top = re.search(r"clock-controller@1a330000\s*\{(.*?)\};", dts, re.S)
+dpuf0 = re.search(r"clock-controller@19c00000\s*\{(.*?)\};", dts, re.S)
+dpub = re.search(r"clock-controller@19e00000\s*\{(.*?)\};", dts, re.S)
+pd_hsi0 = re.search(r"power-domain@15862480\s*\{(.*?)\};", dts, re.S)
+pd_dpub = re.search(r"power-domain@15862000\s*\{(.*?)\};", dts, re.S)
+pd_dpuf0 = re.search(r"power-domain@15862080\s*\{(.*?)\};", dts, re.S)
+pd_dpuf1 = re.search(r"power-domain@15862100\s*\{(.*?)\};", dts, re.S)
+fb = re.search(r"framebuffer\s*\{(.*?)\};", dts, re.S)
+if not all((osc, top, dpuf0, dpub, pd_hsi0, pd_dpub, pd_dpuf0, pd_dpuf1, fb)):
+    sys.exit(1)
+if 'samsung,exynos2100-cmu-dpuf0' not in dpuf0.group(1) or 'samsung,exynos2100-cmu-dpub' not in dpub.group(1):
+    sys.exit(1)
+for pd_node in (pd_dpub, pd_dpuf0, pd_dpuf1):
+    if 'samsung,exynos2100-pd' not in pd_node.group(1):
+        sys.exit(1)
+def get_ph(node):
+    m = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", node.group(1))
+    return int(m.group(1), 0) if m else None
+osc_ph, top_ph = get_ph(osc), get_ph(top)
+dpuf0_ph, dpub_ph = get_ph(dpuf0), get_ph(dpub)
+hsi0_pd_ph, dpub_pd_ph, dpuf0_pd_ph, dpuf1_pd_ph = get_ph(pd_hsi0), get_ph(pd_dpub), get_ph(pd_dpuf0), get_ph(pd_dpuf1)
+if not all((osc_ph, top_ph, dpuf0_ph, dpub_ph, hsi0_pd_ph, dpub_pd_ph, dpuf0_pd_ph, dpuf1_pd_ph)):
+    sys.exit(1)
+def get_prop_vals(node, prop):
+    m = re.search(rf"{prop}\s*=\s*<([^>]+)>", node.group(1))
+    return [int(x, 0) for x in m.group(1).split()] if m else None
+if get_prop_vals(pd_dpub, "power-domains") != [hsi0_pd_ph]:
+    sys.exit(1)
+if get_prop_vals(pd_dpuf0, "power-domains") != [dpub_pd_ph]:
+    sys.exit(1)
+if get_prop_vals(pd_dpuf1, "power-domains") != [dpub_pd_ph]:
+    sys.exit(1)
+if get_prop_vals(dpuf0, "clocks") != [top_ph, 25, osc_ph] or 'clock-names = "bus", "oscclk";' not in dpuf0.group(1):
+    sys.exit(1)
+if get_prop_vals(dpub, "clocks") != [top_ph, 22, osc_ph] or 'clock-names = "bus", "oscclk";' not in dpub.group(1):
+    sys.exit(1)
+if get_prop_vals(fb, "clocks") != [dpub_ph, 5, dpub_ph, 4, dpuf0_ph, 6, dpuf0_ph, 7, dpuf0_ph, 22, dpuf0_ph, 4]:
+    sys.exit(1)
+if get_prop_vals(fb, "power-domains") != [dpub_pd_ph, dpuf0_pd_ph, dpuf1_pd_ph]:
+    sys.exit(1)
+PYEOF
+then
+	ok "DTB instantiates cmu_dpuf0/dpub and pd_dpub/dpuf0/dpuf1 and wires simple-framebuffer (#56 Etappe 3)"
+else
+	bad "DTB cmu_dpuf0/dpub, DPU PDs, or simple-framebuffer wiring check failed"
 fi
 if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
 import re, sys
