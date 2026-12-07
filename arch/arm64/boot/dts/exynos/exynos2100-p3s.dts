@@ -108,26 +108,6 @@
 		regulator-always-on;
 	};
 
-	amp_r_reset_reg: regulator-amp-r-reset {
-		compatible = "regulator-fixed";
-		regulator-name = "amp-r-reset";
-		gpio = <&gpb1 0 GPIO_ACTIVE_HIGH>;
-		enable-active-high;
-		vin-supply = <&amp_va_ldo2>;
-		regulator-boot-on;
-		regulator-always-on;
-	};
-
-	amp_l_reset_reg: regulator-amp-l-reset {
-		compatible = "regulator-fixed";
-		regulator-name = "amp-l-reset";
-		gpio = <&gpb1 3 GPIO_ACTIVE_HIGH>;
-		enable-active-high;
-		vin-supply = <&amp_va_ldo2>;
-		regulator-boot-on;
-		regulator-always-on;
-	};
-
 	/*
 	 * 12 GiB DRAM map as populated by sboot on SM-G998B (mb011).
 	 * Low 2 GiB (0x80000000..0xffffffff) minus secure carveouts;
@@ -626,7 +606,7 @@
 	status = "okay";
 };
 
-/* PERIC2 HSI2C19 active without cs35l41 DT nodes (#60 Kandidat 1 / v65: isolate gpb1-0/3 + vdd_ldo2) */
+/* PERIC2 USI19 / HSI2C19 (#60 Schritt 1a): bus isolation without CS35L41/ALSA */
 &usi_19 {
 	status = "okay";
 };
@@ -641,10 +621,6 @@
 /* Voltages are kept as programmed by OTP / bootloader */
 &main_pmic {
 	regulators {
-		amp_va_ldo2: ldo2 {
-			regulator-name = "vdd_ldo2";
-		};
-
 		usb_ldo10: ldo10 {
 			regulator-name = "vdd085_usb";
 		};

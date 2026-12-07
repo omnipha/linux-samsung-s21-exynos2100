@@ -1926,7 +1926,8 @@ else
 	bad "vmlinux missing exynos_dsim_bl driver symbols"
 fi
 
-section "PERIC2 HSI2C19 + SND + gpb1/ldo2 isolation (#60 Kandidat 1 / v65)"
+# Baseline after v63/v64/v65 FAIL BOOTLOOPs: keep main cleanly at v62 (no cs35l41/gpb1/ldo2 DT nodes)
+section "PERIC2 HSI2C19 + SND subsystem (#60 v62 clean baseline; v63/v64/v65 FAIL)"
 for sym in CONFIG_SOUND CONFIG_SND CONFIG_SND_SOC CONFIG_SND_SOC_CS35L41_I2C; do
 	require_cfg "${sym#CONFIG_}" y
 done
@@ -1936,19 +1937,19 @@ if grep -q 'pinctrl6 = "/soc@0/pinctrl@11d30000"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'pinctrl@11d30000' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'usi@11f100c0' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'i2c@11f10000' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'regulator-amp-r-reset' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'regulator-amp-l-reset' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'regulator-name = "vdd_ldo2"' "${OUTDIR}/verify-dtb.dts" \
    && ! grep -q 'cirrus,cs35l41' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'speaker-amp@' "${OUTDIR}/verify-dtb.dts"; then
-	ok "DTB isolates gpb1-0/3 reset HIGH + vdd_ldo2 without cs35l41 DT nodes"
+   && ! grep -q 'spk-amp-int-pins' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'regulator-amp-r-reset' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'regulator-amp-l-reset' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'vdd_ldo2' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB wires CMU_PERIC2, pinctrl6 (11d30000), and usi_19/hsi2c_19 (11f10000) cleanly at v62 baseline (no CS35L41/gpb1/ldo2)"
 else
-	bad "DTB Kandidat 1 (gpb1/ldo2 isolation) state mismatch"
+	bad "DTB v62 healed state mismatch (unexpected CS35L41/gpb1/ldo2 node)"
 fi
-if git -C "${REPO_DIR}" diff --quiet 2f5a02e60 -- sound/soc/codecs/cs35l41.c sound/soc/codecs/cs35l41-lib.c; then
-	ok "cs35l41 driver matches unmodified v62 baseline"
+if git -C "${REPO_DIR}" diff --quiet 2f5a02e60 -- arch/ drivers/ sound/ include/; then
+	ok "Kernel/DT/driver tree matches unmodified v62 baseline (2f5a02e60)"
 else
-	bad "cs35l41 driver differs from v62 baseline"
+	bad "Kernel/DT/driver tree differs from v62 baseline (2f5a02e60)"
 fi
 if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys
