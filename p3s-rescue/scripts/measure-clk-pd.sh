@@ -491,7 +491,16 @@ mark(
     "3/3 (peric0, peric1, hsi1 drv=samsung-pinctrl dt_clks=yes)",
 )
 
-# 7. Per-CMU sorted list of hw=Y gates identical to reference
+# 7. Per-CMU sorted list of hw=Y gates matches reference (allowing known post-v54 opt-in/BT consumer gates)
+allowed_extra_hw_y = {
+    "cmu": {"gout_cmu_peric1_ip0"},
+    "g3d": {"gout_g3d_gpu_clk", "gout_g3d_gpu_clk_coregroup", "gout_g3d_gpu_clk_stacks"},
+    "peric1": {
+        "gout_peric1_rstnsync_uart_bt",
+        "gout_peric1_uart_bt_ipclk",
+        "gout_peric1_uart_bt_pclk",
+    },
+}
 all_cmus = sorted(set(ref["cmu_hw_y"].keys()) | set(actual["cmu_hw_y"].keys()))
 if not actual["clk_readable"] or not ref["clk_readable"] or not all_cmus:
     mark(
@@ -504,13 +513,18 @@ else:
     for cmu in all_cmus:
         act_list = actual["cmu_hw_y"].get(cmu, [])
         ref_list = ref["cmu_hw_y"].get(cmu, [])
-        same = (act_list == ref_list)
-        if same:
+        missing = sorted(set(ref_list) - set(act_list))
+        extra = sorted(set(act_list) - set(ref_list))
+        allowed = allowed_extra_hw_y.get(cmu, set())
+        disallowed_extra = sorted(set(extra) - allowed)
+        allowed_used = sorted(set(extra) & allowed)
+        same = (not missing) and (not disallowed_extra)
+        if same and not allowed_used:
             ist_val = f"{len(act_list)} gates {act_list}"
+        elif same:
+            ist_val = f"{len(act_list)} gates (ref+{len(allowed_used)} allowed_extra={allowed_used})"
         else:
-            missing = sorted(set(ref_list) - set(act_list))
-            extra = sorted(set(act_list) - set(ref_list))
-            ist_val = f"{len(act_list)} gates missing={missing} extra={extra}"
+            ist_val = f"{len(act_list)} gates missing={missing} extra={disallowed_extra}"
         mark(same, f"cmu_hw_y_gates_{cmu}", ist_val, f"{len(ref_list)} gates {ref_list}")
 
 print(f"RESULT: {'PASS' if failed == 0 else 'FAIL'} ({passed} passed, {failed} failed)")

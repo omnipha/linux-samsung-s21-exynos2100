@@ -1737,6 +1737,21 @@ cases = {
                                    "10730000.pinctrl: drv=samsung-pinctrl rpm_status=unsupported rpm_ctrl=auto rpm_usage=n/a dt_clks=no"),
     "neg_gate.txt": ref.replace("gout_peric1_cmu_pclk 1       1        0        66666667    0          0     50000      Y",
                                 "gout_peric1_cmu_pclk 1       1        0        66666667    0          0     50000      N"),
+    "pos_bt_gpu_extra.txt": ref.replace(
+        "gout_peric1_cmu_pclk 1       1        0        66666667    0          0     50000      Y",
+        "gout_peric1_cmu_pclk 1       1        0        66666667    0          0     50000      Y\n"
+        "         gout_cmu_peric1_ip0 1       1        0        200000000   0          0     50000      Y\n"
+        "         gout_g3d_gpu_clk 1       1        0        130000000   0          0     50000      Y\n"
+        "         gout_g3d_gpu_clk_coregroup 1       1        0        130000000   0          0     50000      Y\n"
+        "         gout_g3d_gpu_clk_stacks 1       1        0        130000000   0          0     50000      Y\n"
+        "         gout_peric1_rstnsync_uart_bt 1       1        0        200000000   0          0     50000      Y\n"
+        "         gout_peric1_uart_bt_ipclk 1       1        0        200000000   0          0     50000      Y\n"
+        "         gout_peric1_uart_bt_pclk 1       1        0        66666667    0          0     50000      Y",
+    ),
+    "neg_extra_gate.txt": ref.replace(
+        "gout_peric1_cmu_pclk 1       1        0        66666667    0          0     50000      Y",
+        "gout_peric1_cmu_pclk 1       1        0        66666667    0          0     50000      Y\n         gout_peric1_bogus_gate 1       1        0        66666667    0          0     50000      Y",
+    ),
 }
 for name, content in cases.items():
     assert content != ref, f"mutation had no effect for {name}"
@@ -1751,7 +1766,8 @@ then
 		"neg_cmu.txt:FAIL: cmus_bound" \
 		"neg_pd.txt:FAIL: pm_domains_on" \
 		"neg_pinctrl.txt:FAIL: pinctrl_clks" \
-		"neg_gate.txt:FAIL: cmu_hw_y_gates_peric1"; do
+		"neg_gate.txt:FAIL: cmu_hw_y_gates_peric1" \
+		"neg_extra_gate.txt:FAIL: cmu_hw_y_gates_peric1"; do
 		_neg_file="${CLK_SIM}/${_neg_spec%%:*}"
 		_neg_pat="${_neg_spec#*:}"
 		_neg_out=$("${MEASURE_CLK}" --input "${_neg_file}" --compare "${CLK_REF}" 2>&1)
@@ -1762,6 +1778,12 @@ then
 			bad "measure-clk-pd.sh negative control failed for ${_neg_spec} (rc=${_neg_rc})"
 		fi
 	done
+	_pos_out=$("${MEASURE_CLK}" --input "${CLK_SIM}/pos_bt_gpu_extra.txt" --compare "${CLK_REF}" 2>&1)
+	_pos_rc=$?
+	if [ "${_pos_rc}" -ne 0 ] || ! printf '%s\n' "${_pos_out}" | grep -q '^RESULT: PASS '; then
+		_clk_neg_ok=0
+		bad "measure-clk-pd.sh positive allowlist control failed (rc=${_pos_rc})"
+	fi
 	if [ "${_clk_neg_ok}" -eq 1 ]; then
 		ok "measure-clk-pd.sh --compare negative controls reject cmdline/bootargs/orphan/CMU/PD/pinctrl/gate regressions (rc=1)"
 	fi
