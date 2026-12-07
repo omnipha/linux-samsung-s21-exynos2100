@@ -1233,5 +1233,15 @@
 				 <&oscclk>;
 			clock-names = "bus", "oscclk";
 		};
+
+		dsim0_backlight: backlight@19ec0000 {
+			compatible = "samsung,exynos2100-dsim-backlight";
+			reg = <0x19ec0000 0x300>;
+			clocks = <&cmu_dpub CLK_GOUT_DPUB_AD_APB_DECON_MAIN_PCLKM>,
+				 <&cmu_dpub CLK_GOUT_DPUB_ACLK_DECON>;
+			clock-names = "pclk", "aclk";
+			power-domains = <&pd_dpub>;
+			status = "disabled";
+		};
 	};
 };

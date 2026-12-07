@@ -1884,6 +1884,26 @@ else
 	bad "vmlinux missing UART/USI/BCM Bluetooth driver symbols"
 fi
 
+section "DSIM0 DCS 0x51 backlight (#58)"
+for sym in CONFIG_BACKLIGHT_CLASS_DEVICE CONFIG_BACKLIGHT_EXYNOS_DSIM; do
+	require_cfg "${sym#CONFIG_}" y
+done
+if grep -q 'backlight@19ec0000' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'compatible = "samsung,exynos2100-dsim-backlight"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'min-brightness = <0x0*8>' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'max-brightness = <0x0*7ff>' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'default-brightness-level = <0x0*3ff>' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB instantiates dsim0_backlight@19ec0000 (11-bit DBV 8..2047, default 1023)"
+else
+	bad "DTB missing dsim0_backlight@19ec0000 or invalid DBV properties"
+fi
+if grep -q "exynos_dsim_bl_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "exynos_dsim_bl_update_status" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes exynos_dsim_bl_probe and exynos_dsim_bl_update_status"
+else
+	bad "vmlinux missing exynos_dsim_bl driver symbols"
+fi
+
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"

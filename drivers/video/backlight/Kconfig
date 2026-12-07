@@ -529,6 +529,14 @@ config BACKLIGHT_LED
 	  If you have a LCD backlight adjustable by LED class driver, say Y
 	  to enable this driver.
 
+config BACKLIGHT_EXYNOS_DSIM
+	tristate "Exynos 2100 DSIM0 DCS 0x51 Backlight Driver"
+	depends on OF && COMMON_CLK
+	help
+	  Minimal backlight driver sending MIPI-DSI DCS 0x51 (WRDISBV) over
+	  Exynos 2100 DSIM0 during inter-frame blanking while simpledrm keeps
+	  DECON0 scanout active.
+
 endif # BACKLIGHT_CLASS_DEVICE
 
 endmenu

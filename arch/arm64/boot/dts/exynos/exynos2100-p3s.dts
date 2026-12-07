@@ -599,6 +599,13 @@
 	status = "okay";
 };
 
+&dsim0_backlight {
+	min-brightness = <8>;
+	max-brightness = <2047>;
+	default-brightness-level = <1023>;
+	status = "okay";
+};
+
 /* Voltages are kept as programmed by OTP / bootloader */
 &main_pmic {
 	regulators {
