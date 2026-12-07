@@ -236,6 +236,33 @@ if [ -x "${MNT}/usr/sbin/p3s-blockmap" ] \
 else
     bad "missing p3s rescue utilities or udev by-name rule in rootfs"
 fi
+if [ -x "${MNT}/usr/sbin/p3s-pcie-init" ] \
+   && [ -r "${MNT}/usr/lib/p3s-pcie.sh" ] \
+   && [ -r "${MNT}/etc/systemd/system/p3s-pcie-wlan.service" ] \
+   && [ -L "${MNT}/etc/systemd/system/multi-user.target.wants/p3s-pcie-wlan.service" ] \
+   && grep -q 'ExecStart=/usr/sbin/p3s-pcie-init --target 7' "${MNT}/etc/systemd/system/p3s-pcie-wlan.service" \
+   && grep -q 'Before=NetworkManager.service' "${MNT}/etc/systemd/system/p3s-pcie-wlan.service"; then
+    ok "p3s-pcie-wlan.service enabled before NetworkManager.service with p3s-pcie-init --target 7 (#52)"
+else
+    bad "p3s-pcie-wlan.service or p3s-pcie-init helper missing/disabled in rootfs"
+fi
+if [ -x "${MNT}/usr/sbin/p3s-gpu-init" ] \
+   && [ -r "${MNT}/usr/lib/p3s-gpu.sh" ] \
+   && [ -x "${MNT}/usr/sbin/p3s-gpu-accept" ] \
+   && [ -f "${MNT}/etc/p3s-gpu-force-pixman" ] \
+   && [ -x "${MNT}/usr/bin/glmark2-es2-wayland" ]; then
+    ok "GPU tools (p3s-gpu-init, p3s-gpu-accept, glmark2-es2-wayland) and /etc/p3s-gpu-force-pixman present"
+else
+    bad "missing GPU tools, glmark2-es2-wayland, or /etc/p3s-gpu-force-pixman in rootfs"
+fi
+if [ -f "${MNT}/opt/mesa-g78/lib/aarch64-linux-gnu/libgallium-25.0.7.so" ]; then
+    if strings "${MNT}/opt/mesa-g78/lib/aarch64-linux-gnu/libgallium-25.0.7.so" | grep -qx 'Mali-G78' \
+       && [ -f "${MNT}/opt/mesa-g78/share/glvnd/egl_vendor.d/50_mesa.json" ]; then
+        ok "/opt/mesa-g78 Mali-G78 driver and EGL vendor JSON installed in rootfs"
+    else
+        bad "/opt/mesa-g78 missing Mali-G78 string or 50_mesa.json"
+    fi
+fi
 
 echo
 echo "Summary: ${PASS} passed, ${FAIL} failed"

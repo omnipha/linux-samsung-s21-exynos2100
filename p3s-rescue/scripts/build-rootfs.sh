@@ -98,7 +98,7 @@ else
         # Display & Phosh
         phosh phoc squeekboard phosh-mobile-tweaks gnome-session-bin gnome-settings-daemon greetd librsvg2-common gnome-backgrounds
         # Mesa & GPU & Input
-        libgl1-mesa-dri libegl-mesa0 libgles2 mesa-utils mesa-utils-bin libinput-bin libinput-tools grim wlr-randr
+        libgl1-mesa-dri libegl-mesa0 libgles2 mesa-utils mesa-utils-bin glmark2-es2-wayland libinput-bin libinput-tools grim wlr-randr
         # Networking & Wi-Fi & Bluetooth & Time
         network-manager wpasupplicant iw wireless-regdb firmware-brcm80211 bluez rfkill systemd-timesyncd
         # Fonts
@@ -617,8 +617,12 @@ EOF
 
 # 12. USB Gadget network initializer & p3s utilities
 sudo -n mkdir -p "${MNT}/usr/lib" "${MNT}/usr/sbin"
-sudo -n cp "${RESCUE_DIR}/initramfs/usr/lib/p3s-gadget.sh" "${MNT}/usr/lib/p3s-gadget.sh"
-sudo -n chmod 0644 "${MNT}/usr/lib/p3s-gadget.sh"
+for lib in p3s-gadget.sh p3s-pcie.sh p3s-gpu.sh; do
+    if [ -f "${RESCUE_DIR}/initramfs/usr/lib/${lib}" ]; then
+        sudo -n cp "${RESCUE_DIR}/initramfs/usr/lib/${lib}" "${MNT}/usr/lib/${lib}"
+        sudo -n chmod 0644 "${MNT}/usr/lib/${lib}"
+    fi
+done
 
 for tool in p3s-blockmap p3s-flash-boot p3s-flash-rootfs p3s-reboot-recovery p3s-find-userdata p3s-ufs-stress p3s-gadget-init p3s-pcie-init p3s-gpu-init p3s-touch-probe p3s-touch-selftest; do
     if [ -f "${RESCUE_DIR}/initramfs/usr/sbin/${tool}" ]; then
@@ -728,6 +732,26 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 EOF
 sudo -n ln -sf /etc/systemd/system/p3s-regdb.service "${MNT}/etc/systemd/system/multi-user.target.wants/p3s-regdb.service"
+
+# Bring up Exynos2100 PCIe0/BCM4389 WLAN before NetworkManager on boot (#52)
+sudo -n tee "${MNT}/etc/systemd/system/p3s-pcie-wlan.service" > /dev/null <<'EOF'
+[Unit]
+Description=p3s: staged Exynos2100 PCIe0/BCM4389 WLAN bring-up (#52)
+After=local-fs.target p3s-gadget.service
+Before=NetworkManager.service wpa_supplicant.service
+Wants=network-pre.target
+ConditionPathExists=/sys/bus/platform/devices/113b0000.pcie/stage
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30
+ExecStart=/usr/sbin/p3s-pcie-init --target 7
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo -n ln -sf /etc/systemd/system/p3s-pcie-wlan.service "${MNT}/etc/systemd/system/multi-user.target.wants/p3s-pcie-wlan.service"
 
 if [ -n "${P3S_NM_CONNECTION_FILE:-}" ] && [ -r "${P3S_NM_CONNECTION_FILE}" ]; then
     sudo -n mkdir -p "${MNT}/etc/NetworkManager/system-connections"

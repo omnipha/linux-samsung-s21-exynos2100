@@ -1363,10 +1363,20 @@ fi
 if bash -n "${ROOTFS_BUILDER}" \
    && grep -q 'p3s-mesa-g78' "${ROOTFS_BUILDER}" \
    && grep -q '/etc/p3s-gpu-force-pixman' "${ROOTFS_BUILDER}" \
-   && grep -q '/opt/mesa-g78/lib/aarch64-linux-gnu' "${ROOTFS_BUILDER}"; then
-	ok "build-rootfs.sh installs p3s-mesa-g78 deb, wires /opt/mesa-g78, and preserves Pixman default"
+   && grep -q '/opt/mesa-g78/lib/aarch64-linux-gnu' "${ROOTFS_BUILDER}" \
+   && grep -q 'glmark2-es2-wayland' "${ROOTFS_BUILDER}" \
+   && grep -q 'p3s-gpu.sh' "${ROOTFS_BUILDER}"; then
+	ok "build-rootfs.sh installs p3s-mesa-g78 deb, glmark2-es2-wayland, p3s-gpu.sh, /opt/mesa-g78, and preserves Pixman default"
 else
-	bad "build-rootfs.sh missing p3s-mesa-g78 or Pixman-default safety wiring"
+	bad "build-rootfs.sh missing p3s-mesa-g78, glmark2-es2-wayland, p3s-gpu.sh, or Pixman-default safety wiring"
+fi
+if grep -q 'p3s-pcie-wlan.service' "${ROOTFS_BUILDER}" \
+   && grep -q 'ExecStart=/usr/sbin/p3s-pcie-init --target 7' "${ROOTFS_BUILDER}" \
+   && grep -q 'Before=NetworkManager.service' "${ROOTFS_BUILDER}" \
+   && grep -q 'p3s-pcie.sh' "${ROOTFS_BUILDER}"; then
+	ok "build-rootfs.sh provisions enabled p3s-pcie-wlan.service before NetworkManager (#52)"
+else
+	bad "build-rootfs.sh missing p3s-pcie-wlan.service or p3s-pcie.sh persistence"
 fi
 _neg_pix_rootfs=$(mktemp)
 grep -v 'p3s-gpu-force-pixman' "${ROOTFS_BUILDER}" > "${_neg_pix_rootfs}"
