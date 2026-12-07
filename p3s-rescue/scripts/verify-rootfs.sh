@@ -270,7 +270,7 @@ else
     bad "missing GPU tools, glmark2-es2-wayland, or /etc/p3s-gpu-force-pixman in rootfs"
 fi
 if [ -f "${MNT}/opt/mesa-g78/lib/aarch64-linux-gnu/libgallium-25.0.7.so" ]; then
-    if strings "${MNT}/opt/mesa-g78/lib/aarch64-linux-gnu/libgallium-25.0.7.so" | grep -qx 'Mali-G78' \
+    if strings "${MNT}/opt/mesa-g78/lib/aarch64-linux-gnu/libgallium-25.0.7.so" | grep -x 'Mali-G78' >/dev/null \
        && [ -f "${MNT}/opt/mesa-g78/share/glvnd/egl_vendor.d/50_mesa.json" ]; then
         ok "/opt/mesa-g78 Mali-G78 driver and EGL vendor JSON installed in rootfs"
     else
