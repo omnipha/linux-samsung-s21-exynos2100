@@ -454,31 +454,43 @@ for sym in ("CLK_GOUT_CMU_HSI0_DPGTC",
             "CLK_GOUT_HSI0_RSTNSYNC_BUS", "CLK_GOUT_HSI0_SYSMMU_USB_CLK_S2",
             "CLK_GOUT_HSI0_SYSREG_PCLK", "CLK_GOUT_HSI0_VGEN_LITE_CLK",
             "CLK_GOUT_HSI0_XIU_D1_ACLK",
+            "CLK_GOUT_G3D_CMU_PCLK", "CLK_GOUT_G3D_RSTNSYNC_OSCCLK",
+            "CLK_GOUT_G3D_D_TZPC_PCLK", "CLK_GOUT_G3D_GRAY2BIN_CLK",
+            "CLK_GOUT_G3D_LHM_AXI_P_I_CLK", "CLK_GOUT_G3D_LHM_AXI_P_INT_I_CLK",
+            "CLK_GOUT_G3D_LHS_AXI_P_INT_I_CLK", "CLK_GOUT_G3D_RSTNSYNC_BUSD",
+            "CLK_GOUT_G3D_RSTNSYNC_BUSP", "CLK_GOUT_G3D_SYSREG_PCLK",
+            "CLK_GOUT_G3D_VGEN_LITE_CLK",
             "CLK_GOUT_PERIC0_BUSP"):
     m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
     if not m or "CLK_IS_CRITICAL" not in m.group(0):
         sys.exit(1)
-for sym in ("CLK_GOUT_CMU_HSI0_BUS", "CLK_GOUT_CMU_HSI0_USB31DRD"):
+for sym in ("CLK_GOUT_CMU_HSI0_BUS", "CLK_GOUT_CMU_HSI0_USB31DRD",
+            "CLK_GOUT_CMU_G3D_BUS", "CLK_GOUT_G3D_GPU_CLK",
+            "CLK_GOUT_G3D_GPU_CLK_COREGROUP", "CLK_GOUT_G3D_GPU_CLK_STACKS"):
     m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
     if not m or "CLK_IS_CRITICAL" in m.group(0):
         sys.exit(1)
 for req in ("CLK_CON_DIV_DIV_CLK_HSI0_USB31DRD",
             "CLK_MOUT_HSI0_USB20PHY_USER",
-            "CLK_DOUT_HSI0_USB31DRD"):
+            "CLK_DOUT_HSI0_USB31DRD",
+            "CLK_FOUT_G3D_PLL",
+            "g3d_cmu_info",
+            "samsung,exynos2100-cmu-g3d"):
     if req not in src:
         sys.exit(1)
 for sym in ("CLK_GOUT_PERIC0_RSTNSYNC_USI_I2C", "CLK_GOUT_PERIC0_RSTNSYNC_USI00",
             "CLK_GOUT_PERIC0_RSTNSYNC_USI01", "CLK_GOUT_PERIC0_RSTNSYNC_USI02",
             "CLK_GOUT_PERIC0_RSTNSYNC_USI03", "CLK_GOUT_PERIC0_RSTNSYNC_USI04",
-            "CLK_GOUT_PERIC0_RSTNSYNC_USI05"):
+            "CLK_GOUT_PERIC0_RSTNSYNC_USI05",
+            "CLK_GOUT_CMU_G3D_SWITCH"):
     m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
     if not m or "CLK_IGNORE_UNUSED" not in m.group(0):
         sys.exit(1)
 PYEOF
 then
-	ok "CMU_TOP/HSI0/PERIC0/HSI1 critical flags, DIV_CLK_HSI0_USB31DRD, and consumer-held HSI0 top gates verified (#56)"
+	ok "CMU_TOP/HSI0/G3D/PERIC0/HSI1 critical flags, DIV_CLK_HSI0_USB31DRD, and consumer-held HSI0/G3D gates verified (#56)"
 else
-	bad "CMU_TOP/HSI0/PERIC0/HSI1 clock guard or DIV_CLK_HSI0_USB31DRD check failed"
+	bad "CMU_TOP/HSI0/G3D/PERIC0/HSI1 clock guard check failed"
 fi
 if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
 import re, sys
@@ -524,14 +536,51 @@ for node in (r"phy@10c00000", r"usb@10e00000"):
     m = re.search(rf"{node}\s*\{{(.*?)\n\t+\}};", dts, re.S)
     if not m or f"power-domains = <{ph}>" not in m.group(1):
         sys.exit(1)
-for unmodeled in ("15862000", "15862080", "15862100", "15862300"):
+for unmodeled in ("15862000", "15862080", "15862100"):
     if f"power-domain@{unmodeled}" in dts:
         sys.exit(1)
 PYEOF
 then
-	ok "DTB wires pd_hsi0 (0x15862480) to USB PHY + DWC3 and leaves DPU/G3D PDs unmodeled (#54 Stage 2)"
+	ok "DTB wires pd_hsi0 (0x15862480) to USB PHY + DWC3 and leaves DPU PDs unmodeled (#54/#56)"
 else
-	bad "DTB pd_hsi0 consumer wiring or DPU/G3D PD isolation check failed"
+	bad "DTB pd_hsi0 consumer wiring or DPU PD isolation check failed"
+fi
+if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+dts = open(sys.argv[1]).read()
+if "clock-g3d" in dts:
+    sys.exit(1)
+osc = re.search(r"clock-oscclk\s*\{(.*?)\};", dts, re.S)
+top = re.search(r"clock-controller@1a330000\s*\{(.*?)\};", dts, re.S)
+g3d = re.search(r"clock-controller@18400000\s*\{(.*?)\};", dts, re.S)
+pd = re.search(r"power-domain@15862300\s*\{(.*?)\};", dts, re.S)
+gpu = re.search(r"gpu@18500000\s*\{(.*?)\n\t+\};", dts, re.S)
+if not osc or not top or not g3d or not pd or not gpu:
+    sys.exit(1)
+if 'samsung,exynos2100-cmu-g3d' not in g3d.group(1) or 'samsung,exynos2100-pd' not in pd.group(1):
+    sys.exit(1)
+m_osc = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", osc.group(1))
+m_top = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", top.group(1))
+m_g3d = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", g3d.group(1))
+m_pd = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", pd.group(1))
+if not m_osc or not m_top or not m_g3d or not m_pd:
+    sys.exit(1)
+osc_ph, top_ph, g3d_ph, pd_ph = m_osc.group(1), m_top.group(1), m_g3d.group(1), m_pd.group(1)
+if f"clocks = <{top_ph} 0x40 {top_ph} 0x3c {osc_ph}>;" not in g3d.group(1):
+    sys.exit(1)
+if 'clock-names = "bus", "shader", "oscclk";' not in g3d.group(1):
+    sys.exit(1)
+if f"clocks = <{g3d_ph} 0x18 {g3d_ph} 0x16 {g3d_ph} 0x17>;" not in gpu.group(1):
+    sys.exit(1)
+if 'clock-names = "gpu", "bus", "bus_ace";' not in gpu.group(1):
+    sys.exit(1)
+if f"power-domains = <{pd_ph}>;" not in gpu.group(1):
+    sys.exit(1)
+PYEOF
+then
+	ok "DTB instantiates cmu_g3d (0x18400000) + pd_embedded_g3d (0x15862300) and wires gpu@18500000 without clock-g3d (#56 Etappe 2)"
+else
+	bad "DTB cmu_g3d / pd_embedded_g3d instantiation or gpu@18500000 wiring check failed"
 fi
 if grep -q "exynos_pd_probe" "${OUTDIR}/verify-vmlinux.syms" \
    && grep -q "exynos5_usbdrd_phy_probe" "${OUTDIR}/verify-vmlinux.syms" \
@@ -1386,7 +1435,7 @@ for sym in CONFIG_DRM_PANFROST CONFIG_DRM_SCHED CONFIG_IOMMU_SUPPORT \
 	   CONFIG_DEVFREQ_GOV_SIMPLE_ONDEMAND; do
 	require_cfg "${sym#CONFIG_}" y
 done
-for pat in 'clock-g3d' 'regulator-vdd-g3d' 'vdd_g3d' 'gpu@18500000' 'samsung,exynos2100-mali'; do
+for pat in 'clock-controller@18400000' 'power-domain@15862300' 'samsung,exynos2100-cmu-g3d' 'regulator-vdd-g3d' 'vdd_g3d' 'gpu@18500000' 'samsung,exynos2100-mali'; do
 	if grep -q "${pat}" "${OUTDIR}/verify-dtb.dts"; then
 		ok "DTB has ${pat}"
 	else
