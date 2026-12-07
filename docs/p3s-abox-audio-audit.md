@@ -170,3 +170,20 @@ Quellenabgleich gegen `android_kernel_samsung_universal2100` (`exynos2100-p3sxxx
   2. *SoC-Basis Audio:* `CMU_AUD` (`0x18c00000`), `pd_aud` (`0x15861880`, SMC-Bedarf pruefen), `sysmmu_aud` (`0x18d50000`) und `aud-i2s0`-Pinctrl in Mainline 7.3.
   3. *Calliope-Spike / Minimal-ABOX:* Klaerung von signierter `calliope_sram.bin`-Ladung (`imgloader`/SMC/S2MPU) bzw. Machbarkeit eines minimalen `abox_core` + `abox_gic` + 1× `RDMA` + 1× `UAIF0` (ohne `atune`/`effect`/`vss`/`ion`/`dbg`).
   4. *Machine/Codec-Integration:* Schlanker ASoC-Machine-Treiber (`simple-audio-card` oder Minimal-Card statt `unbound_prince.c`) + Cirrus `cs35l40`-Firmware/Tuning auf Mainline `cs35l41`.
+
+## 11. Aktuelle Live-Verifikation & naechster Schritt (#60, 2026-12-07 23:24 CET)
+
+Read-only Messung per SSH auf dem laufenden Debian (`mb011`, `192.168.178.155`, ohne DAC anzustecken und ohne Einstellungs-/Hardware-Aenderungen):
+
+- **Boot-ID & Kernel:** `33416fbc-1aca-46cf-9ec2-2db216c66c03`, `Linux mb011 7.3.0-p3s-rescue #1 SMP PREEMPT 1796667960 aarch64 GNU/Linux` (`v68`, `uptime 22:24:18 up  2:02,  2 users`).
+- **USB-Audio-Kconfig & ALSA-Status:** `zgrep CONFIG_SND_USB_AUDIO /proc/config.gz` liefert `CONFIG_SND_USB_AUDIO=y` (`# CONFIG_SND_USB_AUDIO_MIDI_V2 is not set`). `/proc/asound` (`cards`, `devices`, `hwdep`, `modules`, `pcm`, `timers`, `version`) und `/dev/snd/timer` sind aktiv; `/proc/asound/cards` meldet `--- no soundcards ---` (`/proc/asound/modules` leer), da kein USB-DAC angesteckt ist.
+- **BT-A2DP-Status:** `hci0` (`Broadcom Corporation`, `43:89:00:00:1F:AC`, `HCI 5.2`, `UP RUNNING`, `Powered: yes`, `UUIDs`: `Audio Source` `0000110a`, `Audio Sink` `0000110b`, `A/V Remote Control` `0000110e`/`0000110c`, `Handsfree` `0000111f`/`0000111e`, `bluetoothctl devices` leer). `bluetoothd[454]` registrierte **19 MediaEndpoints** (`sender=:1.18`):
+  - `A2DPSource` (13): `ldac`, `aptx_hd`, `aptx`, `opus_g`, `sbc`, `aptx_ll_1`, `aptx_ll_0`, `aptx_ll_duplex_1`, `aptx_ll_duplex_0`, `faststream`, `faststream_duplex`, `opus_05`, `opus_05_duplex`
+  - `A2DPSink` (6): `aptx_hd`, `aptx`, `opus_g`, `sbc`, `opus_05`, `opus_05_duplex`
+- **PipeWire/WirePlumber-Steuerung:** `pactl` ist nicht installiert (`pactl: not installed`); `wpctl status` (UID `1000` `rescue`) zeigt `PipeWire 'pipewire-0' [1.4.2]`, `WirePlumber [pid:583]` und aktiven Default-Sink `*   35. Dummy Output [vol: 0.74]`.
+
+**Naechster logischer Schritt fuer #60:**
+1. **Kein lokaler Patch / kein ABOX-Vollport:** ABOX-Vollport bleibt `NEIN`; `vdd_ldo2`/`cs35l41`/`gpb1`/S2MPS23-Opmode werden nicht angefasst.
+2. **USB-DAC-Test nur falls Hardware vorhanden:** USB-Audio (`CONFIG_SND_USB_AUDIO=y`) und BT-A2DP (`hci0` + 19 `MediaEndpoint`s inkl. `sbc`/`aptx`/`ldac`) sind auf dem laufenden `v68`-Boot einsatzbereit. Ein praktischer USB-DAC- oder BT-A2DP-Sink-Test erfolgt nur bei verfuegbarem externen Audio-Geraet.
+3. **Issue-Aufteilung:** Falls kein externer Audio-Test ansteht, `#60` in die vier Teil-Issues aus Abschnitt 10.3 aufspalten (1. PMIC/Opmode + `cs35l40`-Probe, 2. `CMU_AUD`/`pd_aud`/`sysmmu_aud`/Pinctrl, 3. Calliope-SMC/Minimal-ABOX-Spike, 4. Schlanke Machine/Codec-Integration).
+
