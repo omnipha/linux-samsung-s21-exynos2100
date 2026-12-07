@@ -216,6 +216,16 @@
 			#mbox-cells = <0>;
 		};
 
+		vgpio_i3c: syscon@15960000 {
+			compatible = "samsung,exynos2100-vgpio-i3c", "syscon";
+			reg = <0x15960000 0x2000>;
+		};
+
+		sysreg_vgpio2ap: syscon@15980000 {
+			compatible = "samsung,exynos2100-sysreg-vgpio2ap", "syscon";
+			reg = <0x15980000 0x1000>;
+		};
+
 		gic: interrupt-controller@10200000 {
 			compatible = "arm,gic-v3";
 			reg = <0x10200000 0x10000>,	/* GICD */

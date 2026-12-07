@@ -22,6 +22,7 @@
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
@@ -208,7 +209,7 @@ static int s2mps2x_probe(struct platform_device *pdev)
 					     "failed to register %s\n", d->name);
 	}
 
-	return 0;
+	return devm_of_platform_populate(dev);
 }
 
 static const struct of_device_id s2mps2x_of_match[] = {

@@ -1926,7 +1926,8 @@ else
 	bad "vmlinux missing exynos_dsim_bl driver symbols"
 fi
 
-section "PERIC2 HSI2C19 + SND + vdd_ldo2 isolation (#60 v66-ldo2-only)"
+# Baseline after v63/v64/v65 FAIL BOOTLOOPs: keep audio DT cleanly at v62 (no cs35l41/gpb1/ldo2 DT nodes)
+section "PERIC2 HSI2C19 + SND subsystem (#60 v62 clean baseline; no cs35l41/gpb1/ldo2)"
 for sym in CONFIG_SOUND CONFIG_SND CONFIG_SND_SOC CONFIG_SND_SOC_CS35L41_I2C; do
 	require_cfg "${sym#CONFIG_}" y
 done
@@ -1936,19 +1937,19 @@ if grep -q 'pinctrl6 = "/soc@0/pinctrl@11d30000"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'pinctrl@11d30000' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'usi@11f100c0' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'i2c@11f10000' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'regulator-name = "vdd_ldo2"' "${OUTDIR}/verify-dtb.dts" \
    && ! grep -q 'cirrus,cs35l41' "${OUTDIR}/verify-dtb.dts" \
    && ! grep -q 'spk-amp-int-pins' "${OUTDIR}/verify-dtb.dts" \
    && ! grep -q 'regulator-amp-r-reset' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'regulator-amp-l-reset' "${OUTDIR}/verify-dtb.dts"; then
-	ok "DTB isolates vdd_ldo2 (boot-on/always-on) cleanly without gpb1 regulators or cs35l41"
+   && ! grep -q 'regulator-amp-l-reset' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'vdd_ldo2' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB wires CMU_PERIC2, pinctrl6 (11d30000), and usi_19/hsi2c_19 (11f10000) cleanly at v62 baseline (no CS35L41/gpb1/ldo2)"
 else
-	bad "DTB v66-ldo2-only isolation state mismatch"
+	bad "DTB v62 audio baseline mismatch (unexpected CS35L41/gpb1/ldo2 node)"
 fi
-if git -C "${REPO_DIR}" diff --quiet 2f5a02e60 -- drivers/ sound/ include/; then
-	ok "Drivers/headers match unmodified v62 baseline (2f5a02e60)"
+if git -C "${REPO_DIR}" diff --quiet 2f5a02e60 -- sound/; then
+	ok "sound/ subtree matches unmodified v62 baseline (2f5a02e60)"
 else
-	bad "Drivers/headers differ from v62 baseline (2f5a02e60)"
+	bad "sound/ subtree differs from v62 baseline (2f5a02e60)"
 fi
 if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys
@@ -1970,6 +1971,25 @@ if grep -q "cs35l41_i2c_probe" "${OUTDIR}/verify-vmlinux.syms" \
 	ok "vmlinux includes cs35l41_i2c_probe and cs35l41_probe"
 else
 	bad "vmlinux missing cs35l41 I2C codec driver symbols"
+fi
+
+section "S2MPS23 PMIC power key via ACPM + VGPIO (#62)"
+require_cfg KEYBOARD_S2MPS23_ACPM y
+if grep -q 'syscon@15960000' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'syscon@15980000' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 's2mps23-keys' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'compatible = "samsung,s2mps23-acpm-keys"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'label = "pmic-keys: KEY_POWER"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'linux,code = <0x74>' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB wires syscon VGPIO (15960000/15980000) and &main_pmic/s2mps23-keys (KEY_POWER 0x74)"
+else
+	bad "DTB S2MPS23 power key node mismatch"
+fi
+if grep -q "s2mps23_acpm_key_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "s2mps23_acpm_key_irq_thread" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes s2mps23_acpm_key_probe and s2mps23_acpm_key_irq_thread"
+else
+	bad "vmlinux missing s2mps23_acpm_key driver symbols"
 fi
 
 section "packaged boot.img (if present)"

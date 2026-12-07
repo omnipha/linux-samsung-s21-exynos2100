@@ -521,6 +521,16 @@ config KEYBOARD_PMIC8XXX
 	  To compile this driver as a module, choose M here: the module will
 	  be called pmic8xxx-keypad.
 
+config KEYBOARD_S2MPS23_ACPM
+	tristate "Samsung S2MPS23 ACPM PMIC power key support"
+	depends on EXYNOS_ACPM_PROTOCOL && MFD_SYSCON && OF
+	help
+	  Say Y here to enable support for the power key attached to the
+	  Samsung S2MPS23 PMIC accessed over Exynos ACPM and VGPIO IBI.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called s2mps23_acpm_key.
+
 config KEYBOARD_SAMSUNG
 	tristate "Samsung keypad support"
 	depends on HAS_IOMEM && HAVE_CLK

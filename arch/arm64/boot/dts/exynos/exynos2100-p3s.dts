@@ -620,14 +620,22 @@
 
 /* Voltages are kept as programmed by OTP / bootloader */
 &main_pmic {
-	regulators {
-		/* #60 v66-ldo2-only: isolate vdd_ldo2 without gpb1-0/3 or cs35l41 DT */
-		amp_va_ldo2: ldo2 {
-			regulator-name = "vdd_ldo2";
-			regulator-boot-on;
-			regulator-always-on;
-		};
+	s2mps23_keys: s2mps23-keys {
+		compatible = "samsung,s2mps23-acpm-keys";
+		interrupt-parent = <&gic>;
+		interrupts = <GIC_SPI 2 IRQ_TYPE_LEVEL_HIGH>;
+		samsung,vgpio-i3c = <&vgpio_i3c>;
+		samsung,sysreg-vgpio2ap = <&sysreg_vgpio2ap>;
+		wakeup-source;
 
+		button@1 {
+			label = "pmic-keys: KEY_POWER";
+			linux,code = <KEY_POWER>;
+			wakeup = <1>;
+		};
+	};
+
+	regulators {
 		usb_ldo10: ldo10 {
 			regulator-name = "vdd085_usb";
 		};
