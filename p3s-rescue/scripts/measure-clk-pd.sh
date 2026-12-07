@@ -109,6 +109,7 @@ for dev_name in \
 	13104000.phy \
 	chosen:framebuffer \
 	10400000.clock-controller \
+	10700000.clock-controller \
 	11000000.clock-controller \
 	10a00000.clock-controller \
 	18400000.clock-controller \
@@ -179,7 +180,7 @@ for phy_dev in /sys/class/phy/*; do
 	printf '%s: rpm_status=%s rpm_ctrl=%s\n' "${phy_dev##*/}" "$rst" "$rctl"
 done
 if command -v dmesg >/dev/null 2>&1; then
-	{ dmesg 2>/dev/null || $SUDO dmesg 2>/dev/null || true; } | grep -E 'clk:|genpd:|exynos-pd|10c00000\.phy|10e00000\.usb|15862480\.power-domain|15862300\.power-domain|15862000\.power-domain|15862080\.power-domain|15862100\.power-domain|18400000\.clock-controller|18500000\.gpu|19c00000\.clock-controller|19e00000\.clock-controller|simple-framebuffer|chosen:framebuffer' | tail -n 40 || true
+	{ dmesg 2>/dev/null || $SUDO dmesg 2>/dev/null || true; } | grep -E 'clk:|genpd:|exynos-pd|10c00000\.phy|10e00000\.usb|15862480\.power-domain|15862300\.power-domain|15862000\.power-domain|15862080\.power-domain|15862100\.power-domain|10700000\.clock-controller|18400000\.clock-controller|18500000\.gpu|19c00000\.clock-controller|19e00000\.clock-controller|10430000\.pinctrl|10730000\.pinctrl|11040000\.pinctrl|simple-framebuffer|chosen:framebuffer' | tail -n 40 || true
 fi
 EOF
 )

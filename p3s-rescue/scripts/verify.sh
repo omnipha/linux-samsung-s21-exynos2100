@@ -359,9 +359,10 @@ if grep -E '^\s*bootargs\s*=' "${OUTDIR}/verify-dtb.dts" >/dev/null \
 else
 	bad "DTB bootargs must omit both clk_ignore_unused and pd_ignore_unused"
 fi
-for node in 'clock-controller@1a330000' 'clock-controller@10a00000' \
+for node in 'clock-controller@1a330000' 'clock-controller@10400000' \
+	    'clock-controller@10700000' 'clock-controller@10a00000' \
 	    'clock-controller@11000000' 'syscon@11020000' \
-	    'pinctrl@10730000' 'pinctrl@11040000' \
+	    'pinctrl@10430000' 'pinctrl@10730000' 'pinctrl@11040000' \
 	    'phy@13104000' 'ufs@13100000' 'regulator-ufs-vcc' \
 	    'samsung,exynos2100-ufs' 'samsung,exynos2100-ufs-phy' \
 	    'limit-hs-gear = <0x03>' 'dma-coherent'; do
@@ -439,9 +440,8 @@ if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys
 src = open(sys.argv[1]).read()
 for sym in ("CLK_GOUT_CMU_HSI0_DPGTC",
-            "CLK_GOUT_CMU_PERIC0_BUS", "CLK_GOUT_CMU_PERIC0_IP0", "CLK_GOUT_CMU_PERIC0_IP1",
-            "CLK_GOUT_CMU_PERIC1_BUS",
-            "CLK_GOUT_CMU_HSI1_BUS", "CLK_GOUT_CMU_HSI1_UFS_EMBD",
+            "CLK_GOUT_CMU_PERIC0_IP0", "CLK_GOUT_CMU_PERIC0_IP1",
+            "CLK_GOUT_CMU_HSI1_UFS_EMBD",
             "CLK_GOUT_HSI1_UFS_EMBD_ACLK",
             "CLK_GOUT_HSI1_UFS_EMBD_CLK_UNIPRO",
             "CLK_GOUT_HSI1_UFS_EMBD_FMP_CLK",
@@ -470,11 +470,19 @@ for sym in ("CLK_GOUT_CMU_HSI0_DPGTC",
             "CLK_GOUT_DPUF0_SYSMMU_D0_CLK_S1", "CLK_GOUT_DPUF0_SYSMMU_D0_CLK_S2",
             "CLK_GOUT_DPUF0_SYSMMU_D1_CLK_S1", "CLK_GOUT_DPUF0_SYSMMU_D1_CLK_S2",
             "CLK_GOUT_DPUF0_SYSREG_PCLK",
-            "CLK_GOUT_PERIC0_BUSP"):
+            "CLK_GOUT_PERIC0_BUSP", "CLK_GOUT_PERIC0_CMU_PCLK",
+            "CLK_GOUT_PERIC0_LHM_AXI_P", "CLK_GOUT_PERIC0_SYSREG_PCLK",
+            "CLK_GOUT_PERIC1_CMU_PCLK", "CLK_GOUT_PERIC1_D_TZPC_PCLK",
+            "CLK_GOUT_PERIC1_LHM_AXI_P_CSISPERIC1", "CLK_GOUT_PERIC1_LHM_AXI_P",
+            "CLK_GOUT_PERIC1_RSTNSYNC_BUSP", "CLK_GOUT_PERIC1_RSTNSYNC_OSCCLK",
+            "CLK_GOUT_PERIC1_SYSREG_PCLK", "CLK_GOUT_PERIC1_XIU_P_ACLK"):
     m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
     if not m or "CLK_IS_CRITICAL" not in m.group(0):
         sys.exit(1)
 for sym in ("CLK_GOUT_CMU_HSI0_BUS", "CLK_GOUT_CMU_HSI0_USB31DRD",
+            "CLK_GOUT_CMU_HSI1_BUS", "CLK_GOUT_HSI1_GPIO_PCLK",
+            "CLK_GOUT_CMU_PERIC0_BUS", "CLK_GOUT_PERIC0_GPIO_PCLK",
+            "CLK_GOUT_CMU_PERIC1_BUS", "CLK_GOUT_PERIC1_GPIO_PCLK",
             "CLK_GOUT_CMU_G3D_BUS", "CLK_GOUT_G3D_GPU_CLK",
             "CLK_GOUT_G3D_GPU_CLK_COREGROUP", "CLK_GOUT_G3D_GPU_CLK_STACKS",
             "CLK_GOUT_CMU_DPUB", "CLK_GOUT_CMU_DPUB_BUS",
@@ -494,7 +502,9 @@ for req in ("CLK_CON_DIV_DIV_CLK_HSI0_USB31DRD",
             "dpub_cmu_info",
             "dpuf0_cmu_info",
             "samsung,exynos2100-cmu-dpub",
-            "samsung,exynos2100-cmu-dpuf0"):
+            "samsung,exynos2100-cmu-dpuf0",
+            "peric1_cmu_info",
+            "samsung,exynos2100-cmu-peric1"):
     if req not in src:
         sys.exit(1)
 for sym in ("CLK_GOUT_PERIC0_RSTNSYNC_USI_I2C", "CLK_GOUT_PERIC0_RSTNSYNC_USI00",
@@ -509,9 +519,53 @@ for sym in ("CLK_GOUT_PERIC0_RSTNSYNC_USI_I2C", "CLK_GOUT_PERIC0_RSTNSYNC_USI00"
         sys.exit(1)
 PYEOF
 then
-	ok "CMU_TOP/HSI0/G3D/DPUB/DPUF0/PERIC0/HSI1 critical flags and consumer-held gates verified (#56)"
+	ok "CMU_TOP/HSI0/G3D/DPUB/DPUF0/PERIC0/PERIC1/HSI1 critical flags and consumer-held gates verified (#56)"
 else
-	bad "CMU_TOP/HSI0/G3D/DPUB/DPUF0/PERIC0/HSI1 clock guard check failed"
+	bad "CMU_TOP/HSI0/G3D/DPUB/DPUF0/PERIC0/PERIC1/HSI1 clock guard check failed"
+fi
+if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+dts = open(sys.argv[1]).read()
+if "clock-usi-200m" in dts:
+    sys.exit(1)
+def get_node_props(pat):
+    m = re.search(rf"{pat}\s*\{{([^{{}}]*)", dts, re.S)
+    return m.group(1) if m else None
+def get_ph(props):
+    m = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", props)
+    return int(m.group(1), 0) if m else None
+def get_prop_vals(props, prop):
+    m = re.search(rf"{prop}\s*=\s*<([^>]+)>", props)
+    return [int(x, 0) for x in m.group(1).split()] if m else None
+osc = get_node_props(r"clock-oscclk")
+top = get_node_props(r"clock-controller@1a330000")
+peric0 = get_node_props(r"clock-controller@10400000")
+peric1 = get_node_props(r"clock-controller@10700000")
+hsi1 = get_node_props(r"clock-controller@11000000")
+p_peric0 = get_node_props(r"pinctrl@10430000")
+p_peric1 = get_node_props(r"pinctrl@10730000")
+p_hsi1 = get_node_props(r"pinctrl@11040000")
+if not all((osc, top, peric0, peric1, hsi1, p_peric0, p_peric1, p_hsi1)):
+    sys.exit(1)
+if 'samsung,exynos2100-cmu-peric1' not in peric1:
+    sys.exit(1)
+osc_ph, top_ph = get_ph(osc), get_ph(top)
+peric0_ph, peric1_ph, hsi1_ph = get_ph(peric0), get_ph(peric1), get_ph(hsi1)
+if not all((osc_ph, top_ph, peric0_ph, peric1_ph, hsi1_ph)):
+    sys.exit(1)
+if get_prop_vals(peric1, "clocks") != [top_ph, 42, osc_ph] or 'clock-names = "bus", "oscclk";' not in peric1:
+    sys.exit(1)
+if get_prop_vals(p_peric0, "clocks") != [peric0_ph, 49] or 'clock-names = "pclk";' not in p_peric0:
+    sys.exit(1)
+if get_prop_vals(p_peric1, "clocks") != [peric1_ph, 4] or 'clock-names = "pclk";' not in p_peric1:
+    sys.exit(1)
+if get_prop_vals(p_hsi1, "clocks") != [hsi1_ph, 4] or 'clock-names = "pclk";' not in p_hsi1:
+    sys.exit(1)
+PYEOF
+then
+	ok "DTB instantiates cmu_peric1 (0x10700000), drops clock-usi-200m, and wires pinctrl_peric0/peric1/hsi1 (#56 Etappe 4)"
+else
+	bad "DTB cmu_peric1, clock-usi-200m removal, or pinctrl clock wiring check failed"
 fi
 if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
 import re, sys
