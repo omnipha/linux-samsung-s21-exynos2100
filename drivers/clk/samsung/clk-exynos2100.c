@@ -294,19 +294,19 @@ static const struct samsung_gate_clock top_gate_clks[] __initconst = {
 	GATE(CLK_GOUT_CMU_HSI1_PCIE, "gout_cmu_hsi1_pcie",
 	     "mout_cmu_hsi1_pcie", CLK_CON_GAT_GATE_CLKCMU_HSI1_PCIE,
 	     21, CLK_SET_RATE_PARENT, 0),
-	/* Keep DECON/DPUF0 scanout feeds on when clk_ignore_unused is retired. */
+	/* DPU main feeds are held by cmu_dpub/cmu_dpuf0 and simple-framebuffer; keep _ALT intact. */
 	GATE(CLK_GOUT_CMU_DPUB, "gout_cmu_dpub",
 	     "mout_cmu_dpub", CLK_CON_GAT_GATE_CLKCMU_DPUB, 21,
-	     CLK_IS_CRITICAL | CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT, 0),
 	GATE(CLK_GOUT_CMU_DPUB_BUS, "gout_cmu_dpub_bus",
 	     "mout_cmu_dpub_alt", CLK_CON_GAT_GATE_CLKCMU_DPUB_BUS, 21,
-	     CLK_IS_CRITICAL | CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_CMU_DPUF0, "gout_cmu_dpuf0",
 	     "mout_cmu_dpuf0", CLK_CON_GAT_GATE_CLKCMU_DPUF0, 21,
-	     CLK_IS_CRITICAL | CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT, 0),
 	GATE(CLK_GOUT_CMU_DPUF0_BUS, "gout_cmu_dpuf0_bus",
 	     "mout_cmu_dpuf0_alt", CLK_CON_GAT_GATE_CLKCMU_DPUF0_BUS, 21,
-	     CLK_IS_CRITICAL | CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	/* G3D BUS is held by cmu_g3d "bus"; SWITCH kept intact when PLL_G3D is active. */
 	GATE(CLK_GOUT_CMU_G3D_BUS, "gout_cmu_g3d_bus", "mout_cmu_g3d_bus",
 	     CLK_CON_GAT_GATE_CLKCMU_G3D_BUS, 21, CLK_SET_RATE_PARENT, 0),
@@ -1168,6 +1168,312 @@ static const struct samsung_cmu_info g3d_cmu_info __initconst = {
 	.clk_name		= "bus",
 };
 
+/* ---- CMU_DPUB (0x19e00000) ---------------------------------------------- */
+
+#define PLL_CON0_MUX_CLKCMU_DPUB_BUS_USER			0x0600
+
+#define CLK_CON_DIV_DIV_CLK_DPUB_BUSP				0x1800
+
+#define CLK_CON_GAT_CLK_BLK_DPUB_UID_DPUB_CMU_DPUB_PCLK		0x2000
+#define CLK_CON_GAT_GOUT_BLK_DPUB_UID_AD_APB_DECON_MAIN_PCLKM	0x2008
+#define CLK_CON_GAT_GOUT_BLK_DPUB_UID_DPUB_ACLK_DECON		0x200c
+#define CLK_CON_GAT_GOUT_BLK_DPUB_UID_D_TZPC_DPUB_PCLK		0x2010
+#define CLK_CON_GAT_GOUT_BLK_DPUB_UID_LHM_AXI_P_DPUB_I_CLK	0x2018
+#define CLK_CON_GAT_GOUT_BLK_DPUB_UID_RSTNSYNC_DPUB_BUSD	0x201c
+#define CLK_CON_GAT_GOUT_BLK_DPUB_UID_RSTNSYNC_DPUB_BUSP	0x2020
+#define CLK_CON_GAT_GOUT_BLK_DPUB_UID_SYSREG_DPUB_PCLK		0x2024
+
+#define QCH_CON_DPUB_CMU_DPUB_QCH				0x3014
+#define QCH_CON_DPUB_QCH					0x3018
+#define QCH_CON_D_TZPC_DPUB_QCH					0x301c
+#define QCH_CON_LHM_AXI_P_DPUB_QCH				0x3020
+#define QCH_CON_SYSREG_DPUB_QCH					0x3024
+
+static const unsigned long dpub_clk_regs[] __initconst = {
+	PLL_CON0_MUX_CLKCMU_DPUB_BUS_USER,
+	CLK_CON_DIV_DIV_CLK_DPUB_BUSP,
+	CLK_CON_GAT_CLK_BLK_DPUB_UID_DPUB_CMU_DPUB_PCLK,
+	CLK_CON_GAT_GOUT_BLK_DPUB_UID_AD_APB_DECON_MAIN_PCLKM,
+	CLK_CON_GAT_GOUT_BLK_DPUB_UID_DPUB_ACLK_DECON,
+	CLK_CON_GAT_GOUT_BLK_DPUB_UID_D_TZPC_DPUB_PCLK,
+	CLK_CON_GAT_GOUT_BLK_DPUB_UID_LHM_AXI_P_DPUB_I_CLK,
+	CLK_CON_GAT_GOUT_BLK_DPUB_UID_RSTNSYNC_DPUB_BUSD,
+	CLK_CON_GAT_GOUT_BLK_DPUB_UID_RSTNSYNC_DPUB_BUSP,
+	CLK_CON_GAT_GOUT_BLK_DPUB_UID_SYSREG_DPUB_PCLK,
+};
+
+static const unsigned long dpub_qch_regs[] __initconst = {
+	QCH_CON_DPUB_CMU_DPUB_QCH,
+	QCH_CON_DPUB_QCH,
+	QCH_CON_D_TZPC_DPUB_QCH,
+	QCH_CON_LHM_AXI_P_DPUB_QCH,
+	QCH_CON_SYSREG_DPUB_QCH,
+};
+
+PNAME(mout_dpub_bus_user_p) = { "oscclk", "mout_cmu_dpub_bus" };
+
+static const struct samsung_mux_clock dpub_mux_clks[] __initconst = {
+	MUX(CLK_MOUT_DPUB_BUS_USER, "mout_dpub_bus_user", mout_dpub_bus_user_p,
+	    PLL_CON0_MUX_CLKCMU_DPUB_BUS_USER, 4, 1),
+};
+
+static const struct samsung_div_clock dpub_div_clks[] __initconst = {
+	DIV(CLK_DOUT_DPUB_BUSP, "dout_dpub_busp", "mout_dpub_bus_user",
+	    CLK_CON_DIV_DIV_CLK_DPUB_BUSP, 0, 3),
+};
+
+static const struct samsung_gate_clock dpub_gate_clks[] __initconst = {
+	GATE(CLK_GOUT_DPUB_CMU_PCLK, "gout_dpub_cmu_pclk", "dout_dpub_busp",
+	     CLK_CON_GAT_CLK_BLK_DPUB_UID_DPUB_CMU_DPUB_PCLK, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUB_D_TZPC_PCLK, "gout_dpub_d_tzpc_pclk",
+	     "dout_dpub_busp", CLK_CON_GAT_GOUT_BLK_DPUB_UID_D_TZPC_DPUB_PCLK,
+	     21, CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUB_LHM_AXI_P_I_CLK, "gout_dpub_lhm_axi_p_i_clk",
+	     "dout_dpub_busp",
+	     CLK_CON_GAT_GOUT_BLK_DPUB_UID_LHM_AXI_P_DPUB_I_CLK, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUB_RSTNSYNC_BUSD, "gout_dpub_rstnsync_busd",
+	     "mout_dpub_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUB_UID_RSTNSYNC_DPUB_BUSD, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUB_RSTNSYNC_BUSP, "gout_dpub_rstnsync_busp",
+	     "dout_dpub_busp",
+	     CLK_CON_GAT_GOUT_BLK_DPUB_UID_RSTNSYNC_DPUB_BUSP, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUB_SYSREG_PCLK, "gout_dpub_sysreg_pclk",
+	     "dout_dpub_busp", CLK_CON_GAT_GOUT_BLK_DPUB_UID_SYSREG_DPUB_PCLK,
+	     21, CLK_IS_CRITICAL, 0),
+	/* Held by chosen/framebuffer (simple-framebuffer / DECON0). */
+	GATE(CLK_GOUT_DPUB_AD_APB_DECON_MAIN_PCLKM,
+	     "gout_dpub_ad_apb_decon_main_pclkm", "mout_dpub_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUB_UID_AD_APB_DECON_MAIN_PCLKM, 21,
+	     CLK_SET_RATE_PARENT, 0),
+	GATE(CLK_GOUT_DPUB_ACLK_DECON, "gout_dpub_aclk_decon",
+	     "mout_dpub_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUB_UID_DPUB_ACLK_DECON, 21,
+	     CLK_SET_RATE_PARENT, 0),
+};
+
+#define DPUB_NR_CLKS		(CLK_GOUT_DPUB_SYSREG_PCLK + 1)
+
+static const struct samsung_cmu_info dpub_cmu_info __initconst = {
+	.mux_clks		= dpub_mux_clks,
+	.nr_mux_clks		= ARRAY_SIZE(dpub_mux_clks),
+	.div_clks		= dpub_div_clks,
+	.nr_div_clks		= ARRAY_SIZE(dpub_div_clks),
+	.gate_clks		= dpub_gate_clks,
+	.nr_gate_clks		= ARRAY_SIZE(dpub_gate_clks),
+	.nr_clk_ids		= DPUB_NR_CLKS,
+	.clk_regs		= dpub_clk_regs,
+	.nr_clk_regs		= ARRAY_SIZE(dpub_clk_regs),
+	.clk_name		= "bus",
+};
+
+/* ---- CMU_DPUF0 (0x19c00000) --------------------------------------------- */
+
+#define PLL_CON0_MUX_CLKCMU_DPUF0_BUS_USER			0x0600
+
+#define CLK_CON_DIV_DIV_CLK_DPUF0_BUSP				0x1800
+
+#define CLK_CON_GAT_CLK_BLK_DPUF0_UID_DPUF0_CMU_DPUF0_PCLK	0x2000
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_AD_APB_DMA_PCLKM		0x2008
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_LHM_AXI_D_DPUF1DPUF0	0x200c
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_DPUF0_ACLK_DMA		0x2010
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_DPUF0_ACLK_DPP		0x2014
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_D_TZPC_DPUF0_PCLK	0x201c
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_LHM_AXI_P_DPUF0_I_CLK	0x2020
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_LHS_AXI_D0_DPUF0_I_CLK	0x2024
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_LHS_AXI_D1_DPUF0_I_CLK	0x2028
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_PPMU_DPUF0D0_ACLK	0x2030
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_PPMU_DPUF0D0_PCLK	0x2034
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_PPMU_DPUF0D1_ACLK	0x2038
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_PPMU_DPUF0D1_PCLK	0x203c
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_RSTNSYNC_DPUF0_BUSD	0x2048
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_RSTNSYNC_DPUF0_BUSP	0x204c
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSMMU_DPUF0D0_CLK_S1	0x2050
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSMMU_DPUF0D0_CLK_S2	0x2054
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSMMU_DPUF0D1_CLK_S1	0x2058
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSMMU_DPUF0D1_CLK_S2	0x205c
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_DPUF0_ACLK_C2SERV	0x2064
+#define CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSREG_DPUF0_PCLK	0x2068
+
+#define QCH_CON_LHM_AXI_D_DPUF1DPUF0_QCH			0x3020
+#define QCH_CON_DPUF0_CMU_DPUF0_QCH				0x3038
+#define QCH_CON_DPUF0_QCH_DMA					0x3040
+#define QCH_CON_DPUF0_QCH_DPP					0x3044
+#define QCH_CON_D_TZPC_DPUF0_QCH				0x304c
+#define QCH_CON_LHM_AXI_P_DPUF0_QCH				0x3050
+#define QCH_CON_LHS_AXI_D0_DPUF0_QCH				0x3054
+#define QCH_CON_LHS_AXI_D1_DPUF0_QCH				0x3058
+#define QCH_CON_PPMU_DPUF0D0_QCH				0x3060
+#define QCH_CON_PPMU_DPUF0D1_QCH				0x3064
+#define QCH_CON_SYSMMU_DPUF0D0_QCH_S1				0x306c
+#define QCH_CON_SYSMMU_DPUF0D0_QCH_S2				0x3070
+#define QCH_CON_SYSMMU_DPUF0D1_QCH_S1				0x3074
+#define QCH_CON_SYSMMU_DPUF0D1_QCH_S2				0x3078
+#define QCH_CON_SYSREG_DPUF0_QCH				0x3084
+#define QCH_CON_DPUF0_QCH_C2SERV				0x30a0
+
+static const unsigned long dpuf0_clk_regs[] __initconst = {
+	PLL_CON0_MUX_CLKCMU_DPUF0_BUS_USER,
+	CLK_CON_DIV_DIV_CLK_DPUF0_BUSP,
+	CLK_CON_GAT_CLK_BLK_DPUF0_UID_DPUF0_CMU_DPUF0_PCLK,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_AD_APB_DMA_PCLKM,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_LHM_AXI_D_DPUF1DPUF0,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_DPUF0_ACLK_DMA,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_DPUF0_ACLK_DPP,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_D_TZPC_DPUF0_PCLK,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_LHM_AXI_P_DPUF0_I_CLK,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_LHS_AXI_D0_DPUF0_I_CLK,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_LHS_AXI_D1_DPUF0_I_CLK,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_PPMU_DPUF0D0_ACLK,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_PPMU_DPUF0D0_PCLK,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_PPMU_DPUF0D1_ACLK,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_PPMU_DPUF0D1_PCLK,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_RSTNSYNC_DPUF0_BUSD,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_RSTNSYNC_DPUF0_BUSP,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSMMU_DPUF0D0_CLK_S1,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSMMU_DPUF0D0_CLK_S2,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSMMU_DPUF0D1_CLK_S1,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSMMU_DPUF0D1_CLK_S2,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_DPUF0_ACLK_C2SERV,
+	CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSREG_DPUF0_PCLK,
+};
+
+static const unsigned long dpuf0_qch_regs[] __initconst = {
+	QCH_CON_LHM_AXI_D_DPUF1DPUF0_QCH,
+	QCH_CON_DPUF0_CMU_DPUF0_QCH,
+	QCH_CON_DPUF0_QCH_DMA,
+	QCH_CON_DPUF0_QCH_DPP,
+	QCH_CON_D_TZPC_DPUF0_QCH,
+	QCH_CON_LHM_AXI_P_DPUF0_QCH,
+	QCH_CON_LHS_AXI_D0_DPUF0_QCH,
+	QCH_CON_LHS_AXI_D1_DPUF0_QCH,
+	QCH_CON_PPMU_DPUF0D0_QCH,
+	QCH_CON_PPMU_DPUF0D1_QCH,
+	QCH_CON_SYSMMU_DPUF0D0_QCH_S1,
+	QCH_CON_SYSMMU_DPUF0D0_QCH_S2,
+	QCH_CON_SYSMMU_DPUF0D1_QCH_S1,
+	QCH_CON_SYSMMU_DPUF0D1_QCH_S2,
+	QCH_CON_SYSREG_DPUF0_QCH,
+	QCH_CON_DPUF0_QCH_C2SERV,
+};
+
+PNAME(mout_dpuf0_bus_user_p) = { "oscclk", "mout_cmu_dpuf0_bus" };
+
+static const struct samsung_mux_clock dpuf0_mux_clks[] __initconst = {
+	MUX(CLK_MOUT_DPUF0_BUS_USER, "mout_dpuf0_bus_user",
+	    mout_dpuf0_bus_user_p, PLL_CON0_MUX_CLKCMU_DPUF0_BUS_USER, 4, 1),
+};
+
+static const struct samsung_div_clock dpuf0_div_clks[] __initconst = {
+	DIV(CLK_DOUT_DPUF0_BUSP, "dout_dpuf0_busp", "mout_dpuf0_bus_user",
+	    CLK_CON_DIV_DIV_CLK_DPUF0_BUSP, 0, 3),
+};
+
+static const struct samsung_gate_clock dpuf0_gate_clks[] __initconst = {
+	GATE(CLK_GOUT_DPUF0_CMU_PCLK, "gout_dpuf0_cmu_pclk", "dout_dpuf0_busp",
+	     CLK_CON_GAT_CLK_BLK_DPUF0_UID_DPUF0_CMU_DPUF0_PCLK, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_LHM_AXI_D_DPUF1DPUF0,
+	     "gout_dpuf0_lhm_axi_d_dpuf1dpuf0", "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_LHM_AXI_D_DPUF1DPUF0, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_D_TZPC_PCLK, "gout_dpuf0_d_tzpc_pclk",
+	     "dout_dpuf0_busp",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_D_TZPC_DPUF0_PCLK, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_LHM_AXI_P_I_CLK, "gout_dpuf0_lhm_axi_p_i_clk",
+	     "dout_dpuf0_busp",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_LHM_AXI_P_DPUF0_I_CLK, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_LHS_AXI_D0_I_CLK, "gout_dpuf0_lhs_axi_d0_i_clk",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_LHS_AXI_D0_DPUF0_I_CLK, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_LHS_AXI_D1_I_CLK, "gout_dpuf0_lhs_axi_d1_i_clk",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_LHS_AXI_D1_DPUF0_I_CLK, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_PPMU_D0_ACLK, "gout_dpuf0_ppmu_d0_aclk",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_PPMU_DPUF0D0_ACLK, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_PPMU_D0_PCLK, "gout_dpuf0_ppmu_d0_pclk",
+	     "dout_dpuf0_busp",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_PPMU_DPUF0D0_PCLK, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_PPMU_D1_ACLK, "gout_dpuf0_ppmu_d1_aclk",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_PPMU_DPUF0D1_ACLK, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_PPMU_D1_PCLK, "gout_dpuf0_ppmu_d1_pclk",
+	     "dout_dpuf0_busp",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_PPMU_DPUF0D1_PCLK, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_RSTNSYNC_BUSD, "gout_dpuf0_rstnsync_busd",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_RSTNSYNC_DPUF0_BUSD, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_RSTNSYNC_BUSP, "gout_dpuf0_rstnsync_busp",
+	     "dout_dpuf0_busp",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_RSTNSYNC_DPUF0_BUSP, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_SYSMMU_D0_CLK_S1, "gout_dpuf0_sysmmu_d0_clk_s1",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSMMU_DPUF0D0_CLK_S1, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_SYSMMU_D0_CLK_S2, "gout_dpuf0_sysmmu_d0_clk_s2",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSMMU_DPUF0D0_CLK_S2, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_SYSMMU_D1_CLK_S1, "gout_dpuf0_sysmmu_d1_clk_s1",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSMMU_DPUF0D1_CLK_S1, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_SYSMMU_D1_CLK_S2, "gout_dpuf0_sysmmu_d1_clk_s2",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSMMU_DPUF0D1_CLK_S2, 21,
+	     CLK_IS_CRITICAL, 0),
+	GATE(CLK_GOUT_DPUF0_SYSREG_PCLK, "gout_dpuf0_sysreg_pclk",
+	     "dout_dpuf0_busp",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_SYSREG_DPUF0_PCLK, 21,
+	     CLK_IS_CRITICAL, 0),
+	/* Held by chosen/framebuffer (simple-framebuffer / DECON0 scanout). */
+	GATE(CLK_GOUT_DPUF0_AD_APB_DMA_PCLKM, "gout_dpuf0_ad_apb_dma_pclkm",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_AD_APB_DMA_PCLKM, 21,
+	     CLK_SET_RATE_PARENT, 0),
+	GATE(CLK_GOUT_DPUF0_ACLK_DMA, "gout_dpuf0_aclk_dma",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_DPUF0_ACLK_DMA, 21,
+	     CLK_SET_RATE_PARENT, 0),
+	GATE(CLK_GOUT_DPUF0_ACLK_DPP, "gout_dpuf0_aclk_dpp",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_DPUF0_ACLK_DPP, 21,
+	     CLK_SET_RATE_PARENT, 0),
+	GATE(CLK_GOUT_DPUF0_ACLK_C2SERV, "gout_dpuf0_aclk_c2serv",
+	     "mout_dpuf0_bus_user",
+	     CLK_CON_GAT_GOUT_BLK_DPUF0_UID_DPUF0_ACLK_C2SERV, 21,
+	     CLK_SET_RATE_PARENT, 0),
+};
+
+#define DPUF0_NR_CLKS		(CLK_GOUT_DPUF0_SYSREG_PCLK + 1)
+
+static const struct samsung_cmu_info dpuf0_cmu_info __initconst = {
+	.mux_clks		= dpuf0_mux_clks,
+	.nr_mux_clks		= ARRAY_SIZE(dpuf0_mux_clks),
+	.div_clks		= dpuf0_div_clks,
+	.nr_div_clks		= ARRAY_SIZE(dpuf0_div_clks),
+	.gate_clks		= dpuf0_gate_clks,
+	.nr_gate_clks		= ARRAY_SIZE(dpuf0_gate_clks),
+	.nr_clk_ids		= DPUF0_NR_CLKS,
+	.clk_regs		= dpuf0_clk_regs,
+	.nr_clk_regs		= ARRAY_SIZE(dpuf0_clk_regs),
+	.clk_name		= "bus",
+};
+
 static void __init exynos2100_enable_qch(struct device_node *np,
 					 const unsigned long *offs, size_t cnt)
 {
@@ -1209,6 +1515,12 @@ static int __init exynos2100_cmu_probe(struct platform_device *pdev)
 	else if (info == &g3d_cmu_info)
 		exynos2100_enable_qch(dev->of_node, g3d_qch_regs,
 				      ARRAY_SIZE(g3d_qch_regs));
+	else if (info == &dpub_cmu_info)
+		exynos2100_enable_qch(dev->of_node, dpub_qch_regs,
+				      ARRAY_SIZE(dpub_qch_regs));
+	else if (info == &dpuf0_cmu_info)
+		exynos2100_enable_qch(dev->of_node, dpuf0_qch_regs,
+				      ARRAY_SIZE(dpuf0_qch_regs));
 
 	return 0;
 }
@@ -1229,6 +1541,14 @@ static const struct of_device_id exynos2100_cmu_of_match[] = {
 	{
 		.compatible = "samsung,exynos2100-cmu-g3d",
 		.data = &g3d_cmu_info,
+	},
+	{
+		.compatible = "samsung,exynos2100-cmu-dpub",
+		.data = &dpub_cmu_info,
+	},
+	{
+		.compatible = "samsung,exynos2100-cmu-dpuf0",
+		.data = &dpuf0_cmu_info,
 	},
 	{ }
 };
