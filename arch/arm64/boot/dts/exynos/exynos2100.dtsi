@@ -143,14 +143,6 @@
 		clock-output-names = "oscclk";
 	};
 
-	/* Fixed until there is a CMU_PERIC0 driver; enabled by the boot firmware. */
-	clk_usi_200m: clock-usi-200m {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <200000000>;
-		clock-output-names = "usi_200m";
-	};
-
 	/* Fixed until there is a CMU_APM driver; enabled by the boot firmware. */
 	clk_apm_mbox: clock-apm-mbox {
 		compatible = "fixed-clock";
@@ -244,6 +236,8 @@
 		pinctrl_peric0: pinctrl@10430000 {
 			compatible = "samsung,exynos2100-pinctrl";
 			reg = <0x10430000 0x1000>;
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_GPIO_PCLK>;
+			clock-names = "pclk";
 			interrupts = <GIC_SPI 509 IRQ_TYPE_LEVEL_HIGH>;
 
 			gpp0: gpp0-gpio-bank {
@@ -430,9 +424,20 @@
 			};
 		};
 
+		cmu_peric1: clock-controller@10700000 {
+			compatible = "samsung,exynos2100-cmu-peric1";
+			reg = <0x10700000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&cmu_top CLK_DOUT_CMU_PERIC1_BUS>,
+				 <&oscclk>;
+			clock-names = "bus", "oscclk";
+		};
+
 		pinctrl_peric1: pinctrl@10730000 {
 			compatible = "samsung,exynos2100-pinctrl";
 			reg = <0x10730000 0x1000>;
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_GPIO_PCLK>;
+			clock-names = "pclk";
 			interrupts = <GIC_SPI 534 IRQ_TYPE_LEVEL_HIGH>;
 
 			gpb3: gpb3-gpio-bank {
@@ -544,6 +549,8 @@
 		pinctrl_hsi1: pinctrl@11040000 {
 			compatible = "samsung,exynos2100-pinctrl";
 			reg = <0x11040000 0x1000>;
+			clocks = <&cmu_hsi1 CLK_GOUT_HSI1_GPIO_PCLK>;
+			clock-names = "pclk";
 			interrupts = <GIC_SPI 356 IRQ_TYPE_LEVEL_HIGH>;
 
 			gpf0: gpf0-gpio-bank {
