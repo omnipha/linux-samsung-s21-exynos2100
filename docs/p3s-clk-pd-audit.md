@@ -50,3 +50,57 @@ It collects (read-only) from `mb011`:
 6. `cat /sys/kernel/debug/clk/clk_orphan_summary` (if present) to detect any orphan clocks.
 
 Kernel/DTS changes for Step 3 will be derived **only after** the supervisor runs `p3s-rescue/scripts/measure-clk-pd.sh` on `mb011` and provides the captured measurement output.
+
+---
+
+## 3. Messung v46 (`0fae6dd0-2525-4e30-bc57-858d6ba3a954`)
+
+Captured on `mb011` (`Linux 7.3.0-p3s-rescue #1 SMP PREEMPT 1796602357 aarch64`, `v46`, cmdline still containing `clk_ignore_unused pd_ignore_unused`; GPU `stage=4 active`, PCIe `stage=7 link_up`, `wlp1s0` up):
+- Source file: `~/.config/sprintcx/shift/s21/measure-54-clk-pd-1207-0408.txt` (348 lines, sha256 `5a0b349f52d070638432f0997cbaccb43ba70a54cb710d5665342a21e5813c15`).
+- `clk_orphan_summary`: empty (0 orphan clocks).
+
+### 3.1 Measured Clocks & Decisions (`clk_summary`)
+
+| Clock | CCF Type / Parent | Verbraucher (`clk_summary` / DT) | `enable_cnt` (`prepare_cnt`, `hw`) | Entscheidung | Begründung (Etappe 1 ohne `clk_ignore_unused`) |
+|---|---|---|---|---|---|
+| `g3d` (`221 MHz`) | `fixed-clock` | `18500000.gpu` (`panfrost`, stage 4) | `1` (`1`, `Y`) | **Consumer** | `fixed-clock` ohne `.disable`; in Stage 0 `enable=0`, ab Stage 1 von `panfrost` gehalten. |
+| `hsi0_bus` (`177 MHz`), `hsi0_usb_ref` (`26 MHz`) | `fixed-clock` | `10c00000.phy` (`scl_pclk`/`ctrl_*`/`phy`/`ref`) | `0` (`0`, `Y`) | **ignore** | `fixed-clock`-Platzhalter ohne Gate; realer HW-Pfad über `CMU_TOP` `gout_cmu_hsi0_*` (`CMU_HSI0` `<absent>`). |
+| `apm_mbox_pclk` (`100 MHz`) | `fixed-clock` | `15900000.mailbox` (`pclk`) | `1` (`1`, `Y`) | **Consumer** | `exynos-acpm-mbox` hält `pclk` aktiv; `fixed-clock` ohne Gate. |
+| `usi_200m` (`200 MHz`) | `fixed-clock` | `deviceless` | `0` (`0`, `Y`) | **ignore** | Unbenutzter `fixed-clock`-Knoten in `exynos2100.dtsi` ohne Gate. |
+| `oscclk` (`26 MHz`) | `fixed-clock` | `13104000.phy` (`ref_clk`) + PLL/HSI1-Kinder | `5` (`5`, `Y`) | **Consumer** | Wurzel-Oszillator für UFS-PHY, PLLs und `gout_hsi1_rstnsync_oscclk`. |
+| `fout_shared_mif_pll`, `fout_shared3_pll`, `fout_shared1_pll`, `fout_shared1_div2`, `fout_shared4_div2` | `pll_0822x` (`min_ops`) / `FFACTOR` | `deviceless` | `0` (`0`, `Y`) | **ignore** | Read-only PLL `min_ops` bzw. Fixed-Factor ohne `.enable`/`.disable`-Op; von `clk_disable_unused()` unberührt. |
+| `fout_shared0_pll` / `div2`, `fout_shared2_pll` / `div2`, `fout_shared4_pll` | `pll_0822x` / `FFACTOR` | `deviceless` (Eltern aktiver CMU-Pfade) | `1`/`6`, `2`/`5`, `2` (`Y`) | **Consumer** | Werden über aktive/`CLK_IS_CRITICAL`-Kindzweige (`hsi0`, `hsi1`, `peric0`, `peric1`, `dpu*`) gehalten. |
+| `gout_cmu_hsi0_bus`, `gout_cmu_hsi0_usb31drd`, `gout_cmu_hsi0_dpgtc` | `CMU_TOP` `GATE` | `deviceless` (`10a00000.clock-controller` `<absent>`, `10e00000.usb` `dt_clks=no`) | `1` (`1`, `Y`) | **CRITICAL** | `CLK_IS_CRITICAL` in `clk-exynos2100.c` hält USB/HSI0-Top-Gates aktiv, solange `CMU_HSI0` nicht im DT modelliert ist. |
+| `dout_cmu_hsi0_bus`, `dout_cmu_hsi0_usb31drd`, `dout_cmu_hsi0_dpgtc` | `CMU_TOP` `DIV` | `deviceless` | `0` (`0`, `Y`) | **ignore** | `DIV` ohne `.disable`-Op unter `CRITICAL` `gout_cmu_hsi0_*` (Rate-Teiler bleiben unverändert). |
+| `gout_cmu_peric1_bus` | `CMU_TOP` `GATE` | `deviceless` (`10730000.pinctrl` `dt_clks=no`; `WL_REG_ON` `gpp12-2`, `UFS_VCC` `gpg2-0`) | `1` (`1`, `Y`) | **CRITICAL** | `CLK_IS_CRITICAL` in `clk-exynos2100.c` hält PERIC1-GPIO-Bank aktiv, da `pinctrl_peric1` keine `clocks`-Property hat. |
+| `dout_cmu_peric1_bus` | `CMU_TOP` `DIV` | `deviceless` | `0` (`0`, `Y`) | **ignore** | `DIV` ohne `.disable`-Op unter `CRITICAL` `gout_cmu_peric1_bus`. |
+| `gout_cmu_dpub`, `gout_cmu_dpub_bus`, `gout_cmu_dpuf0`, `gout_cmu_dpuf0_bus` | `CMU_TOP` `GATE` | `deviceless` (`chosen:framebuffer` `simple-framebuffer`, `dt_clks=no`) | `1` (`1`, `Y`) | **CRITICAL** | `CLK_IS_CRITICAL` in `clk-exynos2100.c` schützt aktiven DECON0/DPUF0-Scanout ohne `simple-framebuffer`-Clock-Binding. |
+| `dout_cmu_dpub`, `dout_cmu_dpub_alt`, `dout_cmu_dpuf0`, `dout_cmu_dpuf0_alt`, `mout_cmu_dpub_bus`, `mout_cmu_dpuf0_bus` | `CMU_TOP` `DIV` / `MUX` | `deviceless` | `0` (`0`, `Y`) | **ignore** | `DIV`/`MUX` ohne `.disable`-Op unter `CRITICAL` `gout_cmu_dpu*`. |
+| `gout_cmu_peric0_bus`, `dout_cmu_peric0_bus`, `mout_peric0_bus_user` | `CMU_TOP` `GATE`/`DIV` + `CMU_PERIC0` `MUX` | `10400000.clock-controller` (`bus`) | `2` (`2`/`4`, `Y`) | **CRITICAL / Consumer** | `exynos_arm64_enable_bus_clk()` hält `dout_cmu_peric0_bus` (`+1`); `gout_cmu_peric0_bus` zusätzlich `CLK_IS_CRITICAL`. |
+| `gout_cmu_peric0_ip0`, `gout_cmu_peric0_ip1` | `CMU_TOP` `GATE` | `deviceless` (Eltern `dout_cmu_peric0_ip{0,1}`, `ip0` `enable=1` via `usi01`, `ip1` `enable=0`) | `2` / `1` (`2`/`1`, `Y`) | **CRITICAL** | `CLK_IS_CRITICAL` hält USI/I2C-IP-Root-Clocks (inkl. `CLK_IGNORE_UNUSED` `rstnsync`) stabil. |
+| `gout_peric0_busp` | `CMU_PERIC0` `GATE` | `deviceless` | `1` (`1`, `Y`) | **CRITICAL** | `CLK_IS_CRITICAL` für PERIC0 APB-Bus-Reset-Sync ohne Treiber. |
+| `gout_peric0_usi01_pclk`, `gout_peric0_usi01_ipclk` | `CMU_PERIC0` `GATE` | `10570000.i2c`, `105700c0.usi` (`max77705`) | `1` (`2`, `Y`) | **CRITICAL** | `CLK_IS_CRITICAL` für `hsi2c_2` (`max77705` Type-C/Charger) beibehalten (`verify.sh`-Gate). |
+| `gout_peric0_usi04_{pclk,ipclk}`, `gout_peric0_usi00_i2c_{pclk,ipclk}` | `CMU_PERIC0` `GATE` | `105d0000.i2c`/`105d00c0.usi` (`s6sy792`), `10560000.i2c`/`105600c0.usi` (`s2dos05`) | `0` (`1`, `N`) | **Consumer** | Bereits im Idle-Betrieb hardware-gegatet (`hw=N`, `prepare=1`); `i2c-exynos5` schaltet pro `xfer()` ein/aus. |
+| `gout_peric0_rstnsync_usi{00..05,_i2c}` | `CMU_PERIC0` `GATE` | `deviceless` (`usi01` `enable=1`, `usi04`/`usi_i2c` `hw=N`, übrige `0` `hw=Y`) | `1` / `0` (`1`/`0`, `Y`/`N`) | **ignore (`CLK_IGNORE_UNUSED`)** | `CLK_IGNORE_UNUSED` verhindert ungewolltes Abschalten der USI-Reset-Syncs. |
+| `gout_peric0_usi{00,02,03,05}_{pclk,ipclk}`, `gout_peric0_usi0{1,2,3,4}_i2c_{pclk,ipclk}` (16 Gates) | `CMU_PERIC0` `GATE` | `deviceless` (auf `p3s` unbenutzt) | `0` (`0`, `Y`) | **ignore** | Keine aktiven `p3s`-Geräte; werden nach Entfernen von `clk_ignore_unused` sauber gegatet. |
+| `gout_cmu_hsi1_pcie`, `dout_cmu_hsi1_pcie` (`100 MHz`) | `CMU_TOP` `GATE` + `FFACTOR` (`/8`) | `pcie@113b0000` (Stage 7 aktiv; Stage 0 `0`) | `1` / `0` (`1`/`0`, `Y`) | **Consumer** | `pcie@113b0000` bleibt beim Boot Stage 0 (`clk_disable_unused()` gatet `gout_cmu_hsi1_pcie`); Stage 2 (`p3s-pcie-wlan.service`) aktiviert sie per `clk_bulk_prepare_enable()`. |
+| `gout_cmu_hsi1_bus`, `dout_cmu_hsi1_bus` | `CMU_TOP` `GATE`/`DIV` | `pcie@113b0000`, `11000000.clock-controller` (`bus`) | `3` / `2` (`3`/`2`, `Y`) | **CRITICAL / Consumer** | `11000000.clock-controller` (`+1`) + `pcie@113b0000` (`+1`, Stage >=2) + `CLK_IS_CRITICAL` (`+1`). |
+| `gout_cmu_hsi1_ufs_embd`, `gout_hsi1_ufs_embd_{aclk,clk_unipro,fmp_clk}`, `gout_hsi1_rstnsync_ufs_embd` | `CMU_TOP` / `CMU_HSI1` `GATE` | `13100000.ufs` (`core_clk`/`sclk_unipro_main`; `fmp`/`rstnsync` `deviceless`) | `2`/`2`/`2`/`1`/`1` (`Y`) | **CRITICAL** | `ufs-exynos.ko` (`=m`) lädt im Initramfs **nach** `clk_disable_unused()`; `fmp_clk`/`rstnsync` ohne DT-Consumer (`CLK_IS_CRITICAL` nötig). |
+| `gout_hsi1_{d_tzpc_pclk,gpio_pclk,lhm_axi_p,lhs_acel_d,ppmu_aclk,ppmu_pclk,rstnsync_bus,sysreg_pclk,vgen_lite_clk,xiu_d_aclk,xiu_p_aclk,rstnsync_oscclk}` (12 Gates) | `CMU_HSI1` `GATE` | `deviceless` (`pinctrl_hsi1` `dt_clks=no`) | `1` (`1`, `Y`) | **CRITICAL** | HSI1-Bus-/Sysreg-/GPIO-Infrastruktur ohne DT-Consumer (`CLK_IS_CRITICAL` beibehalten). |
+
+### 3.2 Measured PM Domains (`pm_genpd_summary`) & Etappe-2-Abgrenzung
+
+| Power Domain | Status | Verbraucher (`pm_genpd_summary` / `rpm_status`) | Entscheidung | Begründung |
+|---|---|---|---|---|
+| `power-domain@15862480` (`pd_hsi0`) | `on` | `10e00000.usb` (`active`, `rpm_ctrl=on`, `SW`), `10c00000.phy` (`unsupported`, `rpm_ctrl=auto`, `SW`) | **Etappe 2 (`pd_ignore_unused` vorerst behalten)** | `10c00000.phy` hat kein Runtime-PM; Vendor-DTS verknüpft `pd-dpub` (`DECON0`) mit `parent = <&pd_hsi0>`, und `pd_dpub`/`pd_dpuf0`/`pd_embedded_g3d` sowie PMUCAL-Sequenzen fehlen noch. `pd_ignore_unused` bleibt in Etappe 1 auf der Cmdline. |
+
+### 3.3 Minimal Set Derived for Stage 1 (Retire `clk_ignore_unused` Only)
+
+1. **Kernel/DTB cmdline**: Remove `clk_ignore_unused` from `CONFIG_CMDLINE` (`arch/arm64/configs/p3s_rescue_defconfig`) and `chosen/bootargs` (`arch/arm64/boot/dts/exynos/exynos2100-p3s.dts`); **preserve** `pd_ignore_unused` in both until Stage 2.
+2. **Critical clocks already covering driverless / modular consumers**:
+   - `CMU_TOP`: `gout_cmu_hsi0_{bus,usb31drd,dpgtc}` (USB/HSI0), `gout_cmu_peric1_bus` (`pinctrl_peric1` / `WL_REG_ON` + `UFS_VCC`), `gout_cmu_dpub`, `gout_cmu_dpub_bus`, `gout_cmu_dpuf0`, `gout_cmu_dpuf0_bus` (`simple-framebuffer` / DECON0 / DPUF0), `gout_cmu_peric0_{bus,ip0,ip1}`, `gout_cmu_hsi1_{bus,ufs_embd}`.
+   - `CMU_HSI1`: all 16 `hsi1_gate_clks` (modular `ufs-exynos.ko` + `pinctrl_hsi1` + HSI1 infra).
+   - `CMU_PERIC0`: `gout_peric0_busp`, `gout_peric0_usi01_{pclk,ipclk}` (`CLK_IS_CRITICAL`), and all 7 `gout_peric0_rstnsync_usi*` (`CLK_IGNORE_UNUSED`).
+3. **Dynamically gated once `clk_ignore_unused` is removed**:
+   - `CMU_TOP`: `gout_cmu_hsi1_pcie` (gated at stage 0 boot, enabled at stage 2 by `pci-exynos.c` `clk_bulk_prepare_enable()`).
+   - `CMU_PERIC0`: the 16 unused USI gates (`usi00`, `usi01_i2c`, `usi02*`, `usi03*`, `usi04_i2c`, `usi05`); `usi00_i2c` (`s2dos05`) and `usi04` (`s6sy792`) are already dynamically gated (`hw=N` at idle).

@@ -22,7 +22,7 @@
 		#size-cells = <1>;
 		ranges;
 
-		bootargs = "console=tty0 loglevel=8 ignore_loglevel clk_ignore_unused pd_ignore_unused panic=10";
+		bootargs = "console=tty0 loglevel=8 ignore_loglevel pd_ignore_unused panic=10";
 
 		framebuffer: framebuffer {
 			compatible = "simple-framebuffer";

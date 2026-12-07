@@ -348,11 +348,17 @@ done
 for sym in CONFIG_SCSI_UFS_CRYPTO CONFIG_SWIOTLB; do
 	require_cfg "${sym#CONFIG_}" y
 done
-if grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -q 'clk_ignore_unused' \
+if ! grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -q 'clk_ignore_unused' \
    && grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -q 'pd_ignore_unused'; then
-	ok "CONFIG_CMDLINE preserves clk_ignore_unused and pd_ignore_unused (USB/DECON safe)"
+	ok "CONFIG_CMDLINE retires clk_ignore_unused (#54 Stage 1) while preserving pd_ignore_unused"
 else
-	bad "CONFIG_CMDLINE missing clk_ignore_unused or pd_ignore_unused"
+	bad "CONFIG_CMDLINE must omit clk_ignore_unused and preserve pd_ignore_unused"
+fi
+if grep -E '^\s*bootargs\s*=' "${OUTDIR}/verify-dtb.dts" | grep -q 'pd_ignore_unused' \
+   && ! grep -E '^\s*bootargs\s*=' "${OUTDIR}/verify-dtb.dts" | grep -q 'clk_ignore_unused'; then
+	ok "DTB bootargs retires clk_ignore_unused (#54 Stage 1) while preserving pd_ignore_unused"
+else
+	bad "DTB bootargs must omit clk_ignore_unused and preserve pd_ignore_unused"
 fi
 for node in 'clock-controller@1a330000' 'clock-controller@11000000' \
 	    'syscon@11020000' 'pinctrl@10730000' 'pinctrl@11040000' \
@@ -432,20 +438,32 @@ fi
 if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys
 src = open(sys.argv[1]).read()
-for sym in ("CLK_GOUT_CMU_HSI0_USB31DRD", "CLK_GOUT_CMU_HSI0_DPGTC",
-            "CLK_GOUT_CMU_PERIC0_IP0", "CLK_GOUT_CMU_PERIC0_IP1",
-            "CLK_GOUT_CMU_HSI1_UFS_EMBD",
+for sym in ("CLK_GOUT_CMU_HSI0_BUS", "CLK_GOUT_CMU_HSI0_USB31DRD", "CLK_GOUT_CMU_HSI0_DPGTC",
+            "CLK_GOUT_CMU_PERIC0_BUS", "CLK_GOUT_CMU_PERIC0_IP0", "CLK_GOUT_CMU_PERIC0_IP1",
+            "CLK_GOUT_CMU_PERIC1_BUS",
+            "CLK_GOUT_CMU_DPUB", "CLK_GOUT_CMU_DPUB_BUS",
+            "CLK_GOUT_CMU_DPUF0", "CLK_GOUT_CMU_DPUF0_BUS",
+            "CLK_GOUT_CMU_HSI1_BUS", "CLK_GOUT_CMU_HSI1_UFS_EMBD",
             "CLK_GOUT_HSI1_UFS_EMBD_ACLK",
             "CLK_GOUT_HSI1_UFS_EMBD_CLK_UNIPRO",
-            "CLK_GOUT_HSI1_UFS_EMBD_FMP_CLK"):
+            "CLK_GOUT_HSI1_UFS_EMBD_FMP_CLK",
+            "CLK_GOUT_HSI1_RSTNSYNC_UFS_EMBD",
+            "CLK_GOUT_PERIC0_BUSP"):
     m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
     if not m or "CLK_IS_CRITICAL" not in m.group(0):
         sys.exit(1)
+for sym in ("CLK_GOUT_PERIC0_RSTNSYNC_USI_I2C", "CLK_GOUT_PERIC0_RSTNSYNC_USI00",
+            "CLK_GOUT_PERIC0_RSTNSYNC_USI01", "CLK_GOUT_PERIC0_RSTNSYNC_USI02",
+            "CLK_GOUT_PERIC0_RSTNSYNC_USI03", "CLK_GOUT_PERIC0_RSTNSYNC_USI04",
+            "CLK_GOUT_PERIC0_RSTNSYNC_USI05"):
+    m = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
+    if not m or "CLK_IGNORE_UNUSED" not in m.group(0):
+        sys.exit(1)
 PYEOF
 then
-	ok "CMU_TOP USB/PERIC0 and CMU_HSI1 UFS gates marked CLK_IS_CRITICAL"
+	ok "CMU_TOP HSI0/PERIC0/PERIC1/DPU, CMU_PERIC0 BUSP/RSTNSYNC, and CMU_HSI1 UFS gates protected for clk_ignore_unused removal"
 else
-	bad "CMU_TOP USB/PERIC0 or CMU_HSI1 UFS gates missing CLK_IS_CRITICAL"
+	bad "CMU_TOP/PERIC0/HSI1 critical or ignore-unused clock guards missing"
 fi
 SH_BIN=$(command -v busybox >/dev/null 2>&1 && echo "busybox sh" || echo "sh")
 UFS_SIM=$(mktemp -d)
