@@ -159,21 +159,6 @@
 		clock-output-names = "apm_mbox_pclk";
 	};
 
-	/* HSI0 clocks as left on by the boot firmware; no CMU_HSI0 driver yet. */
-	clk_hsi0_26m: clock-hsi0-26m {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <26000000>;
-		clock-output-names = "hsi0_usb_ref";
-	};
-
-	clk_hsi0_bus: clock-hsi0-bus {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <177000000>;
-		clock-output-names = "hsi0_bus";
-	};
-
 	/*
 	 * G3D clock as left on by the boot firmware (PLL_G3D on, PD_EMBEDDED_G3D on;
 	 * stock gpu_dvfs_bl_config_clock = 0x35f48 = 221000 kHz).
@@ -828,14 +813,28 @@
 			#power-domain-cells = <0>;
 		};
 
+		cmu_hsi0: clock-controller@10a00000 {
+			compatible = "samsung,exynos2100-cmu-hsi0";
+			reg = <0x10a00000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&cmu_top CLK_DOUT_CMU_HSI0_BUS>,
+				 <&cmu_top CLK_DOUT_CMU_HSI0_DPGTC>,
+				 <&cmu_top CLK_DOUT_CMU_HSI0_USB31DRD>,
+				 <&oscclk>;
+			clock-names = "bus", "dpgtc", "usb31drd", "oscclk";
+		};
+
 		usbdrd_phy: phy@10c00000 {
 			compatible = "samsung,exynos2100-usb31drd-phy";
 			reg = <0x10c00000 0x200>,
 			      <0x10af0000 0x800>,
 			      <0x10ae0000 0x2800>;
 			reg-names = "phy", "pcs", "pma";
-			clocks = <&clk_hsi0_bus>, <&clk_hsi0_26m>, <&clk_hsi0_bus>,
-				 <&clk_hsi0_bus>, <&clk_hsi0_bus>;
+			clocks = <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_ACLK_PHYCTRL>,
+				 <&oscclk>,
+				 <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_ACLK_PHYCTRL>,
+				 <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_USBPCS_APB_CLK>,
+				 <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_USBDPPHY_SCL_APB>;
 			clock-names = "phy", "ref", "ctrl_aclk", "ctrl_pclk", "scl_pclk";
 			#phy-cells = <1>;
 			power-domains = <&pd_hsi0>;
@@ -847,6 +846,9 @@
 			compatible = "snps,dwc3";
 			reg = <0x10e00000 0x10000>;
 			interrupts = <GIC_SPI 352 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_BUS_CLK_EARLY>,
+				 <&cmu_hsi0 CLK_GOUT_HSI0_USB31DRD_REF_CLK_40>;
+			clock-names = "bus_early", "ref";
 			phys = <&usbdrd_phy 0>;
 			phy-names = "usb2-phy";
 			power-domains = <&pd_hsi0>;
