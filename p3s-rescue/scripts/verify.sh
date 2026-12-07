@@ -1926,9 +1926,13 @@ else
 	bad "vmlinux missing exynos_dsim_bl driver symbols"
 fi
 
-section "PERIC2 HSI2C19 & dual CS35L41 speaker amps (#60 Schritt 1)"
+section "PERIC2 HSI2C19 isolation (#60 Schritt 1a)"
 for sym in CONFIG_SOUND CONFIG_SND CONFIG_SND_SOC CONFIG_SND_SOC_CS35L41_I2C; do
-	require_cfg "${sym#CONFIG_}" y
+	if grep -qE "^${sym}=[ym]" "${CONFIG}" 2>/dev/null; then
+		bad "${sym} is enabled (must be unset for v61 isolation)"
+	else
+		ok "${sym} is not set"
+	fi
 done
 if grep -q 'pinctrl6 = "/soc@0/pinctrl@11d30000"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'clock-controller@11d00000' "${OUTDIR}/verify-dtb.dts" \
@@ -1936,13 +1940,11 @@ if grep -q 'pinctrl6 = "/soc@0/pinctrl@11d30000"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'pinctrl@11d30000' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'usi@11f100c0' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'i2c@11f10000' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'compatible = "cirrus,cs35l41"' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'sound-name-prefix = "cs35l40-bot"' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'sound-name-prefix = "cs35l40-rcv"' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'regulator-vbat' "${OUTDIR}/verify-dtb.dts"; then
-	ok "DTB wires CMU_PERIC2, pinctrl6 (11d30000), usi_19/hsi2c_19 (11f10000), VBAT, and dual cs35l41@40/@41"
+   && ! grep -q 'cirrus,cs35l41' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'spk-amp-int-pins' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB wires CMU_PERIC2, pinctrl6 (11d30000), and usi_19/hsi2c_19 (11f10000) cleanly without CS35L41"
 else
-	bad "DTB missing CMU_PERIC2, pinctrl_peric2, usi_19/hsi2c_19, VBAT, or cs35l41 nodes"
+	bad "DTB PERIC2/HSI2C19 isolation state mismatch"
 fi
 if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys
@@ -1959,11 +1961,10 @@ then
 else
 	bad "CMU_PERIC2 HSI2C19 clocks missing or marked CLK_IS_CRITICAL"
 fi
-if grep -q "cs35l41_i2c_probe" "${OUTDIR}/verify-vmlinux.syms" \
-   && grep -q "cs35l41_probe" "${OUTDIR}/verify-vmlinux.syms"; then
-	ok "vmlinux includes cs35l41_i2c_probe and cs35l41_probe"
+if ! grep -qE "cs35l41_i2c_probe|cs35l41_probe" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux excludes cs35l41/ALSA symbols for v61 regression isolation"
 else
-	bad "vmlinux missing cs35l41 I2C codec driver symbols"
+	bad "vmlinux unexpectedly includes cs35l41 symbols"
 fi
 
 section "packaged boot.img (if present)"
