@@ -111,9 +111,9 @@ for dev_name in \
 	10400000.clock-controller \
 	11000000.clock-controller \
 	10a00000.clock-controller \
-	10560000.i2c \
-	10570000.i2c \
-	105d0000.i2c \
+	105600c0.usi/10560000.i2c \
+	105700c0.usi/10570000.i2c \
+	105d00c0.usi/105d0000.i2c \
 	18500000.gpu \
 	113b0000.pcie \
 	10430000.pinctrl \
@@ -162,6 +162,17 @@ if [ -d /sys/class/net/wlp1s0 ]; then
 		"$(cat /sys/class/net/wlp1s0/carrier 2>/dev/null || echo n/a)"
 else
 	printf 'wlp1s0: <absent>\n'
+fi
+
+section "phy class devices & dmesg clk/genpd status"
+for phy_dev in /sys/class/phy/*; do
+	[ -e "$phy_dev" ] || continue
+	rst=$(cat "${phy_dev}/power/runtime_status" 2>/dev/null || echo "n/a")
+	rctl=$(cat "${phy_dev}/power/control" 2>/dev/null || echo "n/a")
+	printf '%s: rpm_status=%s rpm_ctrl=%s\n' "${phy_dev##*/}" "$rst" "$rctl"
+done
+if command -v dmesg >/dev/null 2>&1; then
+	{ dmesg 2>/dev/null || $SUDO dmesg 2>/dev/null || true; } | grep -E 'clk:|genpd:|exynos-pd|10c00000\.phy|10e00000\.usb|15862480\.power-domain' | tail -n 40 || true
 fi
 EOF
 )

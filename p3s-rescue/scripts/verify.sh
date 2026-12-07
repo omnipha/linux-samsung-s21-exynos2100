@@ -348,17 +348,16 @@ done
 for sym in CONFIG_SCSI_UFS_CRYPTO CONFIG_SWIOTLB; do
 	require_cfg "${sym#CONFIG_}" y
 done
-if ! grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -q 'clk_ignore_unused' \
-   && grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -q 'pd_ignore_unused'; then
-	ok "CONFIG_CMDLINE retires clk_ignore_unused (#54 Stage 1) while preserving pd_ignore_unused"
+if ! grep '^CONFIG_CMDLINE=' "${CONFIG}" | grep -qE 'clk_ignore_unused|pd_ignore_unused'; then
+	ok "CONFIG_CMDLINE retires both clk_ignore_unused and pd_ignore_unused (#54 Stage 2)"
 else
-	bad "CONFIG_CMDLINE must omit clk_ignore_unused and preserve pd_ignore_unused"
+	bad "CONFIG_CMDLINE must omit both clk_ignore_unused and pd_ignore_unused"
 fi
-if grep -E '^\s*bootargs\s*=' "${OUTDIR}/verify-dtb.dts" | grep -q 'pd_ignore_unused' \
-   && ! grep -E '^\s*bootargs\s*=' "${OUTDIR}/verify-dtb.dts" | grep -q 'clk_ignore_unused'; then
-	ok "DTB bootargs retires clk_ignore_unused (#54 Stage 1) while preserving pd_ignore_unused"
+if grep -E '^\s*bootargs\s*=' "${OUTDIR}/verify-dtb.dts" >/dev/null \
+   && ! grep -E '^\s*bootargs\s*=' "${OUTDIR}/verify-dtb.dts" | grep -qE 'clk_ignore_unused|pd_ignore_unused'; then
+	ok "DTB bootargs retires both clk_ignore_unused and pd_ignore_unused (#54 Stage 2)"
 else
-	bad "DTB bootargs must omit clk_ignore_unused and preserve pd_ignore_unused"
+	bad "DTB bootargs must omit both clk_ignore_unused and pd_ignore_unused"
 fi
 for node in 'clock-controller@1a330000' 'clock-controller@11000000' \
 	    'syscon@11020000' 'pinctrl@10730000' 'pinctrl@11040000' \
@@ -464,6 +463,38 @@ then
 	ok "CMU_TOP HSI0/PERIC0/PERIC1/DPU, CMU_PERIC0 BUSP/RSTNSYNC, and CMU_HSI1 UFS gates protected for clk_ignore_unused removal"
 else
 	bad "CMU_TOP/PERIC0/HSI1 critical or ignore-unused clock guards missing"
+fi
+if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+dts = open(sys.argv[1]).read()
+pd = re.search(r"power-domain@15862480\s*\{(.*?)\};", dts, re.S)
+if not pd or 'samsung,exynos2100-pd' not in pd.group(1):
+    sys.exit(1)
+m_ph = re.search(r"phandle\s*=\s*<(0x[0-9a-fA-F]+|[0-9]+)>", pd.group(1))
+if not m_ph:
+    sys.exit(1)
+ph = m_ph.group(1)
+for node in (r"phy@10c00000", r"usb@10e00000"):
+    m = re.search(rf"{node}\s*\{{(.*?)\n\t+\}};", dts, re.S)
+    if not m or f"power-domains = <{ph}>" not in m.group(1):
+        sys.exit(1)
+for unmodeled in ("15862000", "15862080", "15862100", "15862300"):
+    if f"power-domain@{unmodeled}" in dts:
+        sys.exit(1)
+PYEOF
+then
+	ok "DTB wires pd_hsi0 (0x15862480) to USB PHY + DWC3 and leaves DPU/G3D PDs unmodeled (#54 Stage 2)"
+else
+	bad "DTB pd_hsi0 consumer wiring or DPU/G3D PD isolation check failed"
+fi
+if grep -q "exynos_pd_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "exynos5_usbdrd_phy_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "exynos5_usbdrd_pm_runtime_allow" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "devm_pm_runtime_set_active_enabled" "${REPO_DIR}/drivers/phy/samsung/phy-exynos5-usbdrd.c" \
+   && grep -q "pm_runtime_forbid" "${REPO_DIR}/drivers/phy/samsung/phy-exynos5-usbdrd.c"; then
+	ok "USB31DRD PHY runtime PM + exynos-pd active in vmlinux for pd_hsi0 hold (#54 Stage 2)"
+else
+	bad "USB31DRD PHY runtime PM or exynos-pd guard missing"
 fi
 SH_BIN=$(command -v busybox >/dev/null 2>&1 && echo "busybox sh" || echo "sh")
 UFS_SIM=$(mktemp -d)
