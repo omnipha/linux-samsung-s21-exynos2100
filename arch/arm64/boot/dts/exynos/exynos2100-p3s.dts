@@ -452,6 +452,13 @@
 		};
 	};
 
+	fuel-gauge@36 {
+		compatible = "maxim,max77705-battery";
+		reg = <0x36>;
+		power-supplies = <&p3s_charger>;
+		shunt-resistor-micro-ohms = <5000>;
+	};
+
 	typec@66 {
 		compatible = "maxim,max77705-typec", "maxim,max77705_pdic";
 		reg = <0x66>;

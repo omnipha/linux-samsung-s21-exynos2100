@@ -1820,6 +1820,23 @@ else
 	bad "brcmfmac.ko missing expected feat/p2p symbols"
 fi
 
+section "MAX77705 fuel gauge & charger (#59)"
+for sym in CONFIG_BATTERY_MAX17042 CONFIG_CHARGER_MAX77705 CONFIG_SENSORS_MAX77705 CONFIG_MFD_SIMPLE_MFD_I2C; do
+	require_cfg "${sym#CONFIG_}" y
+done
+if grep -q 'compatible = "maxim,max77705-battery"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'shunt-resistor-micro-ohms = <0x1388>' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB wires maxim,max77705-battery (0x36) with 5 mOhm shunt resistor"
+else
+	bad "DTB missing maxim,max77705-battery or shunt-resistor-micro-ohms"
+fi
+if grep -q "max17042_platform_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "max77705_hwmon_probe" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes max17042_platform_probe and max77705_hwmon_probe"
+else
+	bad "vmlinux missing max17042_platform_probe or max77705_hwmon_probe"
+fi
+
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"
