@@ -69,3 +69,24 @@ In `v62` sind `CONFIG_SOUND=y`, `CONFIG_SND=y` und `CONFIG_SND_SOC=y` aktiv, sod
    - `dmesg`: `[    0.280293] usbcore: registered new interface driver snd-usb-audio`.
    - `/proc/asound/cards`: `--- no soundcards ---` (`/proc/asound/modules` leer).
    - `lsusb` (`usbutils`) ist im Rootfs nicht installiert; `/sys/bus/usb/devices/` ist leer (kein USB-Host-Geraet / USB-DAC angeschlossen).
+
+## 7. LDO2-Root-Cause: Vendor `s2mps23_regulator.c` vs. `s2mps2x-acpm-regulator.c` (2026-12-07 20:40 CET)
+
+Quellenvergleich zwischen `android_kernel_samsung_universal2100` (`drivers/regulator/s2mps23_regulator.c`, `include/linux/mfd/samsung/s2mps23.h`, `include/linux/mfd/samsung/s2mps23-regulator.h`, `p3s_eur_openx_w01_r22.dts`) und unserem Port ([s2mps2x-acpm-regulator.c](../drivers/regulator/s2mps2x-acpm-regulator.c)) sowie Live-Regmap-Auslese auf `v68` (`39789e1e`):
+
+1. **Register, Gruppe 4 & Spannung (identisch):**
+   - Vendor: `S2MPS23_PMIC_REG_L2CTRL = 0x44`, Gruppe 4 (`S2MPS23_LDO_MIN4 = 700000 uV`, `S2MPS23_LDO_STEP4 = 25000 uV`, `VSEL_MASK = 0x3F`).
+   - Port: `LDO(2, 0x44, 4)` mit `[4] = { 700000, 25000 }` und `S2MPS2X_VSEL_MASK = GENMASK(5, 0)`.
+   - Live auf `v68` (`pmic-main` Reg `0x44`): **`0xec`** (`0b11_101100`); `VSEL = 0x2c (44)` -> `1800000 uV` (`1.8 V`, passt zu Vendor-DTS `1.6 V..1.95 V`). `vdd_ldo2` ist also bereits durch `sboot`/OTP mit `1.8 V` aktiv (`v62`/`v67`/`v68` laufen damit stabil).
+
+2. **Ursache im Opmode-Bitfeld `[7:6]` (`Mode 0x03` vs. `BIT(6)` = `0x40`):**
+   - **Vendor (`s2mps23.h:50-63`, `s2mps23_regulator.c:125-190, 1837`):** `[7:6]` ist ein 2-Bit-Opmode (`0x0 = SEC_OPMODE_OFF`, **`0x1 = SEC_OPMODE_SUSPEND` = "changed by PWREN pin"**, `0x2 = SEC_OPMODE_MIF/LOWPOWER`, **`0x3 = SEC_OPMODE_ON` = Always-ON**). `s2mps23_pmic_probe()` initialisiert `opmode[id] = enable_mask` (`0xC0` = `0x3 << 6`), und `p3s_eur_openx_w01_r22.dts:1027-1035` setzt fuer `LDO2` explizit `regulator-initial-mode = <0x03>;` + `regulator-always-on`. `s2m_is_enabled_regmap()` prueft `(val & 0xC0) != 0` (erkennt `0xec` als **ON**), und `s2m_enable()` schreibt `0xC0` (Mode `0x03`), laesst `0x44` also auf `0xec`.
+   - **Port (`s2mps2x-acpm-regulator.c:10-12, 32-33, 92-98, 191-193`):** Setzt `S2MPS2X_ENABLE_MASK = GENMASK(7, 6)` (`0xC0`) und **`S2MPS2X_ENABLE_ON = BIT(6)` (`0x40` = `0x1 << 6`)** mit generischem `regulator_is_enabled_regmap` / `regulator_enable_regmap` (`drivers/regulator/helpers.c:44-45, 72`):
+     1. `regulator_is_enabled_regmap()` prueft `(val & 0xC0) == 0x40`. Fuer Bootloader-Wert `0xec` (`0b11_101100`) schlaegt das fehl (`0xc0 != 0x40`) -> **`ldo2` wird faelschlich als `disabled` gemeldet** (sichtbar auf `v68`: `/sys/class/regulator/regulator.12/state = disabled` trotz `0x44 = 0xec`).
+     2. Sobald `ldo2` aktiviert wird — per `cs35l41` `VA-supply` (`v63`/`v64`), `amp-r/l-reset` `vin-supply` (`v65`) oder `regulator-boot-on`/`always-on` (`v66`, `drivers/regulator/core.c:1665`) — ueberschreibt `regulator_enable_regmap()` die Bits `[7:6]` von **`0b11` (`0xec`, Mode `0x03` Always-ON)** auf **`0b01` (`0x6c`, Mode `0x01` `SEC_OPMODE_SUSPEND` / `PWREN`-gesteuert)**!
+
+3. **Abgleich mit allen vier Bootloop-Tests (`v63`–`v66`) & Folgerung:**
+   - Alle vier fehlgeschlagenen Builds (`v63` `dcca35986`, `v64` `556c3a93b`, `v65` `7b131d2e2`, `v66` `23b97e7d0`) haben gemeinsam, dass Linux `enable()` auf `ldo2` aufrief und `Reg 0x44` damit auf `0x6c` (`0b01` = `SEC_OPMODE_SUSPEND`) umschrieb -> Reset nach ~6–20 s (`pstore` leer).
+   - Im Gegentest blieben sowohl `0xec` (`0b11`, Always-ON auf `v62`/`v67`/`v68`) als auch `0x2c` (`0b00`, OFF nach `echo 3-0040/3-0041 > unbind` -> `cs35l41_remove()` -> `regulator_bulk_disable()` in `v63`/`v64`) stabil.
+   - *(Inferenz zur Reset-Verzoegerung ~6–20 s, da S2MPS23-Datenblatt/pstore fehlt:)* Im Mode `0x01` (`SEC_OPMODE_SUSPEND`) haengt `LDO2` am `PWREN`/`CONTROL_SEL`-Gating (`pmic-main` `0xa6..0xba` ist auf `mb011` identisch zur Vendor-DT gesetzt), wodurch ein Power-/Idle-Uebergang nach Rescue-Start das `LDO2`-Pin-Signal umschaltet bzw. eine Rail-/Fault-Reaktion ausloest.
+   - **Sollloesung (nur Befund, noch kein Kernel-Patch/Build):** In `s2mps2x-acpm-regulator.c` muss fuer S2MPS23 `[7:6]` als 2-Bit-Opmode behandelt werden (`SEC_OPMODE_ON = 0x3 << 6 = 0xC0` statt `BIT(6)`, `is_enabled` als `(val & 0xC0) != 0` wie im Vendor-Treiber, sowie `of_map_mode`/`set_mode` entsprechend Vendor). Solange das nicht geaendert und separat verifiziert ist, bleibt `ldo2` in DT ausgeschaltet.
