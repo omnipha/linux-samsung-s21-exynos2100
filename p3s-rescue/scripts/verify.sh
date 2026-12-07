@@ -1757,26 +1757,63 @@ else
 fi
 rm -rf "${CLK_SIM}"
 
-section "#47 soak acceptance & brcmfmac P2P patch/analysis docs"
+section "#47 soak acceptance & brcmfmac P2P skip-p2pdev patch (v55)"
 ACCEPT_DOC="${REPO_DIR}/docs/p3s-acceptance-matrix.md"
 P2P_DOC="${REPO_DIR}/docs/p3s-brcmfmac-p2p-analysis.md"
 P2P_PATCH="${REPO_DIR}/docs/brcmfmac-bcm4389-skip-p2pdev.patch"
+BRCM_FEAT_C="${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.c"
+BRCM_P2P_C="${REPO_DIR}/drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c"
 if [ -s "${ACCEPT_DOC}" ] \
    && grep -q '3a0583a0-a19d-4c1c-8a4d-1c68f45cbed6' "${ACCEPT_DOC}" \
    && grep -q 'stalls=0' "${ACCEPT_DOC}" \
    && grep -q 'pstore.*leer' "${ACCEPT_DOC}" \
+   && grep -q 'v55-brcmfmac-skip-p2pdev' "${ACCEPT_DOC}" \
    && ! grep -qiE '(wpa_passphrase|psk=|passphrase=|BEGIN .*PRIVATE KEY)' "${ACCEPT_DOC}"; then
-	ok "p3s-acceptance-matrix.md records #47 v54 soak (3a0583a0, stalls=0, pstore empty) without secrets"
+	ok "p3s-acceptance-matrix.md records #47 v54 soak (3a0583a0) and v55-brcmfmac-skip-p2pdev without secrets"
 else
-	bad "p3s-acceptance-matrix.md missing #47 v54 soak record or failed secret scan"
+	bad "p3s-acceptance-matrix.md missing #47 v54 soak / v55 record or failed secret scan"
 fi
 if [ -s "${P2P_DOC}" ] && [ -s "${P2P_PATCH}" ] \
    && grep -q 'brcmf_p2p_create_p2pdev' "${P2P_DOC}" \
    && grep -q 'brcmf_cfg80211_add_iface' "${P2P_DOC}" \
-   && git -C "${REPO_DIR}" apply --check "${P2P_PATCH}" >/dev/null 2>&1; then
-	ok "brcmfmac P2P analysis doc exists and proposed patch applies cleanly with git apply --check"
+   && git -C "${REPO_DIR}" apply --reverse --check "${P2P_PATCH}" >/dev/null 2>&1; then
+	ok "brcmfmac P2P analysis doc exists and skip-p2pdev patch is cleanly applied (reverse check ok)"
 else
-	bad "brcmfmac P2P analysis doc missing or proposed patch fails git apply --check"
+	bad "brcmfmac P2P analysis doc missing or skip-p2pdev patch not cleanly applied"
+fi
+if python3 - "${BRCM_FEAT_C}" "${BRCM_P2P_C}" <<'PYEOF'
+import re, sys
+feat = open(sys.argv[1]).read()
+p2p = open(sys.argv[2]).read()
+m_feat = re.search(
+    r"if\s*\(drvr->bus_if->chip\s*!=\s*BRCM_CC_4389_CHIP_ID\).*?else\s+ifp->drvr->feat_flags\s*&=\s*~BIT\(BRCMF_FEAT_P2P\);",
+    feat,
+    re.S,
+)
+if not m_feat:
+    sys.exit(1)
+for pat in (
+    r'ret\s*=\s*brcmf_fil_iovar_int_set\(ifp,\s*"apsta",\s*1\)',
+    r'err\s*=\s*brcmf_p2p_set_firmware\(pri_ifp,\s*p2p->dev_addr\)',
+    r'brcmf_fil_iovar_int_set\(pri_ifp,\s*"p2p_disc",\s*0\)',
+    r'if\s*\(!brcmf_feat_is_enabled\(ifp,\s*BRCMF_FEAT_P2P\)\)\s*return\s+ERR_PTR\(-EOPNOTSUPP\)',
+    r'if\s*\(p2pdev_forced\s*&&\s*brcmf_feat_is_enabled\(pri_ifp,\s*BRCMF_FEAT_P2P\)\)',
+):
+    if not re.search(pat, p2p):
+        sys.exit(1)
+PYEOF
+then
+	ok "brcmfmac feature.c clears BRCMF_FEAT_P2P on BCM4389 and p2p.c checks apsta/p2p_set_firmware/BRCMF_FEAT_P2P"
+else
+	bad "brcmfmac feature.c or p2p.c missing BCM4389 BRCMF_FEAT_P2P / error handling guards"
+fi
+if grep -q "brcmf_feat_attach" "${OUTDIR}/verify-brcmfmac.syms" \
+   && grep -q "brcmf_p2p_add_vif" "${OUTDIR}/verify-brcmfmac.syms" \
+   && grep -q "brcmf_p2p_create_p2pdev" "${OUTDIR}/verify-brcmfmac.syms" \
+   && grep -q "brcmf_p2p_attach" "${OUTDIR}/verify-brcmfmac.syms"; then
+	ok "brcmfmac.ko contains brcmf_feat_attach and guarded P2P symbols"
+else
+	bad "brcmfmac.ko missing expected feat/p2p symbols"
 fi
 
 section "packaged boot.img (if present)"
