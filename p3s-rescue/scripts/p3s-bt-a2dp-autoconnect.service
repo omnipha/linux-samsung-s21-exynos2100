@@ -1,0 +1,14 @@
+[Unit]
+Description=p3s Bluetooth A2DP autoconnect and WirePlumber default sink
+After=pipewire.service wireplumber.service bluetooth.target
+Wants=wireplumber.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-%h/.config/p3s/bt-a2dp.conf
+EnvironmentFile=-/etc/p3s/bt-a2dp.conf
+ExecStart=/usr/local/bin/p3s-bt-a2dp-autoconnect.sh
+
+[Install]
+WantedBy=default.target

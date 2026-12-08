@@ -207,4 +207,29 @@ Measured via ephemeral out-of-tree `.ko` modules on running `v81` (`efd5f4818`, 
 
 - **Classification:** **Not** a uniform reset/TZPC constant and **not** Calliope firmware (`calliope_sram.bin` / `calliope_sram_2.bin` start with AArch32 `0xe59ff018`). Words `0x18e00000..+0x0c` (and `+0x001000`) form an **AArch64 bootloader/EL2 entry stub** (`b +0x4; adr x0, +0x1c800; mrs x1, CurrentEL; cmp x1, #0x8`) left resident in ABOX SRAM from boot prior to `abox_core_download_firmware()` zeroing (`memset_io(0)`).
 
+## 13. Persistent BT A2DP Autoconnect Setup (#60)
+
+To reconnect a paired/trusted BT A2DP sink across reboots without storing MAC addresses or pairing keys in Git:
+
+1. **Prerequisites on `mb011`:** `rescue` (`UID 1000`) systemd linger is enabled (`/var/lib/systemd/linger/rescue` in `p3s-rescue/scripts/build-rootfs.sh`), and the target BT audio peer must be paired and trusted once via `p3s-rescue/scripts/p3s-audio-accept.sh --bt-pair <PEER_MAC>`.
+2. **Install script & user unit on `mb011` (userspace only, outside Git):**
+   ```bash
+   sudo install -m 0755 p3s-bt-a2dp-autoconnect.sh /usr/local/bin/p3s-bt-a2dp-autoconnect.sh
+   mkdir -p ~/.config/systemd/user ~/.config/p3s
+   install -m 0644 p3s-bt-a2dp-autoconnect.service ~/.config/systemd/user/p3s-bt-a2dp-autoconnect.service
+   ```
+3. **Create out-of-git peer config (`~/.config/p3s/bt-a2dp.conf` or `/etc/p3s/bt-a2dp.conf`):**
+   ```ini
+   P3S_BT_A2DP_PEER=<PEER_MAC>
+   P3S_BT_A2DP_PROFILE=a2dp-sink-sbc
+   P3S_BT_A2DP_TIMEOUT=45
+   ```
+4. **Dry-run & enable:**
+   ```bash
+   /usr/local/bin/p3s-bt-a2dp-autoconnect.sh --dry-run
+   systemctl --user daemon-reload
+   systemctl --user enable --now p3s-bt-a2dp-autoconnect.service
+   ```
+
+
 
