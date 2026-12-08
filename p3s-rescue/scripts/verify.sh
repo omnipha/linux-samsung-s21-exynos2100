@@ -1926,8 +1926,8 @@ else
 	bad "vmlinux missing exynos_dsim_bl driver symbols"
 fi
 
-# Baseline after v72 ldo2 PASS (#65 Schritt 3): isolate gpb1-0/3 reset GPIOs alongside vdd_ldo2 without cs35l41/cs35l40
-section "PERIC2 HSI2C19 + SND + USB Audio + vdd_ldo2 + gpb1-0/3 (#60/#65 v73; no cs35l41)"
+# Baseline after v73 gpb1 PASS (#65 Schritt 4): dual cs35l40@40/@41 on hsi2c_19 with vdd_ldo2 (0x03) + vbat
+section "PERIC2 HSI2C19 + SND + USB Audio + vdd_ldo2 + cs35l40@40/@41 (#60/#65 v74)"
 for sym in CONFIG_SOUND CONFIG_SND CONFIG_SND_SOC CONFIG_SND_SOC_CS35L41_I2C CONFIG_SND_USB CONFIG_SND_USB_AUDIO CONFIG_SND_HWDEP CONFIG_SND_RAWMIDI; do
 	require_cfg "${sym#CONFIG_}" y
 done
@@ -1937,10 +1937,10 @@ if grep -q 'pinctrl6 = "/soc@0/pinctrl@11d30000"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'pinctrl@11d30000' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'usi@11f100c0' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'i2c@11f10000' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'cirrus,cs35l41' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'spk-amp-int-pins' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'regulator-amp-r-reset' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'regulator-amp-l-reset' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'spk-amp-int-pins' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'regulator-vbat' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'regulator-amp-r-reset' "${OUTDIR}/verify-dtb.dts" \
+   && ! grep -q 'regulator-amp-l-reset' "${OUTDIR}/verify-dtb.dts" \
    && python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
 import re, sys
 src = open(sys.argv[1]).read()
@@ -1949,17 +1949,21 @@ assert m, "missing vdd_ldo2 node"
 blk = m.group(1)
 assert re.search(r"regulator-initial-mode = <0x0*3>;", blk)
 assert "regulator-always-on;" in blk
-for reg_name in ("amp-r-reset", "amp-l-reset"):
-    rm = re.search(rf'regulator-{reg_name}\s*\{{([^}}]*)\}}', src)
-    assert rm, f"missing regulator-{reg_name}"
-    rblk = rm.group(1)
-    assert "enable-active-high;" in rblk
-    assert "regulator-always-on;" in rblk
+for addr, prefix in (("40", "cs35l40-bot"), ("41", "cs35l40-rcv")):
+    am = re.search(rf'cs35l40@{addr}\s*\{{([^}}]*)\}}', src)
+    assert am, f"missing cs35l40@{addr}"
+    ablk = am.group(1)
+    assert 'compatible = "cirrus,cs35l40";' in ablk
+    assert f'sound-name-prefix = "{prefix}";' in ablk
+    assert "reset-gpios =" in ablk
+    assert "VA-supply =" in ablk
+    assert "VP-supply =" in ablk
+    assert "cirrus,gpio2-output-enable;" in ablk
 PYEOF
 then
-	ok "DTB wires CMU_PERIC2, pinctrl6 (11d30000), usi_19/hsi2c_19 (11f10000), vdd_ldo2 (mode 0x03, always-on), and gpb1-0/3 reset GPIOs (no CS35L41)"
+	ok "DTB wires CMU_PERIC2, pinctrl6 (11d30000), usi_19/hsi2c_19 (11f10000), vdd_ldo2 (0x03), vbat, and cs35l40@40/@41"
 else
-	bad "DTB v73 audio/ldo2/gpb1 baseline mismatch (missing vdd_ldo2/gpb1 reset or unexpected CS35L41 node)"
+	bad "DTB v74 cs35l40@40/@41 or vdd_ldo2 wiring invalid"
 fi
 if git -C "${REPO_DIR}" diff --quiet 2f5a02e60 -- sound/; then
 	ok "sound/ subtree matches unmodified v62 baseline (2f5a02e60)"

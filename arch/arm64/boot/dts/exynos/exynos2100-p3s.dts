@@ -108,27 +108,12 @@
 		regulator-always-on;
 	};
 
-	/* #65 Schritt 3 (v73): isolate gpb1-0/3 CS35L40 reset GPIOs HIGH without cs35l41 DT */
-	amp_r_reset_reg: regulator-amp-r-reset {
+	/* #65 Schritt 4 (v74): speaker amp VP supply (4.2 V) with reset-gpios owned by cs35l40 */
+	vbat: regulator-vbat {
 		compatible = "regulator-fixed";
-		regulator-name = "amp-r-reset";
-		gpio = <&gpb1 0 GPIO_ACTIVE_HIGH>;
-		enable-active-high;
-		vin-supply = <&vdd_ldo2>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&amp_r_reset>;
-		regulator-boot-on;
-		regulator-always-on;
-	};
-
-	amp_l_reset_reg: regulator-amp-l-reset {
-		compatible = "regulator-fixed";
-		regulator-name = "amp-l-reset";
-		gpio = <&gpb1 3 GPIO_ACTIVE_HIGH>;
-		enable-active-high;
-		vin-supply = <&vdd_ldo2>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&amp_l_reset>;
+		regulator-name = "VBAT";
+		regulator-min-microvolt = <4200000>;
+		regulator-max-microvolt = <4200000>;
 		regulator-boot-on;
 		regulator-always-on;
 	};
@@ -580,6 +565,13 @@
 		samsung,pin-function = <1>;
 		samsung,pin-pud = <0>;
 	};
+
+	spk_amp_int: spk-amp-int-pins {
+		samsung,pins = "gpm16-0";
+		samsung,pin-function = <15>;
+		samsung,pin-pud = <0>;
+		samsung,pin-drv = <0>;
+	};
 };
 
 &pinctrl_cmgpeint {
@@ -643,7 +635,7 @@
 	status = "okay";
 };
 
-/* PERIC2 USI19 / HSI2C19 (#60 Schritt 1a): bus isolation without CS35L41/ALSA */
+/* PERIC2 USI19 / HSI2C19 (#65 Schritt 4 v74): dual cs35l40@40/@41 I2C probe */
 &usi_19 {
 	status = "okay";
 };
@@ -651,8 +643,50 @@
 &hsi2c_19 {
 	clock-frequency = <400000>;
 	pinctrl-names = "default";
-	pinctrl-0 = <&hsi2c_19_bus>;
+	pinctrl-0 = <&hsi2c_19_bus &spk_amp_int>;
 	status = "okay";
+
+	cs35l40@40 {
+		compatible = "cirrus,cs35l40";
+		reg = <0x40>;
+		interrupt-parent = <&gpm16>;
+		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&amp_r_reset>;
+		reset-gpios = <&gpb1 0 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&vdd_ldo2>;
+		VP-supply = <&vbat>;
+		sound-name-prefix = "cs35l40-bot";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+		#sound-dai-cells = <1>;
+	};
+
+	cs35l40@41 {
+		compatible = "cirrus,cs35l40";
+		reg = <0x41>;
+		interrupt-parent = <&gpm16>;
+		interrupts = <0 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&amp_l_reset>;
+		reset-gpios = <&gpb1 3 GPIO_ACTIVE_HIGH>;
+		VA-supply = <&vdd_ldo2>;
+		VP-supply = <&vbat>;
+		sound-name-prefix = "cs35l40-rcv";
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <15>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <4>;
+		cirrus,gpio2-output-enable;
+		#sound-dai-cells = <1>;
+	};
 };
 
 /* Voltages are kept as programmed by OTP / bootloader */
