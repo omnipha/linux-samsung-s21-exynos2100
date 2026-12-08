@@ -1214,6 +1214,17 @@
 			};
 		};
 
+		pd_aud: power-domain@15861880 {
+			compatible = "samsung,exynos2100-pd";
+			reg = <0x15861880 0x20>,
+			      <0x18c00000 0x8000>,
+			      <0x18c10000 0x1000>;
+			reg-names = "pmu", "cmu", "sysreg";
+			samsung,tzpc-addr = <0x18d10204>;
+			samsung,always-on;
+			#power-domain-cells = <0>;
+		};
+
 		pd_dpub: power-domain@15862000 {
 			compatible = "samsung,exynos2100-pd";
 			reg = <0x15862000 0x20>;
@@ -1322,9 +1333,8 @@
 		};
 
 		/*
-		 * Kept disabled until pd_aud and CMU_AUD infrastructure gate
-		 * protections are wired; v75 showed clk_disable_unused() hangs
-		 * at late_initcall_sync when cmu_aud probes on active BLK_AUD.
+		 * Protected by pd_aud attachment (power-on before MMIO access)
+		 * and CLK_IGNORE_UNUSED on active BLK_AUD/CMU_TOP AUD clocks.
 		 */
 		cmu_aud: clock-controller@18c00000 {
 			compatible = "samsung,exynos2100-cmu-aud";
@@ -1334,7 +1344,7 @@
 				 <&cmu_top CLK_DOUT_CMU_AUD_CPU>,
 				 <&oscclk>;
 			clock-names = "bus", "cpu", "oscclk";
-			status = "disabled";
+			power-domains = <&pd_aud>;
 		};
 
 		cmu_dpuf0: clock-controller@19c00000 {

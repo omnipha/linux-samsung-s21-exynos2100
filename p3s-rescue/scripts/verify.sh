@@ -2012,41 +2012,81 @@ else
 	bad "s2mps2x-acpm-regulator opmode 0x03 check failed"
 fi
 
-section "CMU_AUD driver + disabled DT node (#66 v78)"
+section "CMU_AUD protected activation + pd_aud (#66 v79)"
 if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
 import re, sys
 dts = open(sys.argv[1]).read()
-m = re.search(r"clock-controller@18c00000\s*\{(.*?)\n\t\t\};", dts, re.S)
-assert m, "missing clock-controller@18c00000 node"
-node = m.group(1)
-assert 'compatible = "samsung,exynos2100-cmu-aud"' in node
-assert 'clock-names = "bus", "cpu", "oscclk"' in node
-assert 'status = "disabled"' in node
-for forbidden in ("power-domain@15861880", "sysmmu@18d50000", "aud-i2s0-bus", "aud-i2s2-bus"):
-    assert forbidden not in dts, f"unexpected v76/v77 node {forbidden}"
+mpd = re.search(r"power-domain@15861880\s*\{(.*?)\n\t\t\};", dts, re.S)
+assert mpd, "missing power-domain@15861880 node"
+pd_node = mpd.group(1)
+assert 'compatible = "samsung,exynos2100-pd"' in pd_node
+assert 'reg-names = "pmu", "cmu", "sysreg"' in pd_node
+assert 'samsung,tzpc-addr = <0x18d10204>' in pd_node
+assert 'samsung,always-on;' in pd_node
+assert 'status = "disabled"' not in pd_node
+
+mcmu = re.search(r"clock-controller@18c00000\s*\{(.*?)\n\t\t\};", dts, re.S)
+assert mcmu, "missing clock-controller@18c00000 node"
+cmu_node = mcmu.group(1)
+assert 'compatible = "samsung,exynos2100-cmu-aud"' in cmu_node
+assert 'clock-names = "bus", "cpu", "oscclk"' in cmu_node
+assert 'power-domains = <' in cmu_node
+assert 'status = "disabled"' not in cmu_node
+
+for forbidden in ("sysmmu@18d50000", "aud-i2s0-bus", "aud-i2s2-bus"):
+    assert forbidden not in dts, f"unexpected v77 node {forbidden}"
 PYEOF
 then
-	ok "DTB has disabled cmu_aud@18c00000 and excludes v76/v77 pd_aud/sysmmu/aud-i2s nodes"
+	ok "DTB enables pd_aud@15861880 and cmu_aud@18c00000 (power-domains = <&pd_aud>), excludes v77 nodes"
 else
-	bad "DTB cmu_aud disabled check failed"
+	bad "DTB pd_aud/cmu_aud v79 wiring check failed"
 fi
-if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
+if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" "${REPO_DIR}/drivers/pmdomain/samsung/exynos-pm-domains.c" <<'PYEOF'
 import re, sys
-src = open(sys.argv[1]).read()
-m = re.search(r"/\* ---- CMU_AUD \(0x18c00000\).*?aud_cmu_info\b", src, re.S)
+clk_src = open(sys.argv[1]).read()
+pd_src = open(sys.argv[2]).read()
+
+m = re.search(r"/\* ---- CMU_AUD \(0x18c00000\).*?aud_cmu_info\b", clk_src, re.S)
 assert m, "missing CMU_AUD block"
 aud_src = m.group(0)
 assert "CLK_IS_CRITICAL" not in aud_src, "CLK_IS_CRITICAL forbidden in CMU_AUD"
+
+gm = re.search(r"aud_gate_clks\[\].*?=\s*\{(.*?)\n\};", aud_src, re.S)
+assert gm, "missing aud_gate_clks"
+gates = re.findall(r"GATE\((CLK_GOUT_AUD_\w+),.*?\)\s*,", gm.group(1), re.S)
+assert len(gates) == 69, f"expected 69 aud_gate_clks, got {len(gates)}"
+for g in re.finditer(r"GATE\((CLK_GOUT_AUD_\w+),.*?\)\s*,", gm.group(1), re.S):
+    assert "CLK_IGNORE_UNUSED" in g.group(0), f"{g.group(1)} missing CLK_IGNORE_UNUSED"
+
 for sym in ("CLK_GOUT_CMU_AUD_CPU", "CLK_GOUT_CMU_AUD_BUS"):
-    tm = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
+    tm = re.search(rf"GATE\({sym}\b.*?\)\s*,", clk_src, re.S)
     assert tm and "CLK_IS_CRITICAL" not in tm.group(0), f"bad {sym}"
     assert "CLK_IGNORE_UNUSED" in tm.group(0), f"{sym} must keep CLK_IGNORE_UNUSED"
-assert "aud_cmu_info" in src and "samsung,exynos2100-cmu-aud" in src
+
+pm = re.search(r"exynos2100_cmu_probe\(.*?\n\}", clk_src, re.S)
+assert pm, "missing exynos2100_cmu_probe"
+pbody = pm.group(0)
+assert pbody.index("info == &aud_cmu_info") < pbody.index("exynos_arm64_register_cmu")
+assert "dev->pm_domain" in pbody
+assert "pm_runtime_resume_and_get" in pbody
+assert 'devm_clk_get_enabled(dev, "cpu")' in pbody
+assert "aud_cmu_info" in clk_src and "samsung,exynos2100-cmu-aud" in clk_src
+
+assert "GENPD_FLAG_ALWAYS_ON" in pd_src
+assert "cmu_saved" in pd_src
+pd_probe = re.search(r"exynos_pd_probe\(.*?\n\}", pd_src, re.S)
+assert pd_probe and "exynos_pd_cycle" not in pd_probe.group(0), "no auto power-cycle in exynos_pd_probe"
 PYEOF
 then
-	ok "CMU_AUD driver compiled in with CMU_TOP AUD CLK_IGNORE_UNUSED isolation"
+	ok "CMU_AUD + pd_aud drivers enforce pre-MMIO power-on and CLK_IGNORE_UNUSED protection (no CLK_IS_CRITICAL)"
 else
-	bad "CMU_AUD driver source check failed"
+	bad "CMU_AUD / pd_aud driver protection check failed"
+fi
+if grep -q "exynos_pd_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "exynos2100_cmu_probe" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes exynos_pd_probe and exynos2100_cmu_probe"
+else
+	bad "vmlinux missing exynos_pd_probe or exynos2100_cmu_probe"
 fi
 
 section "S2MPS23 PMIC power key via ACPM + VGPIO (#62)"

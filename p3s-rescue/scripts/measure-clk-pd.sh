@@ -126,6 +126,7 @@ for dev_name in \
 	11d00000.clock-controller \
 	10a00000.clock-controller \
 	18400000.clock-controller \
+	18c00000.clock-controller \
 	19c00000.clock-controller \
 	19e00000.clock-controller \
 	105600c0.usi/10560000.i2c \
@@ -139,6 +140,7 @@ for dev_name in \
 	11040000.pinctrl \
 	11d30000.pinctrl \
 	15900000.mailbox \
+	15861880.power-domain \
 	15862000.power-domain \
 	15862080.power-domain \
 	15862100.power-domain \
@@ -195,7 +197,7 @@ for phy_dev in /sys/class/phy/*; do
 	printf '%s: rpm_status=%s rpm_ctrl=%s\n' "${phy_dev##*/}" "$rst" "$rctl"
 done
 if command -v dmesg >/dev/null 2>&1; then
-	{ dmesg 2>/dev/null || $SUDO dmesg 2>/dev/null || true; } | grep -E 'clk:|genpd:|exynos-pd|10c00000\.phy|10e00000\.usb|15862480\.power-domain|15862300\.power-domain|15862000\.power-domain|15862080\.power-domain|15862100\.power-domain|10700000\.clock-controller|18400000\.clock-controller|18500000\.gpu|19c00000\.clock-controller|19e00000\.clock-controller|10430000\.pinctrl|10730000\.pinctrl|11040000\.pinctrl|simple-framebuffer|chosen:framebuffer' | tail -n 40 || true
+	{ dmesg 2>/dev/null || $SUDO dmesg 2>/dev/null || true; } | grep -E 'clk:|genpd:|exynos-pd|10c00000\.phy|10e00000\.usb|15861880\.power-domain|15862480\.power-domain|15862300\.power-domain|15862000\.power-domain|15862080\.power-domain|15862100\.power-domain|10700000\.clock-controller|18400000\.clock-controller|18c00000\.clock-controller|18500000\.gpu|19c00000\.clock-controller|19e00000\.clock-controller|10430000\.pinctrl|10730000\.pinctrl|11040000\.pinctrl|simple-framebuffer|chosen:framebuffer' | tail -n 40 || true
 fi
 EOF
 )
@@ -494,13 +496,86 @@ mark(
     "3/3 (peric0, peric1, hsi1 drv=samsung-pinctrl dt_clks=yes)",
 )
 
-# 7. Per-CMU sorted list of hw=Y gates matches reference (allowing known post-v54 opt-in/BT/PERIC2 consumer gates)
+# 7. Per-CMU sorted list of hw=Y gates matches reference (allowing known post-v54 opt-in/BT/PERIC2/AUD consumer & protected gates)
 allowed_extra_hw_y = {
     "cmu": {
+        "gout_cmu_aud_bus",
+        "gout_cmu_aud_cpu",
         "gout_cmu_peric1_ip0",
         "gout_cmu_peric2_bus",
         "gout_cmu_peric2_ip0",
         "gout_cmu_peric2_ip1",
+    },
+    "aud": {
+        "gout_aud_cmu_pclk",
+        "gout_aud_rstnsync_oscclk",
+        "gout_aud_lhm_axi_p",
+        "gout_aud_rstnsync_busp",
+        "gout_aud_rstnsync_busd",
+        "gout_aud_vts_dmic0",
+        "gout_aud_vts_dmic1",
+        "gout_aud_abox_aclk",
+        "gout_aud_abox_aclk_irq",
+        "gout_aud_abox_bclk_cnt",
+        "gout_aud_abox_bclk_dsif",
+        "gout_aud_abox_bclk_uaif0",
+        "gout_aud_abox_bclk_uaif1",
+        "gout_aud_abox_bclk_uaif2",
+        "gout_aud_abox_bclk_uaif3",
+        "gout_aud_abox_bclk_uaif4",
+        "gout_aud_abox_bclk_uaif5",
+        "gout_aud_abox_bclk_uaif6",
+        "gout_aud_abox_cclk_asb",
+        "gout_aud_abox_cclk_ca32",
+        "gout_aud_abox_cclk_dap",
+        "gout_aud_abox_sclk",
+        "gout_aud_ad_apb_smmu_pclkm",
+        "gout_aud_ad_apb_smmu_ns1_pclkm",
+        "gout_aud_ad_apb_smmu_s_pclkm",
+        "gout_aud_lhs_axi_d",
+        "gout_aud_peri_axi_asb_aclkm",
+        "gout_aud_peri_axi_asb_pclk",
+        "gout_aud_ppmu_aclk",
+        "gout_aud_ppmu_pclk",
+        "gout_aud_rstnsync_cnt",
+        "gout_aud_rstnsync_cpu0_sw_reset",
+        "gout_aud_rstnsync_cpu1_sw_reset",
+        "gout_aud_rstnsync_cpu_aclk",
+        "gout_aud_rstnsync_cpu_clkin",
+        "gout_aud_rstnsync_cpu_pclkdbg",
+        "gout_aud_rstnsync_dsif",
+        "gout_aud_rstnsync_sclk",
+        "gout_aud_rstnsync_uaif0",
+        "gout_aud_rstnsync_uaif1",
+        "gout_aud_rstnsync_uaif2",
+        "gout_aud_rstnsync_uaif3",
+        "gout_aud_rstnsync_uaif4",
+        "gout_aud_rstnsync_uaif5",
+        "gout_aud_rstnsync_uaif6",
+        "gout_aud_sysmmu_clk_s1",
+        "gout_aud_sysmmu_clk_s2",
+        "gout_aud_sysreg_pclk",
+        "gout_aud_vgen_lite_clk",
+        "gout_aud_wdt_pclk",
+        "gout_aud_hsi0_bus",
+        "gout_aud_hsi0_usb31drd",
+        "gout_aud_abox_pcmc_clk",
+        "gout_aud_abox_xclk",
+        "gout_aud_axi_us_32to128_aclk",
+        "gout_aud_baaw_d_audvts_pclk",
+        "gout_aud_d_tzpc_pclk",
+        "gout_aud_abox_c2a1_clk",
+        "gout_aud_abox_c2a0_clk",
+        "gout_aud_lhm_axi_d_hsi0aud",
+        "gout_aud_lhs_axi_d_audhsi0",
+        "gout_aud_lhs_axi_d_audvts",
+        "gout_aud_mailbox0_pclk",
+        "gout_aud_mailbox1_pclk",
+        "gout_aud_mailbox2_pclk",
+        "gout_aud_mailbox3_pclk",
+        "gout_aud_rstnsync_pcmc",
+        "gout_aud_trex_clk",
+        "gout_aud_trex_pclk",
     },
     "g3d": {"gout_g3d_gpu_clk", "gout_g3d_gpu_clk_coregroup", "gout_g3d_gpu_clk_stacks"},
     "peric1": {

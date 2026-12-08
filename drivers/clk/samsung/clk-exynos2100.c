@@ -5,11 +5,13 @@
  * Register offsets and Q-channel controls from Samsung cal-if/exynos2100.
  */
 
+#include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/io.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/pm_runtime.h>
 
 #include <dt-bindings/clock/samsung,exynos2100-cmu.h>
 
@@ -2307,7 +2309,11 @@ static const struct samsung_div_clock aud_div_clks[] __initconst = {
 };
 
 static const struct samsung_gate_clock aud_gate_clks[] __initconst = {
-	/* Keep CMU_AUD APB/reset-sync clocks untouched by unused cleanup dynamically. */
+	/*
+	 * All 69 CMU_AUD gates are left enabled by sboot (0x00200000) under active
+	 * BLK_AUD; protect them from clk_disable_unused() with CLK_IGNORE_UNUSED
+	 * so dynamic consumer gating remains intact.
+	 */
 	GATE(CLK_GOUT_AUD_CMU_PCLK, "gout_aud_cmu_pclk", "mout_aud_bus",
 	     CLK_CON_GAT_AUD_CMU_AUD_PCLK, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_OSCCLK, "gout_aud_rstnsync_oscclk",
@@ -2323,162 +2329,185 @@ static const struct samsung_gate_clock aud_gate_clks[] __initconst = {
 	     CLK_IGNORE_UNUSED, 0),
 
 	GATE(CLK_GOUT_AUD_VTS_DMIC0, "gout_aud_vts_dmic0", "mout_aud0_pll",
-	     CLK_CON_GAT_GATE_CLKAUD_VTS_DMIC0, 21, 0, 0),
+	     CLK_CON_GAT_GATE_CLKAUD_VTS_DMIC0, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_VTS_DMIC1, "gout_aud_vts_dmic1", "dout_aud_dmic1",
-	     CLK_CON_GAT_CLKAUD_VTS_DMIC1, 21, CLK_SET_RATE_PARENT, 0),
+	     CLK_CON_GAT_CLKAUD_VTS_DMIC1, 21,
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_ACLK, "gout_aud_abox_aclk", "mout_aud_bus",
-	     CLK_CON_GAT_ABOX_ACLK, 21, 0, 0),
+	     CLK_CON_GAT_ABOX_ACLK, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_ACLK_IRQ, "gout_aud_abox_aclk_irq",
-	     "mout_aud_bus", CLK_CON_GAT_ABOX_ACLK_IRQ, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_ABOX_ACLK_IRQ, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_BCLK_CNT, "gout_aud_abox_bclk_cnt",
 	     "dout_aud_cnt", CLK_CON_GAT_ABOX_BCLK_CNT, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_BCLK_DSIF, "gout_aud_abox_bclk_dsif",
 	     "mout_aud_dsif", CLK_CON_GAT_ABOX_BCLK_DSIF, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_BCLK_UAIF0, "gout_aud_abox_bclk_uaif0",
 	     "dout_aud_uaif0", CLK_CON_GAT_ABOX_BCLK_UAIF0, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_BCLK_UAIF1, "gout_aud_abox_bclk_uaif1",
 	     "dout_aud_uaif1", CLK_CON_GAT_ABOX_BCLK_UAIF1, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_BCLK_UAIF2, "gout_aud_abox_bclk_uaif2",
 	     "dout_aud_uaif2", CLK_CON_GAT_ABOX_BCLK_UAIF2, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_BCLK_UAIF3, "gout_aud_abox_bclk_uaif3",
 	     "dout_aud_uaif3", CLK_CON_GAT_ABOX_BCLK_UAIF3, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_BCLK_UAIF4, "gout_aud_abox_bclk_uaif4",
 	     "dout_aud_uaif4", CLK_CON_GAT_ABOX_BCLK_UAIF4, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_BCLK_UAIF5, "gout_aud_abox_bclk_uaif5",
 	     "dout_aud_uaif5", CLK_CON_GAT_ABOX_BCLK_UAIF5, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_BCLK_UAIF6, "gout_aud_abox_bclk_uaif6",
 	     "dout_aud_uaif6", CLK_CON_GAT_ABOX_BCLK_UAIF6, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_CCLK_ASB, "gout_aud_abox_cclk_asb",
 	     "dout_aud_cpu_aclk", CLK_CON_GAT_ABOX_CCLK_ASB, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_CCLK_CA32, "gout_aud_abox_cclk_ca32",
 	     "mout_aud_cpu", CLK_CON_GAT_ABOX_CCLK_CA32, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_CCLK_DAP, "gout_aud_abox_cclk_dap",
 	     "dout_aud_cpu_pclkdbg", CLK_CON_GAT_ABOX_CCLK_DAP, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_SCLK, "gout_aud_abox_sclk", "dout_aud_sclk",
-	     CLK_CON_GAT_ABOX_SCLK, 21, CLK_SET_RATE_PARENT, 0),
+	     CLK_CON_GAT_ABOX_SCLK, 21,
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_AD_APB_SMMU_PCLKM, "gout_aud_ad_apb_smmu_pclkm",
-	     "mout_aud_bus", CLK_CON_GAT_AD_APB_SMMU_AUD_PCLKM, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_AD_APB_SMMU_AUD_PCLKM, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_AD_APB_SMMU_NS1_PCLKM,
 	     "gout_aud_ad_apb_smmu_ns1_pclkm", "mout_aud_bus",
-	     CLK_CON_GAT_AD_APB_SMMU_AUD_NS1_PCLKM, 21, 0, 0),
+	     CLK_CON_GAT_AD_APB_SMMU_AUD_NS1_PCLKM, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_AD_APB_SMMU_S_PCLKM, "gout_aud_ad_apb_smmu_s_pclkm",
-	     "mout_aud_bus", CLK_CON_GAT_AD_APB_SMMU_AUD_S_PCLKM, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_AD_APB_SMMU_AUD_S_PCLKM, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_LHS_AXI_D, "gout_aud_lhs_axi_d", "mout_aud_bus",
-	     CLK_CON_GAT_LHS_AXI_D_AUD_I_CLK, 21, 0, 0),
+	     CLK_CON_GAT_LHS_AXI_D_AUD_I_CLK, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_PERI_AXI_ASB_ACLKM, "gout_aud_peri_axi_asb_aclkm",
-	     "mout_aud_bus", CLK_CON_GAT_PERI_AXI_ASB_ACLKM, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_PERI_AXI_ASB_ACLKM, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_PERI_AXI_ASB_PCLK, "gout_aud_peri_axi_asb_pclk",
-	     "mout_aud_bus", CLK_CON_GAT_PERI_AXI_ASB_PCLK, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_PERI_AXI_ASB_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_PPMU_ACLK, "gout_aud_ppmu_aclk", "mout_aud_bus",
-	     CLK_CON_GAT_PPMU_AUD_ACLK, 21, 0, 0),
+	     CLK_CON_GAT_PPMU_AUD_ACLK, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_PPMU_PCLK, "gout_aud_ppmu_pclk", "mout_aud_bus",
-	     CLK_CON_GAT_PPMU_AUD_PCLK, 21, 0, 0),
+	     CLK_CON_GAT_PPMU_AUD_PCLK, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_CNT, "gout_aud_rstnsync_cnt",
 	     "dout_aud_cnt", CLK_CON_GAT_RSTNSYNC_CLK_AUD_CNT, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_CPU0_SW_RESET,
 	     "gout_aud_rstnsync_cpu0_sw_reset", "mout_aud_cpu",
-	     CLK_CON_GAT_RSTNSYNC_CLK_AUD_CPU0_SW_RESET, 21, 0, 0),
+	     CLK_CON_GAT_RSTNSYNC_CLK_AUD_CPU0_SW_RESET, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_CPU1_SW_RESET,
 	     "gout_aud_rstnsync_cpu1_sw_reset", "mout_aud_cpu",
-	     CLK_CON_GAT_RSTNSYNC_CLK_AUD_CPU1_SW_RESET, 21, 0, 0),
+	     CLK_CON_GAT_RSTNSYNC_CLK_AUD_CPU1_SW_RESET, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_CPU_ACLK, "gout_aud_rstnsync_cpu_aclk",
 	     "dout_aud_cpu_aclk", CLK_CON_GAT_RSTNSYNC_CLK_AUD_CPU_ACLK, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_CPU_CLKIN, "gout_aud_rstnsync_cpu_clkin",
-	     "mout_aud_cpu", CLK_CON_GAT_RSTNSYNC_CLK_AUD_CPU_CLKIN, 21, 0, 0),
+	     "mout_aud_cpu", CLK_CON_GAT_RSTNSYNC_CLK_AUD_CPU_CLKIN, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_CPU_PCLKDBG, "gout_aud_rstnsync_cpu_pclkdbg",
 	     "dout_aud_cpu_pclkdbg", CLK_CON_GAT_RSTNSYNC_CLK_AUD_CPU_PCLKDBG,
-	     21, CLK_SET_RATE_PARENT, 0),
+	     21, CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_DSIF, "gout_aud_rstnsync_dsif",
 	     "mout_aud_dsif", CLK_CON_GAT_RSTNSYNC_CLK_AUD_DSIF, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_SCLK, "gout_aud_rstnsync_sclk",
 	     "dout_aud_sclk", CLK_CON_GAT_RSTNSYNC_CLK_AUD_SCLK, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_UAIF0, "gout_aud_rstnsync_uaif0",
 	     "dout_aud_uaif0", CLK_CON_GAT_RSTNSYNC_CLK_AUD_UAIF0, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_UAIF1, "gout_aud_rstnsync_uaif1",
 	     "dout_aud_uaif1", CLK_CON_GAT_RSTNSYNC_CLK_AUD_UAIF1, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_UAIF2, "gout_aud_rstnsync_uaif2",
 	     "dout_aud_uaif2", CLK_CON_GAT_RSTNSYNC_CLK_AUD_UAIF2, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_UAIF3, "gout_aud_rstnsync_uaif3",
 	     "dout_aud_uaif3", CLK_CON_GAT_RSTNSYNC_CLK_AUD_UAIF3, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_UAIF4, "gout_aud_rstnsync_uaif4",
 	     "dout_aud_uaif4", CLK_CON_GAT_RSTNSYNC_CLK_AUD_UAIF4, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_UAIF5, "gout_aud_rstnsync_uaif5",
 	     "dout_aud_uaif5", CLK_CON_GAT_RSTNSYNC_CLK_AUD_UAIF5, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_UAIF6, "gout_aud_rstnsync_uaif6",
 	     "dout_aud_uaif6", CLK_CON_GAT_RSTNSYNC_CLK_AUD_UAIF6, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_SMMU_CLK_S1, "gout_aud_sysmmu_clk_s1", "mout_aud_bus",
-	     CLK_CON_GAT_SMMU_AUD_CLK_S1, 21, 0, 0),
+	     CLK_CON_GAT_SMMU_AUD_CLK_S1, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_SMMU_CLK_S2, "gout_aud_sysmmu_clk_s2", "mout_aud_bus",
-	     CLK_CON_GAT_SMMU_AUD_CLK_S2, 21, 0, 0),
+	     CLK_CON_GAT_SMMU_AUD_CLK_S2, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_SYSREG_PCLK, "gout_aud_sysreg_pclk", "mout_aud_bus",
-	     CLK_CON_GAT_SYSREG_AUD_PCLK, 21, 0, 0),
+	     CLK_CON_GAT_SYSREG_AUD_PCLK, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_VGEN_LITE_CLK, "gout_aud_vgen_lite_clk",
-	     "dout_aud_busp", CLK_CON_GAT_VGEN_LITE_AUD_CLK, 21, 0, 0),
+	     "dout_aud_busp", CLK_CON_GAT_VGEN_LITE_AUD_CLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_WDT_PCLK, "gout_aud_wdt_pclk", "mout_aud_bus",
-	     CLK_CON_GAT_WDT_AUD_PCLK, 21, 0, 0),
+	     CLK_CON_GAT_WDT_AUD_PCLK, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_HSI0_BUS, "gout_aud_hsi0_bus", "mout_aud0_pll",
-	     CLK_CON_GAT_GATE_CLKAUD_HSI0_BUS, 21, 0, 0),
+	     CLK_CON_GAT_GATE_CLKAUD_HSI0_BUS, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_HSI0_USB31DRD, "gout_aud_hsi0_usb31drd",
-	     "mout_aud0_pll", CLK_CON_GAT_GATE_CLKAUD_HSI0_USB31DRD, 21, 0, 0),
+	     "mout_aud0_pll", CLK_CON_GAT_GATE_CLKAUD_HSI0_USB31DRD, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_PCMC_CLK, "gout_aud_abox_pcmc_clk",
 	     "mout_aud_pcmc", CLK_CON_GAT_ABOX_PCMC_CLK, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_XCLK, "gout_aud_abox_xclk", "mout_aud_bus",
-	     CLK_CON_GAT_ABOX_XCLK, 21, 0, 0),
+	     CLK_CON_GAT_ABOX_XCLK, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_AXI_US_32TO128_ACLK, "gout_aud_axi_us_32to128_aclk",
-	     "mout_aud_bus", CLK_CON_GAT_AXI_US_32TO128_ACLK, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_AXI_US_32TO128_ACLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_BAAW_D_AUDVTS_PCLK, "gout_aud_baaw_d_audvts_pclk",
-	     "dout_aud_busp", CLK_CON_GAT_BAAW_D_AUDVTS_I_PCLK, 21, 0, 0),
+	     "dout_aud_busp", CLK_CON_GAT_BAAW_D_AUDVTS_I_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_D_TZPC_PCLK, "gout_aud_d_tzpc_pclk", "dout_aud_busp",
-	     CLK_CON_GAT_D_TZPC_AUD_PCLK, 21, 0, 0),
+	     CLK_CON_GAT_D_TZPC_AUD_PCLK, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_C2A1_CLK, "gout_aud_abox_c2a1_clk",
-	     "mout_aud_bus", CLK_CON_GAT_ABOX_C2A1_CLK, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_ABOX_C2A1_CLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_ABOX_C2A0_CLK, "gout_aud_abox_c2a0_clk",
-	     "mout_aud_bus", CLK_CON_GAT_ABOX_C2A0_CLK, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_ABOX_C2A0_CLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_LHM_AXI_D_HSI0AUD, "gout_aud_lhm_axi_d_hsi0aud",
-	     "mout_aud_bus", CLK_CON_GAT_LHM_AXI_D_HSI0AUD_I_CLK, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_LHM_AXI_D_HSI0AUD_I_CLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_LHS_AXI_D_AUDHSI0, "gout_aud_lhs_axi_d_audhsi0",
-	     "mout_aud_bus", CLK_CON_GAT_LHS_AXI_D_AUDHSI0_I_CLK, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_LHS_AXI_D_AUDHSI0_I_CLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_LHS_AXI_D_AUDVTS, "gout_aud_lhs_axi_d_audvts",
-	     "mout_aud_bus", CLK_CON_GAT_LHS_AXI_D_AUDVTS_I_CLK, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_LHS_AXI_D_AUDVTS_I_CLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_MAILBOX0_PCLK, "gout_aud_mailbox0_pclk",
-	     "mout_aud_bus", CLK_CON_GAT_MAILBOX_AUD0_PCLK, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_MAILBOX_AUD0_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_MAILBOX1_PCLK, "gout_aud_mailbox1_pclk",
-	     "mout_aud_bus", CLK_CON_GAT_MAILBOX_AUD1_PCLK, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_MAILBOX_AUD1_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_MAILBOX2_PCLK, "gout_aud_mailbox2_pclk",
-	     "mout_aud_bus", CLK_CON_GAT_MAILBOX_AUD2_PCLK, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_MAILBOX_AUD2_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_MAILBOX3_PCLK, "gout_aud_mailbox3_pclk",
-	     "mout_aud_bus", CLK_CON_GAT_MAILBOX_AUD3_PCLK, 21, 0, 0),
+	     "mout_aud_bus", CLK_CON_GAT_MAILBOX_AUD3_PCLK, 21,
+	     CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_RSTNSYNC_PCMC, "gout_aud_rstnsync_pcmc",
 	     "mout_aud_pcmc", CLK_CON_GAT_RSTNSYNC_CLK_AUD_PCMC, 21,
-	     CLK_SET_RATE_PARENT, 0),
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_TREX_CLK, "gout_aud_trex_clk", "mout_aud_bus",
-	     CLK_CON_GAT_TREX_AUD_CLK, 21, 0, 0),
+	     CLK_CON_GAT_TREX_AUD_CLK, 21, CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_AUD_TREX_PCLK, "gout_aud_trex_pclk", "dout_aud_busp",
-	     CLK_CON_GAT_TREX_AUD_PCLK, 21, 0, 0),
+	     CLK_CON_GAT_TREX_AUD_PCLK, 21, CLK_IGNORE_UNUSED, 0),
 };
 
 #define AUD_NR_CLKS		(CLK_GOUT_AUD_TREX_PCLK + 1)
@@ -2527,6 +2556,35 @@ static int __init exynos2100_cmu_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 
 	info = of_device_get_match_data(dev);
+	if (info == &aud_cmu_info) {
+		struct clk *cpu_clk;
+		int ret;
+
+		/*
+		 * Ensure pd_aud is attached and powered on, and keep the CMU_TOP
+		 * CPU feed active before any MMIO access to CMU_AUD (0x18c00000).
+		 */
+		if (!dev->pm_domain)
+			return dev_err_probe(dev, -ENODEV,
+					     "pd_aud power-domain required before CMU_AUD MMIO\n");
+
+		pm_runtime_enable(dev);
+		ret = pm_runtime_resume_and_get(dev);
+		if (ret < 0) {
+			pm_runtime_disable(dev);
+			return dev_err_probe(dev, ret,
+					     "failed to power on pd_aud for CMU_AUD\n");
+		}
+
+		cpu_clk = devm_clk_get_enabled(dev, "cpu");
+		if (IS_ERR(cpu_clk)) {
+			pm_runtime_put_sync(dev);
+			pm_runtime_disable(dev);
+			return dev_err_probe(dev, PTR_ERR(cpu_clk),
+					     "failed to enable CMU_AUD cpu clock\n");
+		}
+	}
+
 	exynos_arm64_register_cmu(dev, dev->of_node, info);
 
 	if (info == &peric0_cmu_info)
