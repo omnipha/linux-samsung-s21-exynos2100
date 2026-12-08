@@ -29,6 +29,8 @@ section() { echo; echo "### $*"; }
 
 section "rootfs builder scripts & userdata identification"
 for f in "${RESCUE_DIR}/scripts/build-rootfs.sh" \
+         "${RESCUE_DIR}/scripts/p3s-phosh-session" \
+         "${RESCUE_DIR}/scripts/deploy-omnipha.sh" \
          "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gadget-init" \
          "${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata"; do
     if [ -x "${f}" ]; then ok "executable: ${f##*/}"; else bad "missing/not executable: ${f}"; fi
@@ -59,6 +61,51 @@ else
     bad "p3s-find-userdata failed to require GPT PARTUUID"
 fi
 rm -rf "${UD_SIM}"
+
+OM_SIM=$(mktemp -d)
+mkdir -p "${OM_SIM}/dri" "${OM_SIM}/bin" "${OM_SIM}/run" "${OM_SIM}/sysd" \
+         "${OM_SIM}/omnipha/bin" "${OM_SIM}/omnipha/share" "${OM_SIM}/omnipha/lib/aarch64-linux-gnu" \
+         "${OM_SIM}/omnipha/lib/systemd/user/gnome-session@phosh.target.d"
+: > "${OM_SIM}/dri/card0"
+: > "${OM_SIM}/persist"
+cat <<'EOF' > "${OM_SIM}/bin/mock-phosh-session"
+#!/bin/sh
+printf 'EXEC=debian\nLD_LIBRARY_PATH=%s\nWLR_RENDERER=%s\n' "${LD_LIBRARY_PATH:-}" "${WLR_RENDERER:-}" > "${P3S_TEST_ENV_OUT}"
+EOF
+chmod 0755 "${OM_SIM}/bin/mock-phosh-session"
+cat <<'EOF' > "${OM_SIM}/omnipha/bin/phosh-session"
+#!/bin/sh
+printf 'EXEC=omnipha\nLD_LIBRARY_PATH=%s\nXDG_DATA_DIRS=%s\nWLR_RENDERER=%s\n' \
+    "${LD_LIBRARY_PATH:-}" "${XDG_DATA_DIRS:-}" "${WLR_RENDERER:-}" > "${P3S_TEST_ENV_OUT}"
+EOF
+chmod 0755 "${OM_SIM}/omnipha/bin/phosh-session"
+: > "${OM_SIM}/omnipha/lib/systemd/user/mobi.phosh.Shell.service"
+: > "${OM_SIM}/omnipha/lib/systemd/user/gnome-session@phosh.target.d/session.conf"
+: > "${OM_SIM}/use-omnipha"
+if P3S_DRM_DIR="${OM_SIM}/dri" \
+   P3S_OMNIPHA_FLAG="${OM_SIM}/use-omnipha" P3S_OMNIPHA_ROOT="${OM_SIM}/omnipha" P3S_SYSTEMD_USER_DIR="${OM_SIM}/sysd" \
+   P3S_LOGGER_CMD=true P3S_SYSTEMCTL_CMD=true P3S_DBUS_UPDATE_CMD=true P3S_DMESG_CMD=true \
+   P3S_FORCE_FLAG="${OM_SIM}/run/force" P3S_PERSIST_FORCE_FLAG="${OM_SIM}/persist" P3S_CARD_WAIT_SECS=1 \
+   P3S_TEST_ENV_OUT="${OM_SIM}/omnipha.out" \
+   sh "${RESCUE_DIR}/scripts/p3s-phosh-session" >/dev/null 2>&1 \
+   && grep -q '^EXEC=omnipha$' "${OM_SIM}/omnipha.out" \
+   && grep -q "^LD_LIBRARY_PATH=${OM_SIM}/omnipha/lib/aarch64-linux-gnu$" "${OM_SIM}/omnipha.out" \
+   && grep -q '^WLR_RENDERER=pixman$' "${OM_SIM}/omnipha.out" \
+   && [ -L "${OM_SIM}/sysd/mobi.phosh.Shell.service" ] \
+   && rm -f "${OM_SIM}/use-omnipha" \
+   && P3S_DRM_DIR="${OM_SIM}/dri" P3S_PHOSH_SESSION_CMD="${OM_SIM}/bin/mock-phosh-session" \
+      P3S_OMNIPHA_FLAG="${OM_SIM}/use-omnipha" P3S_OMNIPHA_ROOT="${OM_SIM}/omnipha" P3S_SYSTEMD_USER_DIR="${OM_SIM}/sysd" \
+      P3S_LOGGER_CMD=true P3S_SYSTEMCTL_CMD=true P3S_DBUS_UPDATE_CMD=true P3S_DMESG_CMD=true \
+      P3S_FORCE_FLAG="${OM_SIM}/run/force" P3S_PERSIST_FORCE_FLAG="${OM_SIM}/persist" P3S_CARD_WAIT_SECS=1 \
+      P3S_TEST_ENV_OUT="${OM_SIM}/rollback.out" \
+      sh "${RESCUE_DIR}/scripts/p3s-phosh-session" >/dev/null 2>&1 \
+   && grep -q '^EXEC=debian$' "${OM_SIM}/rollback.out" \
+   && [ ! -e "${OM_SIM}/sysd/mobi.phosh.Shell.service" ]; then
+    ok "p3s-phosh-session switches cleanly to /opt/omnipha when flag set and rolls back when removed"
+else
+    bad "p3s-phosh-session /opt/omnipha flag switch or rollback failed"
+fi
+rm -rf "${OM_SIM}"
 
 section "ext4 image metadata"
 if [ -s "${IMAGE}" ]; then
@@ -208,6 +255,7 @@ EOF
 chmod 0755 "${PH_SIM}/bin/mock-phosh-session"
 if P3S_DRM_DIR="${PH_SIM}/dri" \
    P3S_PHOSH_SESSION_CMD="${PH_SIM}/bin/mock-phosh-session" \
+   P3S_OMNIPHA_FLAG="${PH_SIM}/no-such-flag" \
    P3S_LOGGER_CMD=true P3S_SYSTEMCTL_CMD=true P3S_DBUS_UPDATE_CMD=true P3S_DMESG_CMD=true \
    P3S_FORCE_FLAG="${PH_SIM}/run/force" P3S_PERSIST_FORCE_FLAG="${PH_SIM}/persist" \
    P3S_CARD_WAIT_SECS=1 P3S_TEST_ENV_OUT="${PH_SIM}/env.out" \
@@ -281,6 +329,17 @@ if [ -f "${MNT}/opt/mesa-g78/lib/aarch64-linux-gnu/libgallium-25.0.7.so" ]; then
         ok "/opt/mesa-g78 Mali-G78 driver and EGL vendor JSON installed in rootfs"
     else
         bad "/opt/mesa-g78 missing Mali-G78 string or 50_mesa.json"
+    fi
+fi
+if [ -n "${P3S_OMNIPHA_TREE:-}" ]; then
+    if [ -x "${MNT}/opt/omnipha/bin/phoc" ] \
+       && [ -x "${MNT}/opt/omnipha/libexec/phosh" ] \
+       && [ -x "${MNT}/opt/omnipha/bin/phosh-osk-stevia" ] \
+       && [ -x "${MNT}/opt/omnipha/bin/phosh-session" ] \
+       && [ -f "${MNT}/opt/omnipha/share/glib-2.0/schemas/gschemas.compiled" ]; then
+        ok "optional /opt/omnipha tree staged cleanly in rootfs"
+    else
+        bad "/opt/omnipha tree missing required binaries or compiled schemas despite P3S_OMNIPHA_TREE=${P3S_OMNIPHA_TREE}"
     fi
 fi
 

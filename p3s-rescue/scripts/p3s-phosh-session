@@ -1,0 +1,212 @@
+#!/bin/sh
+# p3s Phosh session launcher: optionally switches to /opt/omnipha (keel, deck,
+# rudder) when /etc/p3s-use-omnipha exists, while using Panfrost GLES2 when
+# healthy or falling back automatically to Pixman/software rendering.
+set -u
+
+DRM_DIR="${P3S_DRM_DIR:-/dev/dri}"
+OMNIPHA_FLAG="${P3S_OMNIPHA_FLAG:-/etc/p3s-use-omnipha}"
+OMNIPHA_ROOT="${P3S_OMNIPHA_ROOT:-/opt/omnipha}"
+OMNIPHA_LIBDIR="${OMNIPHA_ROOT}/lib/aarch64-linux-gnu"
+PHOSH_CMD="${P3S_PHOSH_SESSION_CMD:-phosh-session}"
+LOGGER_CMD="${P3S_LOGGER_CMD:-logger}"
+SYSTEMCTL_CMD="${P3S_SYSTEMCTL_CMD:-systemctl}"
+DBUS_UPDATE_CMD="${P3S_DBUS_UPDATE_CMD:-dbus-update-activation-environment}"
+DMESG_CMD="${P3S_DMESG_CMD:-dmesg}"
+FORCE_FLAG="${P3S_FORCE_FLAG:-/run/p3s-gpu-force-pixman}"
+PERSIST_FLAG="${P3S_PERSIST_FORCE_FLAG:-/etc/p3s-gpu-force-pixman}"
+CARD_WAIT="${P3S_CARD_WAIT_SECS:-5}"
+FAULT_RE="GPU_SHAREABILITY_FAULT|AS_ACTIVE bit stuck|power transition timeout|gpu soft reset timed out|gpu sched timeout|JOB_CONFIG_FAULT|DATA_INVALID_FAULT|Unhandled Page fault"
+
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export XDG_SESSION_TYPE="wayland"
+export XDG_CURRENT_DESKTOP="Phosh:GNOME"
+RUNTIME_SYSTEMD_DIR="${P3S_SYSTEMD_USER_DIR:-${XDG_RUNTIME_DIR}/systemd/user}"
+USE_OMNIPHA=0
+
+sync_omnipha_units() {
+    unit_src="${OMNIPHA_ROOT}/lib/systemd/user"
+    mkdir -p "${RUNTIME_SYSTEMD_DIR}/gnome-session@phosh.target.d" 2>/dev/null || return 0
+    for rel in \
+        mobi.phosh.Shell.service \
+        mobi.phosh.Shell.target \
+        mobi.phosh.OSK.service \
+        mobi.phosh.OSK.target \
+        gnome-session@phosh.target.d/session.conf; do
+        if [ -f "${unit_src}/${rel}" ]; then
+            ln -sf "${unit_src}/${rel}" "${RUNTIME_SYSTEMD_DIR}/${rel}" 2>/dev/null || true
+        fi
+    done
+    "${SYSTEMCTL_CMD}" --user daemon-reload 2>/dev/null || true
+}
+
+cleanup_omnipha_units() {
+    removed=0
+    for rel in \
+        mobi.phosh.Shell.service \
+        mobi.phosh.Shell.target \
+        mobi.phosh.OSK.service \
+        mobi.phosh.OSK.target \
+        gnome-session@phosh.target.d/session.conf; do
+        dst="${RUNTIME_SYSTEMD_DIR}/${rel}"
+        if [ -L "${dst}" ]; then
+            target=$(readlink "${dst}" 2>/dev/null || true)
+            case "${target}" in
+                "${OMNIPHA_ROOT}/"*)
+                    rm -f "${dst}" 2>/dev/null || true
+                    removed=1
+                    ;;
+            esac
+        fi
+    done
+    rmdir "${RUNTIME_SYSTEMD_DIR}/gnome-session@phosh.target.d" 2>/dev/null || true
+    if [ "${removed}" = "1" ]; then
+        "${SYSTEMCTL_CMD}" --user daemon-reload 2>/dev/null || true
+    fi
+}
+
+if [ -e "${OMNIPHA_FLAG}" ] && [ -x "${OMNIPHA_ROOT}/bin/phosh-session" ]; then
+    USE_OMNIPHA=1
+    export PATH="${OMNIPHA_ROOT}/bin:${PATH}"
+    export LD_LIBRARY_PATH="${OMNIPHA_LIBDIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    export XDG_DATA_DIRS="${OMNIPHA_ROOT}/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    if [ -z "${P3S_PHOSH_SESSION_CMD:-}" ]; then
+        PHOSH_CMD="${OMNIPHA_ROOT}/bin/phosh-session"
+    fi
+    sync_omnipha_units
+    "${LOGGER_CMD}" -t p3s-phosh-session "Omnipha mode enabled via ${OMNIPHA_FLAG} (${OMNIPHA_ROOT})" 2>/dev/null || true
+elif [ -e "${OMNIPHA_FLAG}" ]; then
+    echo "p3s-phosh-session: warning: ${OMNIPHA_FLAG} set but ${OMNIPHA_ROOT}/bin/phosh-session missing; using Debian path" >&2
+    "${LOGGER_CMD}" -t p3s-phosh-session "warning: ${OMNIPHA_FLAG} set but ${OMNIPHA_ROOT}/bin/phosh-session missing; falling back to Debian" 2>/dev/null || true
+    cleanup_omnipha_units
+else
+    cleanup_omnipha_units
+fi
+
+i=0
+while [ ! -e "${DRM_DIR}/card0" ] && [ "${i}" -lt "${CARD_WAIT}" ]; do
+    sleep 1
+    i=$((i + 1))
+done
+if [ ! -e "${DRM_DIR}/card0" ]; then
+    echo "p3s-phosh-session: warning: ${DRM_DIR}/card0 not present after ${CARD_WAIT}s" >&2
+    "${LOGGER_CMD}" -t p3s-phosh-session "warning: ${DRM_DIR}/card0 not present after ${CARD_WAIT}s" 2>/dev/null || true
+fi
+
+export_common_env() {
+    if [ "${USE_OMNIPHA}" = "1" ]; then
+        "${SYSTEMCTL_CMD}" --user import-environment PATH LD_LIBRARY_PATH XDG_DATA_DIRS 2>/dev/null || true
+        "${DBUS_UPDATE_CMD}" --systemd PATH LD_LIBRARY_PATH XDG_DATA_DIRS 2>/dev/null || true
+    fi
+}
+
+fallback_pixman() {
+    echo "p3s-phosh-session: using Pixman fallback ($1)" >&2
+    "${LOGGER_CMD}" -t p3s-phosh-session "using Pixman fallback: $1" 2>/dev/null || true
+    unset WLR_RENDER_DRM_DEVICE LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES
+    if [ "${USE_OMNIPHA}" = "1" ]; then
+        export LD_LIBRARY_PATH="${OMNIPHA_LIBDIR}"
+    else
+        unset LD_LIBRARY_PATH
+        "${SYSTEMCTL_CMD}" --user unset-environment LD_LIBRARY_PATH 2>/dev/null || true
+    fi
+    export WLR_RENDERER=pixman
+    export LIBGL_ALWAYS_SOFTWARE=1
+    export GSK_RENDERER=cairo
+    export WLR_BACKENDS="${WLR_BACKENDS:-drm,libinput}"
+    "${SYSTEMCTL_CMD}" --user unset-environment WLR_RENDER_DRM_DEVICE LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES 2>/dev/null || true
+    "${SYSTEMCTL_CMD}" --user import-environment WLR_RENDERER LIBGL_ALWAYS_SOFTWARE GSK_RENDERER WLR_BACKENDS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
+    "${DBUS_UPDATE_CMD}" --systemd WLR_RENDERER LIBGL_ALWAYS_SOFTWARE GSK_RENDERER WLR_BACKENDS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
+    export_common_env
+    exec "${PHOSH_CMD}"
+}
+
+[ -e "${PERSIST_FLAG}" ] && fallback_pixman "persistent ${PERSIST_FLAG}"
+[ -e "${FORCE_FLAG}" ] && fallback_pixman "session fault marker ${FORCE_FLAG}"
+
+if "${DMESG_CMD}" 2>/dev/null | grep -qE "${FAULT_RE}"; then
+    fallback_pixman "kernel dmesg contains GPU fault"
+fi
+
+if [ ! -e "${DRM_DIR}/renderD128" ]; then
+    fallback_pixman "missing ${DRM_DIR}/renderD128"
+fi
+
+MESA_G78_LIBDIR="${P3S_MESA_G78_LIBDIR:-/opt/mesa-g78/lib/aarch64-linux-gnu}"
+MESA_G78_EGL="${P3S_MESA_G78_EGL:-/opt/mesa-g78/share/glvnd/egl_vendor.d/50_mesa.json}"
+if [ -d "${MESA_G78_LIBDIR}" ]; then
+    export LD_LIBRARY_PATH="${MESA_G78_LIBDIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    export LIBGL_DRIVERS_PATH="${MESA_G78_LIBDIR}/dri"
+    export GBM_BACKENDS_PATH="${MESA_G78_LIBDIR}/gbm"
+    if [ -f "${MESA_G78_EGL}" ]; then
+        export __EGL_VENDOR_LIBRARY_FILENAMES="${MESA_G78_EGL}"
+    fi
+fi
+
+PROBE_REND=$(timeout 6 env -u LIBGL_ALWAYS_SOFTWARE -u WLR_RENDERER -u GSK_RENDERER \
+    PAN_MESA_DEBUG=noafbc python3 - <<'PYEOF' 2>/dev/null || true
+import ctypes, os
+gbm = ctypes.CDLL("libgbm.so.1")
+egl = ctypes.CDLL("libEGL.so.1")
+gles = ctypes.CDLL("libGLESv2.so.2")
+gbm.gbm_create_device.argtypes = [ctypes.c_int]
+gbm.gbm_create_device.restype = ctypes.c_void_p
+gbm.gbm_device_destroy.argtypes = [ctypes.c_void_p]
+egl.eglGetDisplay.argtypes = [ctypes.c_void_p]
+egl.eglGetDisplay.restype = ctypes.c_void_p
+egl.eglInitialize.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+egl.eglBindAPI.argtypes = [ctypes.c_uint]
+egl.eglChooseConfig.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+egl.eglCreateContext.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+egl.eglCreateContext.restype = ctypes.c_void_p
+egl.eglMakeCurrent.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+egl.eglTerminate.argtypes = [ctypes.c_void_p]
+gles.glGetString.argtypes = [ctypes.c_uint]
+gles.glGetString.restype = ctypes.c_char_p
+fd = os.open(os.environ.get("P3S_DRM_DIR", "/dev/dri") + "/renderD128", os.O_RDWR)
+gdev = gbm.gbm_create_device(fd)
+dpy = egl.eglGetDisplay(gdev)
+maj, minv = ctypes.c_int(), ctypes.c_int()
+egl.eglInitialize(dpy, ctypes.byref(maj), ctypes.byref(minv))
+egl.eglBindAPI(0x30A0)
+cfg = ctypes.c_void_p()
+nc = ctypes.c_int()
+attrs = (ctypes.c_int * 3)(0x3040, 4, 0x3038)
+egl.eglChooseConfig(dpy, attrs, ctypes.byref(cfg), 1, ctypes.byref(nc))
+cattrs = (ctypes.c_int * 3)(0x3098, 2, 0x3038)
+ctx = egl.eglCreateContext(dpy, cfg, None, cattrs)
+egl.eglMakeCurrent(dpy, None, None, ctx)
+r = gles.glGetString(0x1F01)
+print((r or b"").decode("utf-8", "replace"))
+egl.eglMakeCurrent(dpy, None, None, None)
+egl.eglTerminate(dpy)
+gbm.gbm_device_destroy(gdev)
+os.close(fd)
+PYEOF
+)
+
+case "${PROBE_REND}" in
+    *Panfrost*|*panfrost*|*Mali*|*mali*)
+        ;;
+    *)
+        fallback_pixman "Panfrost probe failed or returned non-GPU renderer: ${PROBE_REND:-empty}"
+        ;;
+esac
+
+export PAN_MESA_DEBUG=noafbc
+export WLR_RENDER_DRM_DEVICE="${DRM_DIR}/renderD128"
+export WLR_RENDERER=gles2
+unset LIBGL_ALWAYS_SOFTWARE GSK_RENDERER
+"${SYSTEMCTL_CMD}" --user unset-environment LIBGL_ALWAYS_SOFTWARE GSK_RENDERER 2>/dev/null || true
+"${SYSTEMCTL_CMD}" --user import-environment PAN_MESA_DEBUG WLR_RENDER_DRM_DEVICE WLR_RENDERER LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
+"${DBUS_UPDATE_CMD}" --systemd PAN_MESA_DEBUG WLR_RENDER_DRM_DEVICE WLR_RENDERER LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
+export_common_env
+"${LOGGER_CMD}" -t p3s-phosh-session "starting phosh-session on Panfrost (${PROBE_REND})" 2>/dev/null || true
+
+"${PHOSH_CMD}"
+RC=$?
+if [ "${RC}" -ne 0 ] || "${DMESG_CMD}" 2>/dev/null | grep -qE "${FAULT_RE}"; then
+    : > "${FORCE_FLAG}" 2>/dev/null || true
+    "${LOGGER_CMD}" -t p3s-phosh-session "phosh-session exited rc=${RC}; armed ${FORCE_FLAG} for Pixman fallback" 2>/dev/null || true
+fi
+exit "${RC}"
