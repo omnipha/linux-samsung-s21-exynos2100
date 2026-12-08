@@ -878,7 +878,7 @@ sudo -n mkdir -p "${MNT}/etc/NetworkManager/system-connections"
 sudo -n chmod 0755 "${MNT}/etc/NetworkManager/system-connections"
 sudo -n tee "${MNT}/etc/NetworkManager/system-connections/.p3s-wlan-placeholder" > /dev/null <<'EOF'
 # Placeholder: operator WLAN .nmconnection profile is provisioned out-of-band
-# via ~/.config/sprintcx/shift/s21/apply-network.sh or P3S_NM_CONNECTION_FILE (never committed to git).
+# via p3s-rescue/scripts/apply-network.sh or P3S_NM_CONNECTION_FILE (never committed to git).
 EOF
 sudo -n chmod 0644 "${MNT}/etc/NetworkManager/system-connections/.p3s-wlan-placeholder"
 sudo -n chown 0:0 "${MNT}/etc/NetworkManager/system-connections/.p3s-wlan-placeholder"
