@@ -2054,13 +2054,11 @@ assert 'compatible = "samsung,exynos2100-pd";' in blk
 assert re.search(r"samsung,tzpc-addr = <0x0*18d10204>;", blk)
 assert "samsung,always-on;" in blk
 assert "0x15861880" in blk and "0x18c00000" in blk and "0x18c10000" in blk
-assert not re.search(r"sysmmu@18d50000", src, re.I), "unexpected sysmmu_aud"
-assert not re.search(r"aud-i2s0", src), "unexpected aud-i2s0"
 PYEOF
 then
-	ok "DTB instantiates pd_aud@15861880 (tzpc-addr=0x18d10204, CMU/SYSREG reg ranges, no sysmmu_aud/aud-i2s0)"
+	ok "DTB instantiates pd_aud@15861880 (tzpc-addr=0x18d10204, CMU/SYSREG reg ranges)"
 else
-	bad "DTB missing pd_aud@15861880 or unexpected sysmmu_aud/aud-i2s0"
+	bad "DTB missing pd_aud@15861880"
 fi
 if grep -q "exynos_pd_probe" "${OUTDIR}/verify-vmlinux.syms" \
    && grep -q "exynos_pd_power" "${OUTDIR}/verify-vmlinux.syms" \
@@ -2068,6 +2066,46 @@ if grep -q "exynos_pd_probe" "${OUTDIR}/verify-vmlinux.syms" \
 	ok "vmlinux includes exynos_pd_probe, exynos_pd_power, and power_cycle_test_store"
 else
 	bad "vmlinux missing exynos_pd power-domain symbols"
+fi
+
+section "sysmmu_aud (disabled) & aud-i2s0/2 pinctrl groups (#66 v77)"
+if python3 - "${OUTDIR}/verify-dtb.dts" "${REPO_DIR}/drivers/pmdomain/samsung/exynos-pm-domains.c" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1]).read()
+m = re.search(r"sysmmu@18d50000\s*\{([^}]*)\}", src)
+assert m, "missing sysmmu@18d50000"
+sblk = m.group(1)
+assert 'compatible = "samsung,sysmmu-v8";' in sblk
+assert "0x18d50000 0x9000" in sblk
+assert "sysmmu,secure-irq;" in sblk
+assert re.search(r"sysmmu,secure_base = <0x0*18d60000>;", sblk)
+assert 'clock-names = "aclk", "pclk";' in sblk
+assert re.search(r"#iommu-cells = <0x0*0>;", sblk)
+assert 'status = "disabled";' in sblk
+
+pm = re.search(r"pinctrl@10730000\s*\{(.*?)\n\t\t\};", src, re.S)
+assert pm, "missing pinctrl@10730000"
+pblk = pm.group(1)
+for idx, bank in ((0, "gpb0"), (2, "gpb2")):
+    bm = re.search(rf"aud-i2s{idx}-bus-pins\s*\{{([^}}]*)\}}", pblk)
+    im = re.search(rf"aud-i2s{idx}-idle-pins\s*\{{([^}}]*)\}}", pblk)
+    assert bm and im, f"missing aud-i2s{idx} pinctrl groups"
+    assert f'"{bank}-0", "{bank}-1", "{bank}-2", "{bank}-3"' in bm.group(1)
+    assert re.search(r"samsung,pin-function = <0x0*2>;", bm.group(1))
+    assert re.search(r"samsung,pin-pud = <0x0*0>;", bm.group(1))
+    assert f'"{bank}-0", "{bank}-1", "{bank}-2", "{bank}-3"' in im.group(1)
+    assert re.search(r"samsung,pin-function = <0x0*0>;", im.group(1))
+    assert re.search(r"samsung,pin-pud = <0x0*1>;", im.group(1))
+    assert "gpb1-" not in bm.group(1) and "gpb1-" not in im.group(1)
+
+assert not re.search(r"abox@18c50000", src, re.I), "unexpected abox DT node"
+pddrv = open(sys.argv[2]).read()
+assert "0xc6000108" not in pddrv.lower(), "unexpected blind HVC 0xC6000108 in exynos-pm-domains.c"
+PYEOF
+then
+	ok "DTB has disabled sysmmu@18d50000 (v8/0x18d60000) and aud-i2s0/2 (gpb0/gpb2) without touching gpb1 or pd_aud"
+else
+	bad "DTB v77 sysmmu_aud/aud-i2s0/2 or isolation check failed"
 fi
 
 section "S2MPS23 PMIC power key via ACPM + VGPIO (#62)"
