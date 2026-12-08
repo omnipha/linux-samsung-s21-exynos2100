@@ -1214,6 +1214,17 @@
 			};
 		};
 
+		pd_aud: power-domain@15861880 {
+			compatible = "samsung,exynos2100-pd";
+			reg = <0x15861880 0x20>,
+			      <0x18c00000 0x8000>,
+			      <0x18c10000 0x1000>;
+			reg-names = "pmu", "cmu", "sysreg";
+			samsung,tzpc-addr = <0x18d10204>;
+			samsung,always-on;
+			#power-domain-cells = <0>;
+		};
+
 		pd_dpub: power-domain@15862000 {
 			compatible = "samsung,exynos2100-pd";
 			reg = <0x15862000 0x20>;

@@ -140,6 +140,7 @@ for dev_name in \
 	11040000.pinctrl \
 	11d30000.pinctrl \
 	15900000.mailbox \
+	15861880.power-domain \
 	15862000.power-domain \
 	15862080.power-domain \
 	15862100.power-domain \

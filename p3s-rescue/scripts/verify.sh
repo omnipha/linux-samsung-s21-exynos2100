@@ -2043,6 +2043,33 @@ else
 	bad "CMU_AUD missing or uses forbidden CLK_IS_CRITICAL"
 fi
 
+section "pd_aud power domain + EL3 SMC & CMU save/restore (#66 v76)"
+if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1]).read()
+m = re.search(r"power-domain@15861880\s*\{([^}]*)\}", src)
+assert m, "missing power-domain@15861880"
+blk = m.group(1)
+assert 'compatible = "samsung,exynos2100-pd";' in blk
+assert re.search(r"samsung,tzpc-addr = <0x0*18d10204>;", blk)
+assert "samsung,always-on;" in blk
+assert "0x15861880" in blk and "0x18c00000" in blk and "0x18c10000" in blk
+assert not re.search(r"sysmmu@18d50000", src, re.I), "unexpected sysmmu_aud"
+assert not re.search(r"aud-i2s0", src), "unexpected aud-i2s0"
+PYEOF
+then
+	ok "DTB instantiates pd_aud@15861880 (tzpc-addr=0x18d10204, CMU/SYSREG reg ranges, no sysmmu_aud/aud-i2s0)"
+else
+	bad "DTB missing pd_aud@15861880 or unexpected sysmmu_aud/aud-i2s0"
+fi
+if grep -q "exynos_pd_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "exynos_pd_power" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "power_cycle_test_store" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes exynos_pd_probe, exynos_pd_power, and power_cycle_test_store"
+else
+	bad "vmlinux missing exynos_pd power-domain symbols"
+fi
+
 section "S2MPS23 PMIC power key via ACPM + VGPIO (#62)"
 require_cfg KEYBOARD_S2MPS23_ACPM y
 if grep -q 'syscon@15960000' "${OUTDIR}/verify-dtb.dts" \
