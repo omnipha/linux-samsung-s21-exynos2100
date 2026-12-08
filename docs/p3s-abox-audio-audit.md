@@ -187,3 +187,24 @@ Read-only Messung per SSH auf dem laufenden Debian (`mb011`, `192.168.178.155`, 
 2. **USB-DAC-Test nur falls Hardware vorhanden:** USB-Audio (`CONFIG_SND_USB_AUDIO=y`) und BT-A2DP (`hci0` + 19 `MediaEndpoint`s inkl. `sbc`/`aptx`/`ldac`) sind auf dem laufenden `v68`-Boot einsatzbereit. Ein praktischer USB-DAC- oder BT-A2DP-Sink-Test erfolgt nur bei verfuegbarem externen Audio-Geraet.
 3. **Issue-Aufteilung:** Falls kein externer Audio-Test ansteht, `#60` in die vier Teil-Issues aus Abschnitt 10.3 aufspalten (1. PMIC/Opmode + `cs35l40`-Probe, 2. `CMU_AUD`/`pd_aud`/`sysmmu_aud`/Pinctrl, 3. Calliope-SMC/Minimal-ABOX-Spike, 4. Schlanke Machine/Codec-Integration).
 
+## 12. Issue #67 ABOX SRAM Read-Only Probes (`v81`, 2026-12-08)
+
+Measured via ephemeral out-of-tree `.ko` modules on running `v81` (`efd5f4818`, `boot_id` `b25df144-0bfd-41a7-9198-3195c529ec24`, zero writes, `boot.img` on `sda13` untouched, `pd_aud` `cfg=sts=0x1` + `CMU_AUD` active + `TZPC` `res.a0=0x0` verified):
+
+1. **Single-word probe (`p3s_abox_sram_ro.ko`, `13276.271300`):** `readl(0x18e00000) = 0x14000001`.
+2. **8-word probe (`p3s_abox_sram_ro8.ko`, `16898.815109`, `insmod rc=0`, `rmmod rc=0`, 80 s soak `16978.71 s` PASS, `/sys/fs/pstore` empty):**
+
+| Offset | Physical Addr | Measured Word | AArch64 Disassembly / Note |
+|---|---|---|---|
+| `+0x000000` | `0x18e00000` | `0x14000001` | `b 0x4` (`+0x4`) |
+| `+0x000004` | `0x18e00004` | `0x100e3fe0` | `adr x0, 0x1c800` |
+| `+0x000008` | `0x18e00008` | `0xd5384241` | `mrs x1, currentel` |
+| `+0x00000c` | `0x18e0000c` | `0xf100203f` | `cmp x1, #0x8` (EL2 check) |
+| `+0x001000` | `0x18e01000` | `0xb9420022` | `ldr w2, [x1, #512]` |
+| `+0x02f2e0` | `0x18e2f2e0` | `0x68185387` | Non-zero data at vendor `handshake-area` offset |
+| `+0x032000` | `0x18e32000` | `0x2304f64a` | Non-zero data at `calliope_sram_2` offset (not `0xe59ff018`) |
+| `+0x159ffc` | `0x18f59ffc` | `0x00000000` | Zeroed SRAM tail (no `0x504E4943` `CINP` panic tag) |
+
+- **Classification:** **Not** a uniform reset/TZPC constant and **not** Calliope firmware (`calliope_sram.bin` / `calliope_sram_2.bin` start with AArch32 `0xe59ff018`). Words `0x18e00000..+0x0c` (and `+0x001000`) form an **AArch64 bootloader/EL2 entry stub** (`b +0x4; adr x0, +0x1c800; mrs x1, CurrentEL; cmp x1, #0x8`) left resident in ABOX SRAM from boot prior to `abox_core_download_firmware()` zeroing (`memset_io(0)`).
+
+
