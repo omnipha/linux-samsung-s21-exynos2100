@@ -557,6 +557,105 @@ EOF
 sudo -n mkdir -p "${MNT}/etc/systemd/system/graphical.target.wants"
 sudo -n ln -sf /etc/systemd/system/p3s-fb-unblank.service "${MNT}/etc/systemd/system/graphical.target.wants/p3s-fb-unblank.service"
 
+# Couple DRM connector DPMS state to s6e3had-backlight bl_power 4/0 (#64)
+sudo -n tee "${MNT}/usr/local/sbin/p3s-dpms-bl-sync" > /dev/null <<'EOF'
+#!/usr/bin/python3
+"""Synchronize DRM connector DPMS state to s6e3had-backlight bl_power."""
+
+import glob
+import os
+import signal
+import sys
+import time
+
+PREFERRED_BL_POWER = "/sys/class/backlight/s6e3had-backlight/bl_power"
+POLL_INTERVAL_S = 0.15
+
+_running = True
+
+
+def _stop(_signum, _frame):
+    global _running
+    _running = False
+
+
+def find_dpms_path():
+    paths = sorted(glob.glob("/sys/class/drm/card*-*/dpms"))
+    for p in paths:
+        status_path = os.path.join(os.path.dirname(p), "status")
+        try:
+            with open(status_path, "r", encoding="ascii") as f:
+                if f.read().strip() == "connected":
+                    return p
+        except OSError:
+            continue
+    return paths[0] if paths else None
+
+
+def find_bl_power():
+    if os.path.exists(PREFERRED_BL_POWER):
+        return PREFERRED_BL_POWER
+    paths = sorted(glob.glob("/sys/class/backlight/*/bl_power"))
+    return paths[0] if paths else None
+
+
+def read_stripped(path):
+    with open(path, "r", encoding="ascii") as f:
+        return f.read().strip()
+
+
+def write_bl_power(bl_power_path, target):
+    if read_stripped(bl_power_path) == target:
+        return
+    with open(bl_power_path, "w", encoding="ascii") as f:
+        f.write(f"{target}\n")
+
+
+def main():
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    last_dpms = None
+    while _running:
+        dpms_path = find_dpms_path()
+        bl_power_path = find_bl_power()
+        if dpms_path and bl_power_path:
+            try:
+                dpms = read_stripped(dpms_path)
+            except OSError:
+                dpms = None
+            if dpms and dpms != last_dpms:
+                target = "0" if dpms == "On" else "4"
+                try:
+                    write_bl_power(bl_power_path, target)
+                    last_dpms = dpms
+                    print(f"dpms={dpms} -> bl_power={target}", flush=True)
+                except OSError as exc:
+                    print(f"warn: dpms={dpms} write failed: {exc}", file=sys.stderr, flush=True)
+        time.sleep(POLL_INTERVAL_S)
+
+
+if __name__ == "__main__":
+    main()
+EOF
+sudo -n chmod 0755 "${MNT}/usr/local/sbin/p3s-dpms-bl-sync"
+sudo -n tee "${MNT}/etc/systemd/system/p3s-dpms-bl-sync.service" > /dev/null <<'EOF'
+[Unit]
+Description=p3s: sync DRM connector DPMS state to s6e3had-backlight bl_power
+After=greetd.service
+Wants=greetd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/p3s-dpms-bl-sync
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target
+EOF
+sudo -n ln -sf /etc/systemd/system/p3s-dpms-bl-sync.service "${MNT}/etc/systemd/system/graphical.target.wants/p3s-dpms-bl-sync.service"
+
 # p3s panel: 1440x3200
 sudo -n mkdir -p "${MNT}/etc/phosh"
 sudo -n tee "${MNT}/etc/phosh/phoc.ini" > /dev/null <<'EOF'
