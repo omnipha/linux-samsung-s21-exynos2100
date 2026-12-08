@@ -636,6 +636,13 @@
 	};
 
 	regulators {
+		/* #65 Schritt 2 (v72): isolated vdd_ldo2 in Always-ON (0x03), no cs35l41/gpb1 */
+		vdd_ldo2: ldo2 {
+			regulator-name = "vdd_ldo2";
+			regulator-initial-mode = <0x03>;
+			regulator-always-on;
+		};
+
 		usb_ldo10: ldo10 {
 			regulator-name = "vdd085_usb";
 		};

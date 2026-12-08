@@ -1926,8 +1926,8 @@ else
 	bad "vmlinux missing exynos_dsim_bl driver symbols"
 fi
 
-# Baseline after v63/v64/v65/v66 FAIL BOOTLOOPs: keep audio DT cleanly at v62 (no cs35l41/gpb1/ldo2 DT nodes)
-section "PERIC2 HSI2C19 + SND + USB Audio (#60 v68-usb-audio; no cs35l41/gpb1/ldo2)"
+# Baseline after v71 opmode PASS (#65 Schritt 2): isolate vdd_ldo2 (mode 0x03, always-on) without cs35l41/gpb1
+section "PERIC2 HSI2C19 + SND + USB Audio + vdd_ldo2 (#60/#65 v72; no cs35l41/gpb1)"
 for sym in CONFIG_SOUND CONFIG_SND CONFIG_SND_SOC CONFIG_SND_SOC_CS35L41_I2C CONFIG_SND_USB CONFIG_SND_USB_AUDIO CONFIG_SND_HWDEP CONFIG_SND_RAWMIDI; do
 	require_cfg "${sym#CONFIG_}" y
 done
@@ -1941,10 +1941,19 @@ if grep -q 'pinctrl6 = "/soc@0/pinctrl@11d30000"' "${OUTDIR}/verify-dtb.dts" \
    && ! grep -q 'spk-amp-int-pins' "${OUTDIR}/verify-dtb.dts" \
    && ! grep -q 'regulator-amp-r-reset' "${OUTDIR}/verify-dtb.dts" \
    && ! grep -q 'regulator-amp-l-reset' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'vdd_ldo2' "${OUTDIR}/verify-dtb.dts"; then
-	ok "DTB wires CMU_PERIC2, pinctrl6 (11d30000), and usi_19/hsi2c_19 (11f10000) cleanly at v62 baseline (no CS35L41/gpb1/ldo2)"
+   && python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1]).read()
+m = re.search(r'ldo2\s*\{([^}]*regulator-name = "vdd_ldo2";[^}]*)\}', src)
+assert m, "missing vdd_ldo2 node"
+blk = m.group(1)
+assert re.search(r"regulator-initial-mode = <0x0*3>;", blk)
+assert "regulator-always-on;" in blk
+PYEOF
+then
+	ok "DTB wires CMU_PERIC2, pinctrl6 (11d30000), usi_19/hsi2c_19 (11f10000), and vdd_ldo2 (mode 0x03, always-on; no CS35L41/gpb1)"
 else
-	bad "DTB v62 audio baseline mismatch (unexpected CS35L41/gpb1/ldo2 node)"
+	bad "DTB v72 audio/ldo2 baseline mismatch (missing vdd_ldo2 or unexpected CS35L41/gpb1 node)"
 fi
 if git -C "${REPO_DIR}" diff --quiet 2f5a02e60 -- sound/; then
 	ok "sound/ subtree matches unmodified v62 baseline (2f5a02e60)"
