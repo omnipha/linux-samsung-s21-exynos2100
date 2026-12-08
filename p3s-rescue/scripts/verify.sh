@@ -1926,8 +1926,8 @@ else
 	bad "vmlinux missing exynos_dsim_bl driver symbols"
 fi
 
-# Baseline after v71 opmode PASS (#65 Schritt 2): isolate vdd_ldo2 (mode 0x03, always-on) without cs35l41/gpb1
-section "PERIC2 HSI2C19 + SND + USB Audio + vdd_ldo2 (#60/#65 v72; no cs35l41/gpb1)"
+# Baseline after v72 ldo2 PASS (#65 Schritt 3): isolate gpb1-0/3 reset GPIOs alongside vdd_ldo2 without cs35l41/cs35l40
+section "PERIC2 HSI2C19 + SND + USB Audio + vdd_ldo2 + gpb1-0/3 (#60/#65 v73; no cs35l41)"
 for sym in CONFIG_SOUND CONFIG_SND CONFIG_SND_SOC CONFIG_SND_SOC_CS35L41_I2C CONFIG_SND_USB CONFIG_SND_USB_AUDIO CONFIG_SND_HWDEP CONFIG_SND_RAWMIDI; do
 	require_cfg "${sym#CONFIG_}" y
 done
@@ -1939,8 +1939,8 @@ if grep -q 'pinctrl6 = "/soc@0/pinctrl@11d30000"' "${OUTDIR}/verify-dtb.dts" \
    && grep -q 'i2c@11f10000' "${OUTDIR}/verify-dtb.dts" \
    && ! grep -q 'cirrus,cs35l41' "${OUTDIR}/verify-dtb.dts" \
    && ! grep -q 'spk-amp-int-pins' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'regulator-amp-r-reset' "${OUTDIR}/verify-dtb.dts" \
-   && ! grep -q 'regulator-amp-l-reset' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'regulator-amp-r-reset' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'regulator-amp-l-reset' "${OUTDIR}/verify-dtb.dts" \
    && python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
 import re, sys
 src = open(sys.argv[1]).read()
@@ -1949,11 +1949,17 @@ assert m, "missing vdd_ldo2 node"
 blk = m.group(1)
 assert re.search(r"regulator-initial-mode = <0x0*3>;", blk)
 assert "regulator-always-on;" in blk
+for reg_name in ("amp-r-reset", "amp-l-reset"):
+    rm = re.search(rf'regulator-{reg_name}\s*\{{([^}}]*)\}}', src)
+    assert rm, f"missing regulator-{reg_name}"
+    rblk = rm.group(1)
+    assert "enable-active-high;" in rblk
+    assert "regulator-always-on;" in rblk
 PYEOF
 then
-	ok "DTB wires CMU_PERIC2, pinctrl6 (11d30000), usi_19/hsi2c_19 (11f10000), and vdd_ldo2 (mode 0x03, always-on; no CS35L41/gpb1)"
+	ok "DTB wires CMU_PERIC2, pinctrl6 (11d30000), usi_19/hsi2c_19 (11f10000), vdd_ldo2 (mode 0x03, always-on), and gpb1-0/3 reset GPIOs (no CS35L41)"
 else
-	bad "DTB v72 audio/ldo2 baseline mismatch (missing vdd_ldo2 or unexpected CS35L41/gpb1 node)"
+	bad "DTB v73 audio/ldo2/gpb1 baseline mismatch (missing vdd_ldo2/gpb1 reset or unexpected CS35L41 node)"
 fi
 if git -C "${REPO_DIR}" diff --quiet 2f5a02e60 -- sound/; then
 	ok "sound/ subtree matches unmodified v62 baseline (2f5a02e60)"

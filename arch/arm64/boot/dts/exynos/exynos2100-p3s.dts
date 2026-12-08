@@ -108,6 +108,31 @@
 		regulator-always-on;
 	};
 
+	/* #65 Schritt 3 (v73): isolate gpb1-0/3 CS35L40 reset GPIOs HIGH without cs35l41 DT */
+	amp_r_reset_reg: regulator-amp-r-reset {
+		compatible = "regulator-fixed";
+		regulator-name = "amp-r-reset";
+		gpio = <&gpb1 0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vdd_ldo2>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&amp_r_reset>;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	amp_l_reset_reg: regulator-amp-l-reset {
+		compatible = "regulator-fixed";
+		regulator-name = "amp-l-reset";
+		gpio = <&gpb1 3 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		vin-supply = <&vdd_ldo2>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&amp_l_reset>;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
 	/*
 	 * 12 GiB DRAM map as populated by sboot on SM-G998B (mb011).
 	 * Low 2 GiB (0x80000000..0xffffffff) minus secure carveouts;
@@ -526,6 +551,18 @@
 		samsung,pin-function = <1>;
 		samsung,pin-pud = <0>;
 		samsung,pin-drv = <3>;
+	};
+
+	amp_r_reset: amp-r-reset-pins {
+		samsung,pins = "gpb1-0";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
+	};
+
+	amp_l_reset: amp-l-reset-pins {
+		samsung,pins = "gpb1-3";
+		samsung,pin-function = <1>;
+		samsung,pin-pud = <0>;
 	};
 };
 
