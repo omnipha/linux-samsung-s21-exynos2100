@@ -56,6 +56,8 @@ struct exynos_pm_domain {
 	struct mutex lock;
 	u32 local_pwr_cfg;
 	u32 tzpc_addr;
+	unsigned long tzpc_s2mpu_pd;
+	bool tzpc_s2mpu_pd_valid;
 	u32 *cmu_save;
 	u32 sysreg_drcg;
 	u32 sysreg_memclk;
@@ -103,7 +105,8 @@ static const u16 exynos2100_aud_cmu_offs[] = {
 	0x0800,
 };
 
-static int exynos_pd_tzpc_smc(struct exynos_pm_domain *pd, bool power_on)
+static int exynos_pd_tzpc_smc(struct exynos_pm_domain *pd, bool power_on,
+			      unsigned long *res_a0, unsigned long *res_a1)
 {
 	struct arm_smccc_res res;
 	unsigned long mode;
@@ -114,12 +117,19 @@ static int exynos_pd_tzpc_smc(struct exynos_pm_domain *pd, bool power_on)
 	mode = power_on ? EXYNOS_PD_SMC_WAKEUP : EXYNOS_PD_SMC_IN_DOWN;
 	arm_smccc_smc(EXYNOS_PD_SMC_PREPARE_PD_ONOFF, mode, pd->tzpc_addr,
 		      EXYNOS_PD_SMC_TZPC_GROUP, 0, 0, 0, 0, &res);
+	pd->tzpc_s2mpu_pd = res.a1;
+	if (res_a0)
+		*res_a0 = res.a0;
+	if (res_a1)
+		*res_a1 = res.a1;
 	if (res.a0) {
+		pd->tzpc_s2mpu_pd_valid = false;
 		pr_err("Power domain %s TZPC SMC(%lu, 0x%x) failed: %ld\n",
 		       pd->pd.name, mode, pd->tzpc_addr, (long)res.a0);
 		return -EIO;
 	}
 
+	pd->tzpc_s2mpu_pd_valid = true;
 	return 0;
 }
 
@@ -244,7 +254,7 @@ static int __exynos_pd_power_locked(struct exynos_pm_domain *pd, bool power_on)
 
 	if (!power_on) {
 		exynos_pd_aud_save_state(pd);
-		ret = exynos_pd_tzpc_smc(pd, false);
+		ret = exynos_pd_tzpc_smc(pd, false, NULL, NULL);
 		if (ret)
 			return ret;
 		exynos_pd_aud_prep_off(pd);
@@ -256,7 +266,7 @@ static int __exynos_pd_power_locked(struct exynos_pm_domain *pd, bool power_on)
 	ret = exynos_pd_wait_status(pd, true, pwr);
 	if (ret)
 		return ret;
-	ret = exynos_pd_tzpc_smc(pd, true);
+	ret = exynos_pd_tzpc_smc(pd, true, NULL, NULL);
 	if (ret)
 		return ret;
 	exynos_pd_aud_restore_state(pd);
@@ -359,6 +369,7 @@ static int exynos_pd_probe(struct platform_device *pdev)
 	struct of_phandle_args child, parent;
 	struct exynos_pm_domain *pd;
 	int on, ret;
+	bool initial_on;
 
 	pm_domain_cfg = of_device_get_match_data(dev);
 	pd = devm_kzalloc(dev, sizeof(*pd), GFP_KERNEL);
@@ -403,6 +414,7 @@ static int exynos_pd_probe(struct platform_device *pdev)
 		pd->pd.flags |= GENPD_FLAG_ALWAYS_ON;
 
 	on = readl_relaxed(pd->base + 0x4) & pd->local_pwr_cfg;
+	initial_on = !!on;
 	if (!on && (pd->pd.flags & GENPD_FLAG_ALWAYS_ON)) {
 		ret = exynos_pd_power_on(&pd->pd);
 		if (ret) {
@@ -410,6 +422,22 @@ static int exynos_pd_probe(struct platform_device *pdev)
 			return ret;
 		}
 		on = readl_relaxed(pd->base + 0x4) & pd->local_pwr_cfg;
+	}
+
+	if (pd->tzpc_addr && initial_on) {
+		unsigned long tzpc_a0 = 0, tzpc_a1 = 0;
+
+		mutex_lock(&pd->lock);
+		ret = exynos_pd_tzpc_smc(pd, true, &tzpc_a0, &tzpc_a1);
+		mutex_unlock(&pd->lock);
+		if (ret)
+			dev_err(dev,
+				"TZPC init failed for %s (initial_on=%d, res.a0=0x%lx, res.a1=0x%lx)\n",
+				pd->pd.name, initial_on, tzpc_a0, tzpc_a1);
+		else
+			dev_info(dev,
+				 "TZPC init for %s: initial_on=%d res.a0=0x%lx res.a1=0x%lx\n",
+				 pd->pd.name, initial_on, tzpc_a0, tzpc_a1);
 	}
 
 	platform_set_drvdata(pdev, pd);
