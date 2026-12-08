@@ -2012,13 +2012,23 @@ else
 	bad "s2mps2x-acpm-regulator opmode 0x03 check failed"
 fi
 
-section "CMU_AUD clock block & DT node (#66 v75)"
-if grep -q 'clock-controller@18c00000' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'compatible = "samsung,exynos2100-cmu-aud"' "${OUTDIR}/verify-dtb.dts" \
-   && grep -q 'clock-names = "bus", "cpu", "oscclk"' "${OUTDIR}/verify-dtb.dts"; then
-	ok "DTB instantiates cmu_aud@18c00000 (samsung,exynos2100-cmu-aud)"
+section "CMU_AUD driver + disabled DT node (#66 v78)"
+if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
+import re, sys
+dts = open(sys.argv[1]).read()
+m = re.search(r"clock-controller@18c00000\s*\{(.*?)\n\t\t\};", dts, re.S)
+assert m, "missing clock-controller@18c00000 node"
+node = m.group(1)
+assert 'compatible = "samsung,exynos2100-cmu-aud"' in node
+assert 'clock-names = "bus", "cpu", "oscclk"' in node
+assert 'status = "disabled"' in node
+for forbidden in ("power-domain@15861880", "sysmmu@18d50000", "aud-i2s0-bus", "aud-i2s2-bus"):
+    assert forbidden not in dts, f"unexpected v76/v77 node {forbidden}"
+PYEOF
+then
+	ok "DTB has disabled cmu_aud@18c00000 and excludes v76/v77 pd_aud/sysmmu/aud-i2s nodes"
 else
-	bad "DTB missing cmu_aud@18c00000 node or clock wiring"
+	bad "DTB cmu_aud disabled check failed"
 fi
 if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
 import re, sys
@@ -2030,82 +2040,13 @@ assert "CLK_IS_CRITICAL" not in aud_src, "CLK_IS_CRITICAL forbidden in CMU_AUD"
 for sym in ("CLK_GOUT_CMU_AUD_CPU", "CLK_GOUT_CMU_AUD_BUS"):
     tm = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
     assert tm and "CLK_IS_CRITICAL" not in tm.group(0), f"bad {sym}"
-for sym in ("CLK_GOUT_AUD_ABOX_ACLK", "CLK_GOUT_AUD_ABOX_BCLK_UAIF0",
-            "CLK_GOUT_AUD_ABOX_BCLK_CNT", "CLK_GOUT_AUD_ABOX_PCMC_CLK",
-            "CLK_GOUT_AUD_SMMU_CLK_S1", "CLK_GOUT_AUD_SMMU_CLK_S2"):
-    gm = re.search(rf"GATE\({sym}\b.*?\)\s*,", aud_src, re.S)
-    assert gm and "CLK_IS_CRITICAL" not in gm.group(0), f"bad {sym}"
+    assert "CLK_IGNORE_UNUSED" in tm.group(0), f"{sym} must keep CLK_IGNORE_UNUSED"
 assert "aud_cmu_info" in src and "samsung,exynos2100-cmu-aud" in src
 PYEOF
 then
-	ok "CMU_AUD and CMU_TOP AUD clocks use dynamic consumer gating (no CLK_IS_CRITICAL)"
+	ok "CMU_AUD driver compiled in with CMU_TOP AUD CLK_IGNORE_UNUSED isolation"
 else
-	bad "CMU_AUD missing or uses forbidden CLK_IS_CRITICAL"
-fi
-
-section "pd_aud power domain + EL3 SMC & CMU save/restore (#66 v76)"
-if python3 - "${OUTDIR}/verify-dtb.dts" <<'PYEOF'
-import re, sys
-src = open(sys.argv[1]).read()
-m = re.search(r"power-domain@15861880\s*\{([^}]*)\}", src)
-assert m, "missing power-domain@15861880"
-blk = m.group(1)
-assert 'compatible = "samsung,exynos2100-pd";' in blk
-assert re.search(r"samsung,tzpc-addr = <0x0*18d10204>;", blk)
-assert "samsung,always-on;" in blk
-assert "0x15861880" in blk and "0x18c00000" in blk and "0x18c10000" in blk
-PYEOF
-then
-	ok "DTB instantiates pd_aud@15861880 (tzpc-addr=0x18d10204, CMU/SYSREG reg ranges)"
-else
-	bad "DTB missing pd_aud@15861880"
-fi
-if grep -q "exynos_pd_probe" "${OUTDIR}/verify-vmlinux.syms" \
-   && grep -q "exynos_pd_power" "${OUTDIR}/verify-vmlinux.syms" \
-   && grep -q "power_cycle_test_store" "${OUTDIR}/verify-vmlinux.syms"; then
-	ok "vmlinux includes exynos_pd_probe, exynos_pd_power, and power_cycle_test_store"
-else
-	bad "vmlinux missing exynos_pd power-domain symbols"
-fi
-
-section "sysmmu_aud (disabled) & aud-i2s0/2 pinctrl groups (#66 v77)"
-if python3 - "${OUTDIR}/verify-dtb.dts" "${REPO_DIR}/drivers/pmdomain/samsung/exynos-pm-domains.c" <<'PYEOF'
-import re, sys
-src = open(sys.argv[1]).read()
-m = re.search(r"sysmmu@18d50000\s*\{([^}]*)\}", src)
-assert m, "missing sysmmu@18d50000"
-sblk = m.group(1)
-assert 'compatible = "samsung,sysmmu-v8";' in sblk
-assert "0x18d50000 0x9000" in sblk
-assert "sysmmu,secure-irq;" in sblk
-assert re.search(r"sysmmu,secure_base = <0x0*18d60000>;", sblk)
-assert 'clock-names = "aclk", "pclk";' in sblk
-assert re.search(r"#iommu-cells = <0x0*0>;", sblk)
-assert 'status = "disabled";' in sblk
-
-pm = re.search(r"pinctrl@10730000\s*\{(.*?)\n\t\t\};", src, re.S)
-assert pm, "missing pinctrl@10730000"
-pblk = pm.group(1)
-for idx, bank in ((0, "gpb0"), (2, "gpb2")):
-    bm = re.search(rf"aud-i2s{idx}-bus-pins\s*\{{([^}}]*)\}}", pblk)
-    im = re.search(rf"aud-i2s{idx}-idle-pins\s*\{{([^}}]*)\}}", pblk)
-    assert bm and im, f"missing aud-i2s{idx} pinctrl groups"
-    assert f'"{bank}-0", "{bank}-1", "{bank}-2", "{bank}-3"' in bm.group(1)
-    assert re.search(r"samsung,pin-function = <0x0*2>;", bm.group(1))
-    assert re.search(r"samsung,pin-pud = <0x0*0>;", bm.group(1))
-    assert f'"{bank}-0", "{bank}-1", "{bank}-2", "{bank}-3"' in im.group(1)
-    assert re.search(r"samsung,pin-function = <0x0*0>;", im.group(1))
-    assert re.search(r"samsung,pin-pud = <0x0*1>;", im.group(1))
-    assert "gpb1-" not in bm.group(1) and "gpb1-" not in im.group(1)
-
-assert not re.search(r"abox@18c50000", src, re.I), "unexpected abox DT node"
-pddrv = open(sys.argv[2]).read()
-assert "0xc6000108" not in pddrv.lower(), "unexpected blind HVC 0xC6000108 in exynos-pm-domains.c"
-PYEOF
-then
-	ok "DTB has disabled sysmmu@18d50000 (v8/0x18d60000) and aud-i2s0/2 (gpb0/gpb2) without touching gpb1 or pd_aud"
-else
-	bad "DTB v77 sysmmu_aud/aud-i2s0/2 or isolation check failed"
+	bad "CMU_AUD driver source check failed"
 fi
 
 section "S2MPS23 PMIC power key via ACPM + VGPIO (#62)"

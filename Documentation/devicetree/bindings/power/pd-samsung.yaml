@@ -21,15 +21,9 @@ properties:
     enum:
       - samsung,exynos4210-pd
       - samsung,exynos5433-pd
-      - samsung,exynos2100-pd
 
   reg:
-    minItems: 1
-    maxItems: 3
-
-  reg-names:
-    minItems: 1
-    maxItems: 3
+    maxItems: 1
 
   clocks:
     deprecated: true
@@ -49,17 +43,6 @@ properties:
 
   power-domains:
     maxItems: 1
-
-  samsung,tzpc-addr:
-    $ref: /schemas/types.yaml#/definitions/uint32
-    description:
-      EL3 TZPC address passed to SMC_CMD_PREPARE_PD_ONOFF during domain
-      power transitions on Exynos SoCs.
-
-  samsung,always-on:
-    type: boolean
-    description:
-      Keep power domain enabled until runtime-PM consumers manage it.
 
 required:
   - compatible

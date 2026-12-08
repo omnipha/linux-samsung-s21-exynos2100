@@ -399,9 +399,11 @@ static const struct samsung_gate_clock top_gate_clks[] __initconst = {
 	     "mout_cmu_g3d_switch", CLK_CON_GAT_GATE_CLKCMU_G3D_SWITCH, 21,
 	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_CMU_AUD_CPU, "gout_cmu_aud_cpu", "mout_cmu_aud_cpu",
-	     CLK_CON_GAT_GATE_CLKCMU_AUD_CPU, 21, CLK_SET_RATE_PARENT, 0),
+	     CLK_CON_GAT_GATE_CLKCMU_AUD_CPU, 21,
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 	GATE(CLK_GOUT_CMU_AUD_BUS, "gout_cmu_aud_bus", "mout_cmu_aud_bus",
-	     CLK_CON_GAT_GATE_CLKCMU_AUD_BUS, 21, CLK_SET_RATE_PARENT, 0),
+	     CLK_CON_GAT_GATE_CLKCMU_AUD_BUS, 21,
+	     CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED, 0),
 };
 
 static const struct samsung_div_clock top_div_clks[] __initconst = {

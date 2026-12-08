@@ -542,30 +542,6 @@
 				samsung,pin-function = <1>;
 				samsung,pin-pud = <0>;
 			};
-
-			aud_i2s0_bus: aud-i2s0-bus-pins {
-				samsung,pins = "gpb0-0", "gpb0-1", "gpb0-2", "gpb0-3";
-				samsung,pin-function = <2>;
-				samsung,pin-pud = <0>;
-			};
-
-			aud_i2s0_idle: aud-i2s0-idle-pins {
-				samsung,pins = "gpb0-0", "gpb0-1", "gpb0-2", "gpb0-3";
-				samsung,pin-function = <0>;
-				samsung,pin-pud = <1>;
-			};
-
-			aud_i2s2_bus: aud-i2s2-bus-pins {
-				samsung,pins = "gpb2-0", "gpb2-1", "gpb2-2", "gpb2-3";
-				samsung,pin-function = <2>;
-				samsung,pin-pud = <0>;
-			};
-
-			aud_i2s2_idle: aud-i2s2-idle-pins {
-				samsung,pins = "gpb2-0", "gpb2-1", "gpb2-2", "gpb2-3";
-				samsung,pin-function = <0>;
-				samsung,pin-pud = <1>;
-			};
 		};
 
 		sysreg_peric1: syscon@10721000 {
@@ -1238,17 +1214,6 @@
 			};
 		};
 
-		pd_aud: power-domain@15861880 {
-			compatible = "samsung,exynos2100-pd";
-			reg = <0x15861880 0x20>,
-			      <0x18c00000 0x8000>,
-			      <0x18c10000 0x1000>;
-			reg-names = "pmu", "cmu", "sysreg";
-			samsung,tzpc-addr = <0x18d10204>;
-			samsung,always-on;
-			#power-domain-cells = <0>;
-		};
-
 		pd_dpub: power-domain@15862000 {
 			compatible = "samsung,exynos2100-pd";
 			reg = <0x15862000 0x20>;
@@ -1356,6 +1321,11 @@
 			status = "disabled";
 		};
 
+		/*
+		 * Kept disabled until pd_aud and CMU_AUD infrastructure gate
+		 * protections are wired; v75 showed clk_disable_unused() hangs
+		 * at late_initcall_sync when cmu_aud probes on active BLK_AUD.
+		 */
 		cmu_aud: clock-controller@18c00000 {
 			compatible = "samsung,exynos2100-cmu-aud";
 			reg = <0x18c00000 0x8000>;
@@ -1364,28 +1334,6 @@
 				 <&cmu_top CLK_DOUT_CMU_AUD_CPU>,
 				 <&oscclk>;
 			clock-names = "bus", "cpu", "oscclk";
-		};
-
-		/*
-		 * Kept disabled until v75 (CMU_AUD), v76 (pd_aud), and
-		 * SysMMU-v8 / secure_base (0x18d60000) support are verified:
-		 * mainline exynos-iommu.c binds only "samsung,exynos-sysmmu"
-		 * (v1..v7) and reads MMU_VERSION (0x18d50034) at probe time,
-		 * which risks an SError if pd_aud/APB clocks are not verified
-		 * on hardware first.
-		 */
-		sysmmu_aud: sysmmu@18d50000 {
-			compatible = "samsung,sysmmu-v8";
-			reg = <0x18d50000 0x9000>;
-			interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>,
-				     <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>;
-			clocks = <&cmu_aud CLK_GOUT_AUD_SMMU_CLK_S1>,
-				 <&cmu_aud CLK_GOUT_AUD_AD_APB_SMMU_PCLKM>;
-			clock-names = "aclk", "pclk";
-			sysmmu,secure-irq;
-			sysmmu,secure_base = <0x18d60000>;
-			power-domains = <&pd_aud>;
-			#iommu-cells = <0>;
 			status = "disabled";
 		};
 

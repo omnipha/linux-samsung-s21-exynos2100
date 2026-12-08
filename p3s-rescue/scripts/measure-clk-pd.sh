@@ -126,7 +126,6 @@ for dev_name in \
 	11d00000.clock-controller \
 	10a00000.clock-controller \
 	18400000.clock-controller \
-	18c00000.clock-controller \
 	19c00000.clock-controller \
 	19e00000.clock-controller \
 	105600c0.usi/10560000.i2c \
@@ -140,7 +139,6 @@ for dev_name in \
 	11040000.pinctrl \
 	11d30000.pinctrl \
 	15900000.mailbox \
-	15861880.power-domain \
 	15862000.power-domain \
 	15862080.power-domain \
 	15862100.power-domain \
@@ -499,18 +497,10 @@ mark(
 # 7. Per-CMU sorted list of hw=Y gates matches reference (allowing known post-v54 opt-in/BT/PERIC2 consumer gates)
 allowed_extra_hw_y = {
     "cmu": {
-        "gout_cmu_aud_bus",
         "gout_cmu_peric1_ip0",
         "gout_cmu_peric2_bus",
         "gout_cmu_peric2_ip0",
         "gout_cmu_peric2_ip1",
-    },
-    "aud": {
-        "gout_aud_cmu_pclk",
-        "gout_aud_lhm_axi_p",
-        "gout_aud_rstnsync_busd",
-        "gout_aud_rstnsync_busp",
-        "gout_aud_rstnsync_oscclk",
     },
     "g3d": {"gout_g3d_gpu_clk", "gout_g3d_gpu_clk_coregroup", "gout_g3d_gpu_clk_stacks"},
     "peric1": {
