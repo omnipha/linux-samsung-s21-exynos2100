@@ -213,10 +213,11 @@ static int exynos_dsim_bl_update_status(struct backlight_device *bd)
 
 	/*
 	 * Never power off the DDIC (sleep-in / display-off cannot be recovered
-	 * while simpledrm owns scanout); floor blank/zero requests at min_dbv.
+	 * while simpledrm owns scanout); send DBV 0 (DCS 0x51 0x0000) on
+	 * blank/zero requests while keeping positive brightness floored at min_dbv.
 	 */
 	if (backlight_is_blank(bd) || brightness <= 0)
-		dbv = dsim_bl->min_dbv;
+		dbv = 0;
 	else
 		dbv = clamp_t(u32, brightness, dsim_bl->min_dbv, dsim_bl->max_dbv);
 
