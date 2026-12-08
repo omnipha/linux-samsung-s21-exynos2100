@@ -2012,6 +2012,37 @@ else
 	bad "s2mps2x-acpm-regulator opmode 0x03 check failed"
 fi
 
+section "CMU_AUD clock block & DT node (#66 v75)"
+if grep -q 'clock-controller@18c00000' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'compatible = "samsung,exynos2100-cmu-aud"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'clock-names = "bus", "cpu", "oscclk"' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB instantiates cmu_aud@18c00000 (samsung,exynos2100-cmu-aud)"
+else
+	bad "DTB missing cmu_aud@18c00000 node or clock wiring"
+fi
+if python3 - "${REPO_DIR}/drivers/clk/samsung/clk-exynos2100.c" <<'PYEOF'
+import re, sys
+src = open(sys.argv[1]).read()
+m = re.search(r"/\* ---- CMU_AUD \(0x18c00000\).*?aud_cmu_info\b", src, re.S)
+assert m, "missing CMU_AUD block"
+aud_src = m.group(0)
+assert "CLK_IS_CRITICAL" not in aud_src, "CLK_IS_CRITICAL forbidden in CMU_AUD"
+for sym in ("CLK_GOUT_CMU_AUD_CPU", "CLK_GOUT_CMU_AUD_BUS"):
+    tm = re.search(rf"GATE\({sym}\b.*?\)\s*,", src, re.S)
+    assert tm and "CLK_IS_CRITICAL" not in tm.group(0), f"bad {sym}"
+for sym in ("CLK_GOUT_AUD_ABOX_ACLK", "CLK_GOUT_AUD_ABOX_BCLK_UAIF0",
+            "CLK_GOUT_AUD_ABOX_BCLK_CNT", "CLK_GOUT_AUD_ABOX_PCMC_CLK",
+            "CLK_GOUT_AUD_SMMU_CLK_S1", "CLK_GOUT_AUD_SMMU_CLK_S2"):
+    gm = re.search(rf"GATE\({sym}\b.*?\)\s*,", aud_src, re.S)
+    assert gm and "CLK_IS_CRITICAL" not in gm.group(0), f"bad {sym}"
+assert "aud_cmu_info" in src and "samsung,exynos2100-cmu-aud" in src
+PYEOF
+then
+	ok "CMU_AUD and CMU_TOP AUD clocks use dynamic consumer gating (no CLK_IS_CRITICAL)"
+else
+	bad "CMU_AUD missing or uses forbidden CLK_IS_CRITICAL"
+fi
+
 section "S2MPS23 PMIC power key via ACPM + VGPIO (#62)"
 require_cfg KEYBOARD_S2MPS23_ACPM y
 if grep -q 'syscon@15960000' "${OUTDIR}/verify-dtb.dts" \

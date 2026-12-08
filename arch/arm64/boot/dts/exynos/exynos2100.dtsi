@@ -1321,6 +1321,16 @@
 			status = "disabled";
 		};
 
+		cmu_aud: clock-controller@18c00000 {
+			compatible = "samsung,exynos2100-cmu-aud";
+			reg = <0x18c00000 0x8000>;
+			#clock-cells = <1>;
+			clocks = <&cmu_top CLK_DOUT_CMU_AUD_BUS>,
+				 <&cmu_top CLK_DOUT_CMU_AUD_CPU>,
+				 <&oscclk>;
+			clock-names = "bus", "cpu", "oscclk";
+		};
+
 		cmu_dpuf0: clock-controller@19c00000 {
 			compatible = "samsung,exynos2100-cmu-dpuf0";
 			reg = <0x19c00000 0x8000>;
