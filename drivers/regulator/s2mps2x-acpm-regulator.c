@@ -60,6 +60,7 @@ struct s2mps2x_variant {
 struct s2mps2x_ctx {
 	struct acpm_handle *acpm;
 	const struct s2mps2x_variant *var;
+	u8 *opmode;
 };
 
 static int s2mps2x_reg_read(void *context, unsigned int reg, unsigned int *val)
@@ -94,18 +95,124 @@ static const struct regmap_config s2mps2x_regmap_config = {
 	.cache_type = REGCACHE_NONE,
 };
 
+static const struct {
+	u8 hw_opmode;
+	unsigned int mode;
+} s2mps2x_mode_map[] = {
+	{ S2MPS2X_OPMODE_ON, REGULATOR_MODE_NORMAL },
+	{ S2MPS2X_OPMODE_LOWPOWER, REGULATOR_MODE_IDLE },
+	{ S2MPS2X_OPMODE_SUSPEND, REGULATOR_MODE_STANDBY },
+};
+
+static unsigned int s2mps2x_of_map_mode(unsigned int val)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(s2mps2x_mode_map); i++) {
+		if (s2mps2x_mode_map[i].hw_opmode == val)
+			return s2mps2x_mode_map[i].mode;
+	}
+
+	return REGULATOR_MODE_INVALID;
+}
+
+static int s2mps2x_mode_to_hw(unsigned int mode, u8 *hw_val)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(s2mps2x_mode_map); i++) {
+		if (s2mps2x_mode_map[i].mode == mode) {
+			*hw_val = FIELD_PREP(S2MPS2X_ENABLE_MASK,
+					     s2mps2x_mode_map[i].hw_opmode);
+			return 0;
+		}
+	}
+
+	return -EINVAL;
+}
+
+static int s2mps2x_enable(struct regulator_dev *rdev)
+{
+	struct s2mps2x_ctx *ctx = rdev_get_drvdata(rdev);
+	unsigned int id = rdev_get_id(rdev);
+
+	return regmap_update_bits(rdev->regmap, rdev->desc->enable_reg,
+				  rdev->desc->enable_mask, ctx->opmode[id]);
+}
+
+static int s2mps2x_disable(struct regulator_dev *rdev)
+{
+	return regmap_update_bits(rdev->regmap, rdev->desc->enable_reg,
+				  rdev->desc->enable_mask,
+				  FIELD_PREP(S2MPS2X_ENABLE_MASK, S2MPS2X_OPMODE_OFF));
+}
+
+static int s2mps2x_is_enabled(struct regulator_dev *rdev)
+{
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(rdev->regmap, rdev->desc->enable_reg, &val);
+	if (ret)
+		return ret;
+
+	/* Any non-zero 2-bit opmode (SUSPEND/LOWPOWER/ON) keeps the rail enabled. */
+	return (val & rdev->desc->enable_mask) != 0;
+}
+
+static int s2mps2x_set_mode(struct regulator_dev *rdev, unsigned int mode)
+{
+	struct s2mps2x_ctx *ctx = rdev_get_drvdata(rdev);
+	unsigned int id = rdev_get_id(rdev);
+	unsigned int cur;
+	u8 hw_val;
+	int ret;
+
+	ret = s2mps2x_mode_to_hw(mode, &hw_val);
+	if (ret)
+		return ret;
+
+	ctx->opmode[id] = hw_val;
+
+	ret = regmap_read(rdev->regmap, rdev->desc->enable_reg, &cur);
+	if (ret)
+		return ret;
+
+	if ((cur & rdev->desc->enable_mask) == 0)
+		return 0;
+
+	return regmap_update_bits(rdev->regmap, rdev->desc->enable_reg,
+				  rdev->desc->enable_mask, hw_val);
+}
+
+static unsigned int s2mps2x_get_mode(struct regulator_dev *rdev)
+{
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(rdev->regmap, rdev->desc->enable_reg, &val);
+	if (ret)
+		return REGULATOR_MODE_INVALID;
+
+	return s2mps2x_of_map_mode(FIELD_GET(S2MPS2X_ENABLE_MASK, val));
+}
+
 static const struct regulator_ops s2mps2x_ldo_ops = {
-	.enable = regulator_enable_regmap,
-	.disable = regulator_disable_regmap,
-	.is_enabled = regulator_is_enabled_regmap,
+	.enable = s2mps2x_enable,
+	.disable = s2mps2x_disable,
+	.is_enabled = s2mps2x_is_enabled,
+	.set_mode = s2mps2x_set_mode,
+	.get_mode = s2mps2x_get_mode,
 	.list_voltage = regulator_list_voltage_linear,
 	.get_voltage_sel = regulator_get_voltage_sel_regmap,
 };
 
 static const struct regulator_ops s2mps2x_ldo_switch_ops = {
-	.enable = regulator_enable_regmap,
-	.disable = regulator_disable_regmap,
-	.is_enabled = regulator_is_enabled_regmap,
+	.enable = s2mps2x_enable,
+	.disable = s2mps2x_disable,
+	.is_enabled = s2mps2x_is_enabled,
+	.set_mode = s2mps2x_set_mode,
+	.get_mode = s2mps2x_get_mode,
 };
 
 /* S2MPS23 */
@@ -167,6 +274,10 @@ static int s2mps2x_probe(struct platform_device *pdev)
 	if (!ctx)
 		return -ENOMEM;
 	ctx->var = var;
+	ctx->opmode = devm_kcalloc(dev, var->num_ldos, sizeof(*ctx->opmode),
+				   GFP_KERNEL);
+	if (!ctx->opmode)
+		return -ENOMEM;
 
 	ctx->acpm = devm_acpm_get_by_node(dev, dev->parent->of_node);
 	if (IS_ERR(ctx->acpm))
@@ -176,6 +287,7 @@ static int s2mps2x_probe(struct platform_device *pdev)
 	if (IS_ERR(regmap))
 		return dev_err_probe(dev, PTR_ERR(regmap), "regmap init failed\n");
 	cfg.regmap = regmap;
+	cfg.driver_data = ctx;
 
 	descs = devm_kcalloc(dev, var->num_ldos, sizeof(*descs), GFP_KERNEL);
 	if (!descs)
@@ -186,8 +298,11 @@ static int s2mps2x_probe(struct platform_device *pdev)
 		struct regulator_desc *d = &descs[i];
 		struct regulator_dev *rdev;
 
+		ctx->opmode[i] = S2MPS2X_ENABLE_ON;
+
 		d->name = ldo->name;
 		d->of_match = ldo->name;
+		d->of_map_mode = s2mps2x_of_map_mode;
 		d->regulators_node = "regulators";
 		d->id = i;
 		d->type = REGULATOR_VOLTAGE;
