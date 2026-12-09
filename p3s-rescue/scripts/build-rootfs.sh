@@ -401,7 +401,13 @@ sleep-inactive-ac-timeout=0
 sleep-inactive-battery-type='nothing'
 sleep-inactive-battery-timeout=0
 EOF
-sudo -n chmod 0644 "${MNT}/etc/dconf/profile/user" "${MNT}/etc/dconf/db/local.d/00-no-lock"
+sudo -n tee "${MNT}/etc/dconf/db/local.d/01-osk-size" > /dev/null <<'EOF'
+# Keep OSK at full default height while auto-portrait/auto-landscape are disabled
+# until booted kernels report verified physical panel size 71x158 mm (#79).
+[mobi/phosh/osk]
+scaling=@as []
+EOF
+sudo -n chmod 0644 "${MNT}/etc/dconf/profile/user" "${MNT}/etc/dconf/db/local.d/00-no-lock" "${MNT}/etc/dconf/db/local.d/01-osk-size"
 
 sudo -n chroot "${MNT}" dconf update >> "${LOG}" 2>&1
 
@@ -624,6 +630,13 @@ power-button-action='nothing'
 sleep-inactive-ac-type='nothing'
 sleep-inactive-battery-type='nothing'
 EOF
+sudo -n tee "${MNT}/usr/share/glib-2.0/schemas/99_p3s_osk_scaling.gschema.override" > /dev/null <<'EOF'
+# Disable OSK auto-scaling (auto-portrait/auto-landscape) until booted kernels
+# report verified panel size 71x158 mm instead of 96 DPI fallback 381x846 mm (#79).
+[mobi.phosh.osk]
+scaling=@as []
+EOF
+sudo -n chmod 0644 "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_osk_scaling.gschema.override"
 if [ -f "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override" ]; then
     sudo -n sed -i 's/^idle-delay=.*/idle-delay=300/' "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override"
 fi
