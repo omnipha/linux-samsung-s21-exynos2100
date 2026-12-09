@@ -97,6 +97,7 @@ else
         sudo openssh-server ca-certificates curl nano less procps psmisc iproute2 e2fsprogs python3 libglib2.0-bin
         # Display & Phosh
         phosh phoc squeekboard phosh-mobile-tweaks gnome-session-bin gnome-settings-daemon greetd librsvg2-common gnome-backgrounds
+        libgstreamer1.0-0 libgstreamer-plugins-base1.0-0
         # Mesa & GPU & Input
         libgl1-mesa-dri libegl-mesa0 libgles2 mesa-utils mesa-utils-bin glmark2-es2-wayland libinput-bin libinput-tools grim wlr-randr
         # Networking & Wi-Fi & Bluetooth & Time
@@ -221,142 +222,25 @@ sudo -n tee "${MNT}/etc/p3s-gpu-force-pixman" > /dev/null <<'EOF'
 EOF
 sudo -n chmod 0644 "${MNT}/etc/p3s-gpu-force-pixman"
 
-sudo -n tee "${MNT}/usr/local/bin/p3s-phosh-session" > /dev/null <<'EOF'
-#!/bin/sh
-# p3s Phosh session launcher: uses Panfrost GLES2 when /dev/dri/renderD128 is
-# healthy, falling back automatically to Pixman/software rendering on simpledrm
-# or any GPU fault.
-set -u
+sudo -n cp "${SCRIPT_DIR}/p3s-phosh-session" "${MNT}/usr/local/bin/p3s-phosh-session"
+sudo -n chmod 0755 "${MNT}/usr/local/bin/p3s-phosh-session"
+sudo -n chown 0:0 "${MNT}/usr/local/bin/p3s-phosh-session"
 
-DRM_DIR="${P3S_DRM_DIR:-/dev/dri}"
-PHOSH_CMD="${P3S_PHOSH_SESSION_CMD:-phosh-session}"
-LOGGER_CMD="${P3S_LOGGER_CMD:-logger}"
-SYSTEMCTL_CMD="${P3S_SYSTEMCTL_CMD:-systemctl}"
-DBUS_UPDATE_CMD="${P3S_DBUS_UPDATE_CMD:-dbus-update-activation-environment}"
-DMESG_CMD="${P3S_DMESG_CMD:-dmesg}"
-FORCE_FLAG="${P3S_FORCE_FLAG:-/run/p3s-gpu-force-pixman}"
-PERSIST_FLAG="${P3S_PERSIST_FORCE_FLAG:-/etc/p3s-gpu-force-pixman}"
-CARD_WAIT="${P3S_CARD_WAIT_SECS:-5}"
-FAULT_RE="GPU_SHAREABILITY_FAULT|AS_ACTIVE bit stuck|power transition timeout|gpu soft reset timed out|gpu sched timeout|JOB_CONFIG_FAULT|DATA_INVALID_FAULT|Unhandled Page fault"
-
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-export XDG_SESSION_TYPE="wayland"
-export XDG_CURRENT_DESKTOP="Phosh:GNOME"
-
-i=0
-while [ ! -e "${DRM_DIR}/card0" ] && [ "${i}" -lt "${CARD_WAIT}" ]; do
-    sleep 1
-    i=$((i + 1))
-done
-if [ ! -e "${DRM_DIR}/card0" ]; then
-    echo "p3s-phosh-session: warning: ${DRM_DIR}/card0 not present after ${CARD_WAIT}s" >&2
-    "${LOGGER_CMD}" -t p3s-phosh-session "warning: ${DRM_DIR}/card0 not present after ${CARD_WAIT}s" 2>/dev/null || true
-fi
-
-fallback_pixman() {
-    echo "p3s-phosh-session: using Pixman fallback ($1)" >&2
-    "${LOGGER_CMD}" -t p3s-phosh-session "using Pixman fallback: $1" 2>/dev/null || true
-    unset WLR_RENDER_DRM_DEVICE LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES
-    export WLR_RENDERER=pixman
-    export LIBGL_ALWAYS_SOFTWARE=1
-    export GSK_RENDERER=cairo
-    export WLR_BACKENDS="${WLR_BACKENDS:-drm,libinput}"
-    "${SYSTEMCTL_CMD}" --user unset-environment WLR_RENDER_DRM_DEVICE LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES 2>/dev/null || true
-    "${SYSTEMCTL_CMD}" --user import-environment WLR_RENDERER LIBGL_ALWAYS_SOFTWARE GSK_RENDERER WLR_BACKENDS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
-    "${DBUS_UPDATE_CMD}" --systemd WLR_RENDERER LIBGL_ALWAYS_SOFTWARE GSK_RENDERER WLR_BACKENDS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
-    exec "${PHOSH_CMD}"
-}
-
-[ -e "${PERSIST_FLAG}" ] && fallback_pixman "persistent ${PERSIST_FLAG}"
-[ -e "${FORCE_FLAG}" ] && fallback_pixman "session fault marker ${FORCE_FLAG}"
-
-if "${DMESG_CMD}" 2>/dev/null | grep -qE "${FAULT_RE}"; then
-    fallback_pixman "kernel dmesg contains GPU fault"
-fi
-
-if [ ! -e "${DRM_DIR}/renderD128" ]; then
-    fallback_pixman "missing ${DRM_DIR}/renderD128"
-fi
-
-MESA_G78_LIBDIR="${P3S_MESA_G78_LIBDIR:-/opt/mesa-g78/lib/aarch64-linux-gnu}"
-MESA_G78_EGL="${P3S_MESA_G78_EGL:-/opt/mesa-g78/share/glvnd/egl_vendor.d/50_mesa.json}"
-if [ -d "${MESA_G78_LIBDIR}" ]; then
-    export LD_LIBRARY_PATH="${MESA_G78_LIBDIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-    export LIBGL_DRIVERS_PATH="${MESA_G78_LIBDIR}/dri"
-    export GBM_BACKENDS_PATH="${MESA_G78_LIBDIR}/gbm"
-    if [ -f "${MESA_G78_EGL}" ]; then
-        export __EGL_VENDOR_LIBRARY_FILENAMES="${MESA_G78_EGL}"
+if [ -n "${P3S_OMNIPHA_TREE:-}" ]; then
+    if [ ! -d "${P3S_OMNIPHA_TREE}" ] || [ ! -x "${P3S_OMNIPHA_TREE}/bin/phoc" ]; then
+        echo "ERROR: P3S_OMNIPHA_TREE is invalid: ${P3S_OMNIPHA_TREE}" >&2
+        exit 1
+    fi
+    step "Installing staged /opt/omnipha tree from ${P3S_OMNIPHA_TREE}"
+    sudo -n rm -rf "${MNT}/opt/omnipha"
+    sudo -n mkdir -p "${MNT}/opt/omnipha"
+    sudo -n cp -a "${P3S_OMNIPHA_TREE}/." "${MNT}/opt/omnipha/"
+    sudo -n chown -R 0:0 "${MNT}/opt/omnipha"
+    sudo -n chmod -R a+rX "${MNT}/opt/omnipha"
+    if [ "${P3S_USE_OMNIPHA:-0}" = "1" ]; then
+        sudo -n touch "${MNT}/etc/p3s-use-omnipha"
     fi
 fi
-
-PROBE_REND=$(timeout 6 env -u LIBGL_ALWAYS_SOFTWARE -u WLR_RENDERER -u GSK_RENDERER \
-    PAN_MESA_DEBUG=noafbc python3 - <<'PYEOF' 2>/dev/null || true
-import ctypes, os
-gbm = ctypes.CDLL("libgbm.so.1")
-egl = ctypes.CDLL("libEGL.so.1")
-gles = ctypes.CDLL("libGLESv2.so.2")
-gbm.gbm_create_device.argtypes = [ctypes.c_int]
-gbm.gbm_create_device.restype = ctypes.c_void_p
-gbm.gbm_device_destroy.argtypes = [ctypes.c_void_p]
-egl.eglGetDisplay.argtypes = [ctypes.c_void_p]
-egl.eglGetDisplay.restype = ctypes.c_void_p
-egl.eglInitialize.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
-egl.eglBindAPI.argtypes = [ctypes.c_uint]
-egl.eglChooseConfig.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
-egl.eglCreateContext.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
-egl.eglCreateContext.restype = ctypes.c_void_p
-egl.eglMakeCurrent.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
-egl.eglTerminate.argtypes = [ctypes.c_void_p]
-gles.glGetString.argtypes = [ctypes.c_uint]
-gles.glGetString.restype = ctypes.c_char_p
-fd = os.open(os.environ.get("P3S_DRM_DIR", "/dev/dri") + "/renderD128", os.O_RDWR)
-gdev = gbm.gbm_create_device(fd)
-dpy = egl.eglGetDisplay(gdev)
-maj, minv = ctypes.c_int(), ctypes.c_int()
-egl.eglInitialize(dpy, ctypes.byref(maj), ctypes.byref(minv))
-egl.eglBindAPI(0x30A0)
-cfg = ctypes.c_void_p()
-nc = ctypes.c_int()
-attrs = (ctypes.c_int * 3)(0x3040, 4, 0x3038)
-egl.eglChooseConfig(dpy, attrs, ctypes.byref(cfg), 1, ctypes.byref(nc))
-cattrs = (ctypes.c_int * 3)(0x3098, 2, 0x3038)
-ctx = egl.eglCreateContext(dpy, cfg, None, cattrs)
-egl.eglMakeCurrent(dpy, None, None, ctx)
-r = gles.glGetString(0x1F01)
-print((r or b"").decode("utf-8", "replace"))
-egl.eglMakeCurrent(dpy, None, None, None)
-egl.eglTerminate(dpy)
-gbm.gbm_device_destroy(gdev)
-os.close(fd)
-PYEOF
-)
-
-case "${PROBE_REND}" in
-    *Panfrost*|*panfrost*|*Mali*|*mali*)
-        ;;
-    *)
-        fallback_pixman "Panfrost probe failed or returned non-GPU renderer: ${PROBE_REND:-empty}"
-        ;;
-esac
-
-export PAN_MESA_DEBUG=noafbc
-export WLR_RENDER_DRM_DEVICE="${DRM_DIR}/renderD128"
-export WLR_RENDERER=gles2
-unset LIBGL_ALWAYS_SOFTWARE GSK_RENDERER
-"${SYSTEMCTL_CMD}" --user unset-environment LIBGL_ALWAYS_SOFTWARE GSK_RENDERER 2>/dev/null || true
-"${SYSTEMCTL_CMD}" --user import-environment PAN_MESA_DEBUG WLR_RENDER_DRM_DEVICE WLR_RENDERER LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
-"${DBUS_UPDATE_CMD}" --systemd PAN_MESA_DEBUG WLR_RENDER_DRM_DEVICE WLR_RENDERER LD_LIBRARY_PATH LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH __EGL_VENDOR_LIBRARY_FILENAMES XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null || true
-"${LOGGER_CMD}" -t p3s-phosh-session "starting phosh-session on Panfrost (${PROBE_REND})" 2>/dev/null || true
-
-"${PHOSH_CMD}"
-RC=$?
-if [ "${RC}" -ne 0 ] || "${DMESG_CMD}" 2>/dev/null | grep -qE "${FAULT_RE}"; then
-    : > "${FORCE_FLAG}" 2>/dev/null || true
-    "${LOGGER_CMD}" -t p3s-phosh-session "phosh-session exited rc=${RC}; armed ${FORCE_FLAG} for Pixman fallback" 2>/dev/null || true
-fi
-exit "${RC}"
-EOF
-sudo -n chmod 0755 "${MNT}/usr/local/bin/p3s-phosh-session"
 
 sudo -n tee "${MNT}/usr/local/bin/p3s-phosh-check" > /dev/null <<'EOF'
 #!/bin/sh
