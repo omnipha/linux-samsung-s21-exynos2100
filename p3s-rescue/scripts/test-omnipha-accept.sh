@@ -27,6 +27,12 @@ fi
 if "${TARGET}" --unknown-flag 10.0.0.2 >/dev/null 2>&1; then
 	fail "expected unknown flag to exit 2"
 fi
+if "${TARGET}" --expected-greetd-starts abc 10.0.0.2 >/dev/null 2>&1; then
+	fail "expected invalid --expected-greetd-starts to exit 2"
+fi
+if "${TARGET}" --since '123;id' 10.0.0.2 >/dev/null 2>&1; then
+	fail "expected invalid --since to exit 2"
+fi
 ok "executable, syntax, no pgrep, and CLI guards pass"
 
 # Setup fake /proc, /sys/class/backlight, runtime socket dir, and remote stubs
@@ -249,12 +255,86 @@ PYEOF
 EOF
 cat > "${STUB_BIN}/journalctl" <<'EOF'
 #!/bin/sh
-echo "Dec 09 19:00:10 mb011 systemd[1]: Started greetd.service - Greeter daemon."
-if [ "${MOCK_GREETD_RESTARTS:-0}" -gt 0 ]; then
+since=""
+mode=""
+prev=""
+for arg in "$@"; do
+	if [ "${prev}" = "--since" ]; then
+		since="${arg}"
+		prev=""
+		continue
+	fi
+	case "${arg}" in
+		--since) prev="--since" ;;
+		--since=*) since="${arg#--since=}" ;;
+		greetd.service) mode="greetd" ;;
+		systemd-coredump) mode="coredump" ;;
+		_UID=*|--user) [ -z "${mode}" ] && mode="user" ;;
+	esac
+done
+
+since_after() {
+	python3 - "${since}" "$1" <<'PY'
+import sys
+s, ev = sys.argv[1], float(sys.argv[2])
+if not s:
+    sys.exit(0)
+sv = float(s[1:]) if s.startswith("@") else 0.0
+sys.exit(0 if ev >= sv else 1)
+PY
+}
+
+if [ "${mode}" = "coredump" ]; then
+	if [ "${MOCK_SESSION_CRASH:-}" = "core" ] && since_after 1796858010.0; then
+		echo "Dec 09 19:10:10 mb011 systemd-coredump[999]: Process 555 (keel) of user 1000 dumped core."
+	fi
+	exit 0
+fi
+
+if [ "${mode}" = "user" ]; then
+	if [ "${MOCK_SESSION_JOURNAL_UNREADABLE:-0}" = "1" ]; then
+		exit 1
+	fi
+	if since_after 1796858000.1 && ! since_after 1796858000.5 && [ "${MOCK_SESSION_CRASH:-}" = "pre_restart_only" ]; then
+		echo "Dec 09 19:10:00 mb011 rudder[400]: Error flushing display: Broken pipe"
+	fi
+	if since_after 1796858005.0; then
+		echo "Dec 09 19:10:05 mb011 systemd[1000]: deck.service: Main process exited, code=exited, status=0/SUCCESS"
+		case "${MOCK_SESSION_CRASH:-}" in
+			exit1)
+				echo "Dec 09 19:10:08 mb011 systemd[1000]: deck.service: Main process exited, code=exited, status=1/FAILURE"
+				echo "Dec 09 19:10:08 mb011 systemd[1000]: deck.service: Failed with result 'exit-code'."
+				;;
+			broken_pipe)
+				echo "Dec 09 19:10:09 mb011 rudder[501]: Error flushing display: Broken pipe"
+				;;
+		esac
+	fi
+	exit 0
+fi
+
+# Default: greetd.service
+if since_after 1796850010.0; then
+	echo "Dec 09 19:00:10 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+fi
+if [ "${MOCK_GREETD_RESTARTS:-0}" -gt 0 ] && since_after 1796850025.0; then
 	echo "Dec 09 19:00:25 mb011 systemd[1]: greetd.service: Scheduled restart job, restart counter is at 1."
 	echo "Dec 09 19:00:26 mb011 systemd[1]: Started greetd.service - Greeter daemon."
 fi
-echo "Dec 09 19:10:00 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+if since_after 1796858000.0; then
+	echo "Dec 09 19:10:00 mb011 systemd[1]: Stopping greetd.service - Greeter daemon..."
+	echo "Dec 09 19:10:00 mb011 systemd[1]: Stopped greetd.service - Greeter daemon."
+	echo "Dec 09 19:10:00 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+fi
+if [ "${MOCK_DEPLOY_EXTRA_RESTARTS:-0}" -gt 0 ] && since_after 1796858015.0; then
+	echo "Dec 09 19:10:15 mb011 systemd[1]: greetd.service: Scheduled restart job, restart counter is at 1."
+	echo "Dec 09 19:10:15 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+fi
+if [ "${MOCK_DEPLOY_EXTRA_START_NO_SCHED:-0}" -gt 0 ] && since_after 1796858020.0; then
+	echo "Dec 09 19:10:20 mb011 systemd[1]: Stopping greetd.service - Greeter daemon..."
+	echo "Dec 09 19:10:20 mb011 systemd[1]: Stopped greetd.service - Greeter daemon."
+	echo "Dec 09 19:10:20 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+fi
 EOF
 chmod +x "${STUB_BIN}"/*
 
@@ -353,8 +433,32 @@ P3S_PROC_DIR="${PROC_OK}" MOCK_STAY_BLANKED=1 expect_fail "stays-blanked" 'FAIL:
 P3S_PROC_DIR="${PROC_OK}" MOCK_OSK_SAME_PIXELS=1 expect_fail "osk-unchanged-pixels" 'FAIL: \[osk_screenshot\] OSK_VISIBLE_PIXELS=no' run_case "${TARGET}" 10.0.0.2
 P3S_PROC_DIR="${PROC_OK}" MOCK_OSK_BLANK_BOTTOM=1 expect_fail "osk-blank-editor-bottom" 'FAIL: \[osk_screenshot\] OSK_VISIBLE_PIXELS=no' run_case "${TARGET}" 10.0.0.2
 P3S_PROC_DIR="${PROC_OK}" MOCK_TOUCH_FAIL=1 expect_fail "touch-fail" 'FAIL: \[touch_accept\]' run_case "${TARGET}" 10.0.0.2
-P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 expect_fail "greetd-restarts" 'FAIL: \[greetd_restarts\]' run_case "${TARGET}" 10.0.0.2
+P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 expect_fail "greetd-restarts-standalone" 'FAIL: \[greetd_restarts\]' run_case "${TARGET}" 10.0.0.2
+P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 MOCK_DEPLOY_EXTRA_RESTARTS=1 expect_fail "deploy-extra-restart" 'FAIL: \[greetd_restarts\] unexpected=1' \
+	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --expected-greetd-starts 1
+P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 MOCK_DEPLOY_EXTRA_START_NO_SCHED=1 expect_fail "deploy-extra-start" 'FAIL: \[greetd_restarts\] unexpected=1' \
+	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --expected-greetd-starts 1
+P3S_PROC_DIR="${PROC_OK}" MOCK_SESSION_CRASH=exit1 expect_fail "session-crash-exit1" 'FAIL: \[session_crashes\] crashes=2.*deck\.service' \
+	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --expected-greetd-starts 1
+P3S_PROC_DIR="${PROC_OK}" MOCK_SESSION_CRASH=broken_pipe expect_fail "session-crash-broken-pipe" 'FAIL: \[session_crashes\] crashes=1.*Broken pipe' \
+	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --expected-greetd-starts 1
+P3S_PROC_DIR="${PROC_OK}" MOCK_SESSION_CRASH=core expect_fail "session-crash-coredump" 'FAIL: \[session_crashes\] crashes=1.*dumped core' \
+	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --expected-greetd-starts 1
+P3S_PROC_DIR="${PROC_OK}" MOCK_SESSION_JOURNAL_UNREADABLE=1 expect_fail "session-journal-unreadable" 'FAIL: \[session_crashes\] user session journal missing or unreadable' \
+	run_case "${TARGET}" 10.0.0.2
 P3S_PROC_DIR="${PROC_OK}" MOCK_SSH_FAIL=1 expect_fail "ssh-fail" 'reason=ssh_failed' run_case "${TARGET}" 10.0.0.2
+
+# 5. Deploy restart only with prior boot greetd crash + pre-restart teardown noise -> PASS
+OUT_DEP_ONLY="${TMPDIR_ROOT}/out-deploy-only"
+DEP_ONLY=$(P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 MOCK_SESSION_CRASH=pre_restart_only \
+	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --expected-greetd-starts 1 --out-dir "${OUT_DEP_ONLY}")
+grep -qE '^PASS: \[greetd_restarts\] unexpected=0 .*started=1, expected_starts=1' <<< "${DEP_ONLY}" \
+	|| fail "deploy-only greetd check did not pass cleanly: ${DEP_ONLY}"
+grep -qE '^PASS: \[session_crashes\] crashes=0 \(since=@1796858000\.500000\)' <<< "${DEP_ONLY}" \
+	|| fail "deploy-only session_crashes check failed on benign status=0/pre-restart noise: ${DEP_ONLY}"
+tail -n1 <<< "${DEP_ONLY}" | grep -qE '^OMNIPHA_ACCEPT_PASS .*greetd_restarts=0 session_crashes=0 ' \
+	|| fail "deploy-only summary unexpected: ${DEP_ONLY}"
+ok "deploy restart only passes while prior boot crash + extra post-deploy restarts + session crashes fail strictly"
 
 # Negative grim failure must still kill editor and restore SetVisible=false
 OUT_GRIM_FAIL="${TMPDIR_ROOT}/neg-grim-fail"
@@ -367,6 +471,6 @@ grep -q 'FAIL: \[osk_screenshot\]' <<< "${GRIM_FAIL_OUT}" || fail "missing osk_s
 GRIM_FAIL_ORDER=$(sed -E 's/:.*//' "${EVENTS_LOG}" | paste -sd',')
 [ "${GRIM_FAIL_ORDER}" = "GET_NAME_OWNER,OSK_SET_FALSE,GRIM_BASE,EDITOR_START,OSK_GET_VISIBLE,OSK_SET_TRUE,GRIM_SHOT,EDITOR_STOP,OSK_SET_FALSE" ] \
 	|| fail "grim failure did not stop editor / restore SetVisible=false: ${GRIM_FAIL_ORDER}"
-ok "all 10 negative controls fail non-zero, detect missing/blank OSK pixels and persistent blanking, and clean up editor + OSK state"
+ok "all 16 negative controls fail non-zero, detect restarts/session-crashes/missing OSK pixels, and clean up editor + OSK state"
 
 echo "ALL_TESTS_PASSED (${PASS})"
