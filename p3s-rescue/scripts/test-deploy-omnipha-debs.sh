@@ -279,6 +279,10 @@ if grep -q "P3S_OSK_RESET=1" <<< "\${cmd}"; then
 fi
 if grep -q "systemctl restart greetd.service" <<< "\${cmd}"; then
     echo "RESTART_GREETD" >> "${EVENTS_LOG}"
+    if [ "\${MOCK_NO_CURSOR:-0}" != "1" ]; then
+        echo "DEPLOY_RESTART_CURSOR=s=testboot;i=20"
+        echo "DEPLOY_SESSION_CURSOR=s=testboot;i=24"
+    fi
     echo "DEPLOY_RESTART_SINCE=@1796858000.000000"
     echo "DEPLOY_SESSION_SINCE=@1796858000.500000"
     exit 0
@@ -378,8 +382,11 @@ grep -q '10.0.0.2 ssh-ed25519 AAAA' "${KH}" || fail "known_hosts modified"
 [ "$(wc -l < "${ACCEPT_LOG}")" -eq 1 ] || fail "expected accept helper called once: $(cat "${ACCEPT_LOG}")"
 grep -qF "ssh=${MOCK_SSH_RB}|--host 10.0.0.2 --user rescue --out-dir ${DEBS_DIR}/accept-" "${ACCEPT_LOG}" \
     || fail "accept helper missing target/out_dir: $(cat "${ACCEPT_LOG}")"
-grep -qF -- "--expected-greetd-starts 1 --since @1796858000.000000 --session-since @1796858000.500000" "${ACCEPT_LOG}" \
-    || fail "accept helper missing restart boundary args: $(cat "${ACCEPT_LOG}")"
+grep -qF -- "--after-cursor s=testboot;i=20 --session-after-cursor s=testboot;i=24" "${ACCEPT_LOG}" \
+    || fail "accept helper missing cursor checkpoints: $(cat "${ACCEPT_LOG}")"
+if grep -qE -- '(--max-greetd-restarts|--expected-greetd-starts|--since)' "${ACCEPT_LOG}"; then
+    fail "accept helper unexpectedly passed restart relaxation or fallback --since when cursor succeeded: $(cat "${ACCEPT_LOG}")"
+fi
 grep -qF -- "--known-hosts ${KH}" "${ACCEPT_LOG}" || fail "accept helper missing --known-hosts: $(cat "${ACCEPT_LOG}")"
 DEP_ORDER=$(paste -sd',' "${EVENTS_LOG}")
 [[ "${DEP_ORDER}" == *",VERIFY_OMNIPHA,ACCEPT" ]] || fail "accept did not run right after VERIFY_OMNIPHA: ${DEP_ORDER}"
@@ -703,14 +710,19 @@ PYEOF
 EOF
 cat > "${ACCEPT_E2E_STUBS}/journalctl" <<'EOF'
 #!/bin/sh
+cursor=""
 since=""
 mode=""
 prev=""
 for arg in "$@"; do
-    if [ "${prev}" = "--since" ]; then
+    if [ "${prev}" = "--after-cursor" ]; then
+        cursor="${arg}"; prev=""; continue
+    elif [ "${prev}" = "--since" ]; then
         since="${arg}"; prev=""; continue
     fi
     case "${arg}" in
+        --after-cursor) prev="--after-cursor" ;;
+        --after-cursor=*) cursor="${arg#--after-cursor=}" ;;
         --since) prev="--since" ;;
         --since=*) since="${arg#--since=}" ;;
         greetd.service) mode="greetd" ;;
@@ -718,35 +730,40 @@ for arg in "$@"; do
         _UID=*|--user) [ -z "${mode}" ] && mode="user" ;;
     esac
 done
-since_after() {
-    python3 - "${since}" "$1" <<'PY'
-import sys
-s, ev = sys.argv[1], float(sys.argv[2])
-if not s:
-    sys.exit(0)
-sv = float(s[1:]) if s.startswith("@") else 0.0
-sys.exit(0 if ev >= sv else 1)
+entry_visible() {
+    python3 - "${cursor}" "${since}" "$1" "$2" <<'PY'
+import re, sys
+cur, s, ev_idx, ev_ts = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
+if cur:
+    m = re.search(r"(?:^|;)i=(\d+)(?:;|$)", cur)
+    cur_idx = int(m.group(1)) if m else 0
+    sys.exit(0 if ev_idx > cur_idx else 1)
+if s:
+    sv = float(s[1:]) if s.startswith("@") else 0.0
+    sys.exit(0 if ev_ts >= sv else 1)
+sys.exit(0)
 PY
 }
 if [ "${mode}" = "coredump" ]; then exit 0; fi
 if [ "${mode}" = "user" ]; then
-    if [ "${MOCK_E2E_SESSION_CRASH:-0}" = "1" ] && since_after 1796858010.0; then
-        echo "Dec 09 19:10:10 mb011 rudder[501]: Error flushing display: Broken pipe"
+    if [ "${MOCK_E2E_SESSION_CRASH:-0}" = "1" ] && entry_visible 30 1796858010.0; then
+        echo "Dec 09 23:15:10 mb011 rudder[501]: Error flushing display: Broken pipe"
     fi
     exit 0
 fi
-if since_after 1796850025.0; then
-    echo "Dec 09 19:00:25 mb011 systemd[1]: greetd.service: Scheduled restart job, restart counter is at 1."
-    echo "Dec 09 19:00:26 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+if entry_visible 12 1796846184.0; then
+    echo "Dec 09 19:56:23 mb011 greetd[4663]: error: check_children: greeter exited without creating a session"
+    echo "Dec 09 19:56:24 mb011 systemd[1]: greetd.service: Scheduled restart job, restart counter is at 1."
+    echo "Dec 09 19:56:24 mb011 systemd[1]: Started greetd.service - Greeter daemon."
 fi
-if since_after 1796858000.0; then
-    echo "Dec 09 19:10:00 mb011 systemd[1]: Stopping greetd.service - Greeter daemon..."
-    echo "Dec 09 19:10:00 mb011 systemd[1]: Stopped greetd.service - Greeter daemon."
-    echo "Dec 09 19:10:00 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+if entry_visible 21 1796858000.0; then
+    echo "Dec 09 23:15:01 mb011 systemd[1]: Stopping greetd.service - Greeter daemon..."
+    echo "Dec 09 23:15:01 mb011 systemd[1]: Stopped greetd.service - Greeter daemon."
+    echo "Dec 09 23:15:01 mb011 systemd[1]: Started greetd.service - Greeter daemon."
 fi
-if [ "${MOCK_E2E_EXTRA_RESTART:-0}" = "1" ] && since_after 1796858015.0; then
-    echo "Dec 09 19:10:15 mb011 systemd[1]: greetd.service: Scheduled restart job, restart counter is at 1."
-    echo "Dec 09 19:10:15 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+if [ "${MOCK_E2E_EXTRA_RESTART:-0}" = "1" ] && entry_visible 30 1796858015.0; then
+    echo "Dec 09 23:15:15 mb011 systemd[1]: greetd.service: Scheduled restart job, restart counter is at 1."
+    echo "Dec 09 23:15:15 mb011 systemd[1]: Started greetd.service - Greeter daemon."
 fi
 EOF
 chmod +x "${ACCEPT_E2E_STUBS}"/*
@@ -779,8 +796,25 @@ E2E_PASS_OUT=$(P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_E2E}"
     P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
     P3S_PROC_DIR="${PROC_OMNI}" \
     "${TARGET}" --debs-dir "${DEBS_DIR}" --accept-out-dir "${TMPDIR_ROOT}/e2e-pass-out" --host 10.0.0.2)
-grep -q 'PASS: \[greetd_restarts\] unexpected=0' <<< "${E2E_PASS_OUT}" || fail "e2e deploy-only greetd_restarts failed: ${E2E_PASS_OUT}"
+grep -qE 'PASS: \[greetd_restarts\] restarts=0 .*scope=cursor=s=testboot;i=20' <<< "${E2E_PASS_OUT}" || fail "e2e deploy-only cursor greetd_restarts failed: ${E2E_PASS_OUT}"
 grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${E2E_PASS_OUT}" || fail "e2e deploy-only missing DEPLOY_PASS: ${E2E_PASS_OUT}"
+
+# 5k-fallback: when cursor is empty, --since fallback filters pre-restart Scheduled restart job -> PASS
+: > "${EVENTS_LOG}"
+: > "${TMPDIR_ROOT}/e2e-osk-on"
+E2E_SINCE_OUT=$(MOCK_NO_CURSOR=1 P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_E2E}" P3S_DEPLOY_WAIT_SECS=1 \
+    P3S_ACCEPT_SETTLE_SECS=0 \
+    P3S_RUNTIME_DIR="${TEST_RT_DIR}" \
+    P3S_SYS_BACKLIGHT_DIR="${ACCEPT_E2E_BL}" \
+    P3S_DISPLAY_WAKE_WAIT=0 P3S_EDITOR_WAIT=0 P3S_OSK_GRIM_WAIT=0 \
+    P3S_EDITOR_CMD="${ACCEPT_E2E_STUBS}/gnome-text-editor" \
+    P3S_TOUCH_ACCEPT_CMD="${ACCEPT_E2E_STUBS}/p3s-touch-accept" \
+    P3S_EXPECTED_KEEL_EXE="${FAKE_BINS}/keel-long-binary" \
+    P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
+    P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
+    P3S_PROC_DIR="${PROC_OMNI}" \
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --accept-out-dir "${TMPDIR_ROOT}/e2e-since-out" --host 10.0.0.2)
+grep -qE 'PASS: \[greetd_restarts\] restarts=0 .*scope=since=@1796858000\.000000' <<< "${E2E_SINCE_OUT}" || fail "e2e since-fallback failed: ${E2E_SINCE_OUT}"
 
 : > "${EVENTS_LOG}"
 : > "${TMPDIR_ROOT}/e2e-osk-on"
@@ -798,7 +832,7 @@ if E2E_EXTRA_OUT=$(MOCK_E2E_EXTRA_RESTART=1 P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" 
     "${TARGET}" --debs-dir "${DEBS_DIR}" --accept-out-dir "${TMPDIR_ROOT}/e2e-extra-out" --host 10.0.0.2 2>&1); then
     fail "e2e extra post-deploy restart unexpectedly exited 0"
 fi
-grep -q 'FAIL: \[greetd_restarts\] unexpected=1' <<< "${E2E_EXTRA_OUT}" || fail "e2e extra restart missing greetd_restarts FAIL: ${E2E_EXTRA_OUT}"
+grep -q 'FAIL: \[greetd_restarts\] restarts=1' <<< "${E2E_EXTRA_OUT}" || fail "e2e extra restart missing greetd_restarts FAIL: ${E2E_EXTRA_OUT}"
 if grep -qE 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${E2E_EXTRA_OUT}"; then
     fail "e2e extra restart printed OMNIPHA_DEBS_DEPLOY_PASS"
 fi

@@ -27,8 +27,11 @@ fi
 if "${TARGET}" --unknown-flag 10.0.0.2 >/dev/null 2>&1; then
 	fail "expected unknown flag to exit 2"
 fi
-if "${TARGET}" --expected-greetd-starts abc 10.0.0.2 >/dev/null 2>&1; then
-	fail "expected invalid --expected-greetd-starts to exit 2"
+if "${TARGET}" --after-cursor 's=1;rm -rf' 10.0.0.2 >/dev/null 2>&1; then
+	fail "expected unsafe --after-cursor to exit 2"
+fi
+if "${TARGET}" --session-after-cursor 'bad$cur' 10.0.0.2 >/dev/null 2>&1; then
+	fail "expected unsafe --session-after-cursor to exit 2"
 fi
 if "${TARGET}" --since '123;id' 10.0.0.2 >/dev/null 2>&1; then
 	fail "expected invalid --since to exit 2"
@@ -255,16 +258,19 @@ PYEOF
 EOF
 cat > "${STUB_BIN}/journalctl" <<'EOF'
 #!/bin/sh
+cursor=""
 since=""
 mode=""
 prev=""
 for arg in "$@"; do
-	if [ "${prev}" = "--since" ]; then
-		since="${arg}"
-		prev=""
-		continue
+	if [ "${prev}" = "--after-cursor" ]; then
+		cursor="${arg}"; prev=""; continue
+	elif [ "${prev}" = "--since" ]; then
+		since="${arg}"; prev=""; continue
 	fi
 	case "${arg}" in
+		--after-cursor) prev="--after-cursor" ;;
+		--after-cursor=*) cursor="${arg#--after-cursor=}" ;;
 		--since) prev="--since" ;;
 		--since=*) since="${arg#--since=}" ;;
 		greetd.service) mode="greetd" ;;
@@ -273,20 +279,24 @@ for arg in "$@"; do
 	esac
 done
 
-since_after() {
-	python3 - "${since}" "$1" <<'PY'
-import sys
-s, ev = sys.argv[1], float(sys.argv[2])
-if not s:
-    sys.exit(0)
-sv = float(s[1:]) if s.startswith("@") else 0.0
-sys.exit(0 if ev >= sv else 1)
+entry_visible() {
+	python3 - "${cursor}" "${since}" "$1" "$2" <<'PY'
+import re, sys
+cur, s, ev_idx, ev_ts = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
+if cur:
+    m = re.search(r"(?:^|;)i=(\d+)(?:;|$)", cur)
+    cur_idx = int(m.group(1)) if m else 0
+    sys.exit(0 if ev_idx > cur_idx else 1)
+if s:
+    sv = float(s[1:]) if s.startswith("@") else 0.0
+    sys.exit(0 if ev_ts >= sv else 1)
+sys.exit(0)
 PY
 }
 
 if [ "${mode}" = "coredump" ]; then
-	if [ "${MOCK_SESSION_CRASH:-}" = "core" ] && since_after 1796858010.0; then
-		echo "Dec 09 19:10:10 mb011 systemd-coredump[999]: Process 555 (keel) of user 1000 dumped core."
+	if [ "${MOCK_SESSION_CRASH:-}" = "core" ] && entry_visible 35 1796858010.0; then
+		echo "Dec 09 23:15:10 mb011 systemd-coredump[999]: Process 555 (keel) of user 1000 dumped core."
 	fi
 	exit 0
 fi
@@ -295,45 +305,54 @@ if [ "${mode}" = "user" ]; then
 	if [ "${MOCK_SESSION_JOURNAL_UNREADABLE:-0}" = "1" ]; then
 		exit 1
 	fi
-	if since_after 1796858000.1 && ! since_after 1796858000.5 && [ "${MOCK_SESSION_CRASH:-}" = "pre_restart_only" ]; then
-		echo "Dec 09 19:10:00 mb011 rudder[400]: Error flushing display: Broken pipe"
+	if [ "${MOCK_SESSION_CRASH:-}" = "pre_restart_only" ] && entry_visible 21 1796858000.1 && ! entry_visible 25 1796858000.5; then
+		echo "Dec 09 23:15:01 mb011 rudder[400]: Error flushing display: Broken pipe"
 	fi
-	if since_after 1796858005.0; then
-		echo "Dec 09 19:10:05 mb011 systemd[1000]: deck.service: Main process exited, code=exited, status=0/SUCCESS"
+	if entry_visible 28 1796858005.0; then
+		echo "Dec 09 23:15:05 mb011 systemd[1000]: deck.service: Main process exited, code=exited, status=0/SUCCESS"
 		case "${MOCK_SESSION_CRASH:-}" in
 			exit1)
-				echo "Dec 09 19:10:08 mb011 systemd[1000]: deck.service: Main process exited, code=exited, status=1/FAILURE"
-				echo "Dec 09 19:10:08 mb011 systemd[1000]: deck.service: Failed with result 'exit-code'."
+				echo "Dec 09 23:15:08 mb011 systemd[1000]: deck.service: Main process exited, code=exited, status=1/FAILURE"
+				echo "Dec 09 23:15:08 mb011 systemd[1000]: deck.service: Failed with result 'exit-code'."
 				;;
 			broken_pipe)
-				echo "Dec 09 19:10:09 mb011 rudder[501]: Error flushing display: Broken pipe"
+				echo "Dec 09 23:15:09 mb011 rudder[501]: Error flushing display: Broken pipe"
 				;;
 		esac
 	fi
 	exit 0
 fi
 
-# Default: greetd.service
-if since_after 1796850010.0; then
-	echo "Dec 09 19:00:10 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+# Default: greetd.service matching real mb011 boot sequence
+if entry_visible 1 1796837763.0; then
+	echo "Dec 09 17:36:03 mb011 systemd[1]: Started greetd.service - Greeter daemon."
 fi
-if [ "${MOCK_GREETD_RESTARTS:-0}" -gt 0 ] && since_after 1796850025.0; then
-	echo "Dec 09 19:00:25 mb011 systemd[1]: greetd.service: Scheduled restart job, restart counter is at 1."
-	echo "Dec 09 19:00:26 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+if entry_visible 4 1796840067.0; then
+	echo "Dec 09 18:14:27 mb011 systemd[1]: Stopping greetd.service - Greeter daemon..."
+	echo "Dec 09 18:14:27 mb011 systemd[1]: Stopped greetd.service - Greeter daemon."
+	echo "Dec 09 18:14:27 mb011 systemd[1]: Started greetd.service - Greeter daemon."
 fi
-if since_after 1796858000.0; then
-	echo "Dec 09 19:10:00 mb011 systemd[1]: Stopping greetd.service - Greeter daemon..."
-	echo "Dec 09 19:10:00 mb011 systemd[1]: Stopped greetd.service - Greeter daemon."
-	echo "Dec 09 19:10:00 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+if [ "${MOCK_GREETD_RESTARTS:-0}" -gt 0 ] && entry_visible 12 1796846184.0; then
+	echo "Dec 09 19:56:23 mb011 greetd[4663]: error: check_children: greeter exited without creating a session"
+	echo "Dec 09 19:56:24 mb011 systemd[1]: greetd.service: Scheduled restart job, restart counter is at 1."
+	echo "Dec 09 19:56:24 mb011 systemd[1]: Started greetd.service - Greeter daemon."
 fi
-if [ "${MOCK_DEPLOY_EXTRA_RESTARTS:-0}" -gt 0 ] && since_after 1796858015.0; then
-	echo "Dec 09 19:10:15 mb011 systemd[1]: greetd.service: Scheduled restart job, restart counter is at 1."
-	echo "Dec 09 19:10:15 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+# Optional event right before deploy --since boundary (index 19, ts 1796857999.9)
+if [ "${MOCK_PRE_SINCE_SCHED:-0}" -gt 0 ] && entry_visible 19 1796857999.9; then
+	echo "Dec 09 23:15:00 mb011 systemd[1]: greetd.service: Scheduled restart job, restart counter is at 1."
+	echo "Dec 09 23:15:00 mb011 systemd[1]: Started greetd.service - Greeter daemon."
 fi
-if [ "${MOCK_DEPLOY_EXTRA_START_NO_SCHED:-0}" -gt 0 ] && since_after 1796858020.0; then
-	echo "Dec 09 19:10:20 mb011 systemd[1]: Stopping greetd.service - Greeter daemon..."
-	echo "Dec 09 19:10:20 mb011 systemd[1]: Stopped greetd.service - Greeter daemon."
-	echo "Dec 09 19:10:20 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+# Deliberate deploy systemctl restart greetd.service (index 21..23, ts 1796858000.0)
+if entry_visible 21 1796858000.0; then
+	echo "Dec 09 23:15:01 mb011 systemd[1]: Stopping greetd.service - Greeter daemon..."
+	echo "Dec 09 23:15:01 mb011 systemd[1]: greetd.service: Deactivated successfully."
+	echo "Dec 09 23:15:01 mb011 systemd[1]: Stopped greetd.service - Greeter daemon."
+	echo "Dec 09 23:15:01 mb011 systemd[1]: Started greetd.service - Greeter daemon."
+fi
+# Post-checkpoint unexpected scheduled restart (index 30, ts 1796858015.0)
+if [ "${MOCK_POST_CURSOR_RESTARTS:-0}" -gt 0 ] && entry_visible 30 1796858015.0; then
+	echo "Dec 09 23:15:15 mb011 systemd[1]: greetd.service: Scheduled restart job, restart counter is at 1."
+	echo "Dec 09 23:15:15 mb011 systemd[1]: Started greetd.service - Greeter daemon."
 fi
 EOF
 chmod +x "${STUB_BIN}"/*
@@ -433,32 +452,46 @@ P3S_PROC_DIR="${PROC_OK}" MOCK_STAY_BLANKED=1 expect_fail "stays-blanked" 'FAIL:
 P3S_PROC_DIR="${PROC_OK}" MOCK_OSK_SAME_PIXELS=1 expect_fail "osk-unchanged-pixels" 'FAIL: \[osk_screenshot\] OSK_VISIBLE_PIXELS=no' run_case "${TARGET}" 10.0.0.2
 P3S_PROC_DIR="${PROC_OK}" MOCK_OSK_BLANK_BOTTOM=1 expect_fail "osk-blank-editor-bottom" 'FAIL: \[osk_screenshot\] OSK_VISIBLE_PIXELS=no' run_case "${TARGET}" 10.0.0.2
 P3S_PROC_DIR="${PROC_OK}" MOCK_TOUCH_FAIL=1 expect_fail "touch-fail" 'FAIL: \[touch_accept\]' run_case "${TARGET}" 10.0.0.2
-P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 expect_fail "greetd-restarts-standalone" 'FAIL: \[greetd_restarts\]' run_case "${TARGET}" 10.0.0.2
-P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 MOCK_DEPLOY_EXTRA_RESTARTS=1 expect_fail "deploy-extra-restart" 'FAIL: \[greetd_restarts\] unexpected=1' \
-	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --expected-greetd-starts 1
-P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 MOCK_DEPLOY_EXTRA_START_NO_SCHED=1 expect_fail "deploy-extra-start" 'FAIL: \[greetd_restarts\] unexpected=1' \
-	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --expected-greetd-starts 1
+P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 expect_fail "greetd-restarts-standalone" 'FAIL: \[greetd_restarts\] restarts=1 .*scope=boot' run_case "${TARGET}" 10.0.0.2
+P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 MOCK_POST_CURSOR_RESTARTS=1 expect_fail "post-cursor-restart" 'FAIL: \[greetd_restarts\] restarts=1 .*scope=cursor=s=testboot;i=20' \
+	run_case "${TARGET}" 10.0.0.2 --after-cursor 's=testboot;i=20' --session-after-cursor 's=testboot;i=24'
+P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 MOCK_POST_CURSOR_RESTARTS=1 expect_fail "post-since-restart" 'FAIL: \[greetd_restarts\] restarts=1 .*scope=since=@1796858000\.000000' \
+	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000
 P3S_PROC_DIR="${PROC_OK}" MOCK_SESSION_CRASH=exit1 expect_fail "session-crash-exit1" 'FAIL: \[session_crashes\] crashes=2.*deck\.service' \
-	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --expected-greetd-starts 1
+	run_case "${TARGET}" 10.0.0.2 --after-cursor 's=testboot;i=20' --session-after-cursor 's=testboot;i=24'
 P3S_PROC_DIR="${PROC_OK}" MOCK_SESSION_CRASH=broken_pipe expect_fail "session-crash-broken-pipe" 'FAIL: \[session_crashes\] crashes=1.*Broken pipe' \
-	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --expected-greetd-starts 1
+	run_case "${TARGET}" 10.0.0.2 --after-cursor 's=testboot;i=20' --session-after-cursor 's=testboot;i=24'
 P3S_PROC_DIR="${PROC_OK}" MOCK_SESSION_CRASH=core expect_fail "session-crash-coredump" 'FAIL: \[session_crashes\] crashes=1.*dumped core' \
-	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --expected-greetd-starts 1
+	run_case "${TARGET}" 10.0.0.2 --after-cursor 's=testboot;i=20' --session-after-cursor 's=testboot;i=24'
 P3S_PROC_DIR="${PROC_OK}" MOCK_SESSION_JOURNAL_UNREADABLE=1 expect_fail "session-journal-unreadable" 'FAIL: \[session_crashes\] user session journal missing or unreadable' \
 	run_case "${TARGET}" 10.0.0.2
 P3S_PROC_DIR="${PROC_OK}" MOCK_SSH_FAIL=1 expect_fail "ssh-fail" 'reason=ssh_failed' run_case "${TARGET}" 10.0.0.2
 
-# 5. Deploy restart only with prior boot greetd crash + pre-restart teardown noise -> PASS
-OUT_DEP_ONLY="${TMPDIR_ROOT}/out-deploy-only"
-DEP_ONLY=$(P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 MOCK_SESSION_CRASH=pre_restart_only \
-	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --expected-greetd-starts 1 --out-dir "${OUT_DEP_ONLY}")
-grep -qE '^PASS: \[greetd_restarts\] unexpected=0 .*started=1, expected_starts=1' <<< "${DEP_ONLY}" \
-	|| fail "deploy-only greetd check did not pass cleanly: ${DEP_ONLY}"
-grep -qE '^PASS: \[session_crashes\] crashes=0 \(since=@1796858000\.500000\)' <<< "${DEP_ONLY}" \
-	|| fail "deploy-only session_crashes check failed on benign status=0/pre-restart noise: ${DEP_ONLY}"
-tail -n1 <<< "${DEP_ONLY}" | grep -qE '^OMNIPHA_ACCEPT_PASS .*greetd_restarts=0 session_crashes=0 ' \
-	|| fail "deploy-only summary unexpected: ${DEP_ONLY}"
-ok "deploy restart only passes while prior boot crash + extra post-deploy restarts + session crashes fail strictly"
+# 5. Pre-checkpoint scheduled restart ignored + deliberate systemctl restart alone -> PASS; timestamp fallback boundary -> PASS
+OUT_DEP_CUR="${TMPDIR_ROOT}/out-deploy-cursor"
+DEP_CUR=$(P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 MOCK_SESSION_CRASH=pre_restart_only \
+	run_case "${TARGET}" 10.0.0.2 --after-cursor 's=testboot;i=20' --session-after-cursor 's=testboot;i=24' --out-dir "${OUT_DEP_CUR}")
+grep -qE '^PASS: \[greetd_restarts\] restarts=0 \(started=1, max=0, scope=cursor=s=testboot;i=20\)' <<< "${DEP_CUR}" \
+	|| fail "cursor checkpoint did not isolate deliberate restart cleanly: ${DEP_CUR}"
+grep -qE '^PASS: \[session_crashes\] crashes=0 \(scope=cursor=s=testboot;i=24\)' <<< "${DEP_CUR}" \
+	|| fail "session cursor did not exclude pre-restart teardown noise cleanly: ${DEP_CUR}"
+tail -n1 <<< "${DEP_CUR}" | grep -qE '^OMNIPHA_ACCEPT_PASS .*greetd_restarts=0 session_crashes=0 ' \
+	|| fail "cursor deploy-only summary unexpected: ${DEP_CUR}"
+
+# Deliberate systemctl restart alone without checkpoint -> PASS even standalone
+OUT_DELIB="${TMPDIR_ROOT}/out-deliberate-only"
+DELIB_OUT=$(P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=0 \
+	run_case "${TARGET}" 10.0.0.2 --out-dir "${OUT_DELIB}")
+grep -qE '^PASS: \[greetd_restarts\] restarts=0 \(started=3, max=0, scope=boot\)' <<< "${DELIB_OUT}" \
+	|| fail "deliberate restart alone failed standalone: ${DELIB_OUT}"
+
+# Fallback --since boundary check: 1796857999.9 < 1796858000.0 ignored, >= 1796858000.0 deliberate restart passes
+OUT_SINCE="${TMPDIR_ROOT}/out-since-boundary"
+SINCE_OUT=$(P3S_PROC_DIR="${PROC_OK}" MOCK_GREETD_RESTARTS=1 MOCK_PRE_SINCE_SCHED=1 MOCK_SESSION_CRASH=pre_restart_only \
+	run_case "${TARGET}" 10.0.0.2 --since @1796858000.000000 --session-since @1796858000.500000 --out-dir "${OUT_SINCE}")
+grep -qE '^PASS: \[greetd_restarts\] restarts=0 \(started=1, max=0, scope=since=@1796858000\.000000\)' <<< "${SINCE_OUT}" \
+	|| fail "fallback --since boundary check failed: ${SINCE_OUT}"
+ok "cursor checkpoints ignore pre-checkpoint scheduled restarts, accept deliberate restart alone, enforce strict standalone/post-checkpoint fails, and check --since boundary"
 
 # Negative grim failure must still kill editor and restore SetVisible=false
 OUT_GRIM_FAIL="${TMPDIR_ROOT}/neg-grim-fail"

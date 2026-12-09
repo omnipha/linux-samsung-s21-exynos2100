@@ -20,8 +20,10 @@
 #      already visible -> grim screenshot -> kill editor & SetVisible false;
 #      host stdlib PNG check verifies bottom ~35% pixels differ from baseline
 #      with structured keyboard contrast (OSK_VISIBLE_PIXELS=yes/no)
-#   6. Unexpected greetd restarts in systemd journal (full boot standalone;
-#      since deploy's own systemctl restart greetd.service when --since is set)
+#   6. Scheduled greetd crash-restarts in systemd journal (full boot standalone;
+#      after deploy's exact boot-journal cursor checkpoint when --after-cursor
+#      is passed; deliberate `systemctl restart greetd` is not a Scheduled
+#      restart job). Fallback --since time filtering has wall-clock/boundary limits.
 #   7. Unexpected session crashes of keel/deck/rudder (exit != 0 / core /
 #      Broken pipe in user journal + coredump journal)
 #   8. Single-line PASS/FAIL summary with non-zero exit on FAIL
@@ -30,18 +32,19 @@
 #   p3s-rescue/scripts/p3s-omnipha-accept.sh [OPTIONS] [USER@]HOST
 #
 # Options:
-#   --host [USER@]HOST           Target SSH host (can also be passed positionally)
-#   --user USER                  SSH user if TARGET omits USER@ (default: rescue)
-#   --port PORT                  SSH port (default: 22)
-#   --identity KEY               SSH private key path
-#   --known-hosts PATH           Custom known_hosts file for SSH verification
-#   --out-dir DIR                Output directory for report.txt, baseline.png, osk-visible.png
-#   --since SPEC                 journalctl --since boundary (e.g. @epoch; default: full boot)
-#   --session-since SPEC         journalctl --since boundary for user session crashes (default: --since)
-#   --expected-greetd-starts N   Expected Started greetd.service transitions in window (default: unset)
-#   --max-greetd-restarts N      Maximum allowed unexpected greetd restarts (default: 0)
-#   --touch-skip-uinput          Pass --skip-uinput to device p3s-touch-accept
-#   -h, --help                   Show this help
+#   --host [USER@]HOST            Target SSH host (can also be passed positionally)
+#   --user USER                   SSH user if TARGET omits USER@ (default: rescue)
+#   --port PORT                   SSH port (default: 22)
+#   --identity KEY                SSH private key path
+#   --known-hosts PATH            Custom known_hosts file for SSH verification
+#   --out-dir DIR                 Output directory for report.txt, baseline.png, osk-visible.png
+#   --after-cursor CURSOR         Exact boot-journal cursor checkpoint (default: full boot)
+#   --session-after-cursor CUR    Exact cursor checkpoint for user session crashes (default: --after-cursor)
+#   --since SPEC                  Fallback journalctl --since boundary (time-boundary limits apply)
+#   --session-since SPEC          Fallback --since boundary for user session crashes (default: --since)
+#   --max-greetd-restarts N       Maximum allowed Scheduled restart job count (default: 0)
+#   --touch-skip-uinput           Pass --skip-uinput to device p3s-touch-accept
+#   -h, --help                    Show this help
 
 set -euo pipefail
 
@@ -51,15 +54,16 @@ SSH_PORT="${P3S_SSH_PORT:-22}"
 SSH_IDENTITY="${P3S_SSH_KEY:-}"
 KNOWN_HOSTS="${P3S_SSH_KNOWN_HOSTS:-}"
 OUT_DIR="${P3S_OMNIPHA_ACCEPT_OUT_DIR:-}"
+ACCEPT_AFTER_CURSOR="${P3S_ACCEPT_AFTER_CURSOR:-}"
+ACCEPT_SESSION_AFTER_CURSOR="${P3S_ACCEPT_SESSION_AFTER_CURSOR:-}"
 ACCEPT_SINCE="${P3S_ACCEPT_SINCE:-}"
 ACCEPT_SESSION_SINCE="${P3S_ACCEPT_SESSION_SINCE:-}"
-EXPECTED_GREETD_STARTS="${P3S_EXPECTED_GREETD_STARTS:-}"
 MAX_GREETD_RESTARTS="${P3S_MAX_GREETD_RESTARTS:-0}"
 TOUCH_SKIP_UINPUT=0
 SSH_CMD="${P3S_SSH_CMD:-ssh}"
 
 usage() {
-	sed -n '2,43p' "$0"
+	sed -n '2,47p' "$0"
 }
 
 require_arg() {
@@ -76,11 +80,12 @@ while [ $# -gt 0 ]; do
 	--port)                require_arg $# "$1"; SSH_PORT="$2"; shift 2 ;;
 	--identity)            require_arg $# "$1"; SSH_IDENTITY="$2"; shift 2 ;;
 	--known-hosts)         require_arg $# "$1"; KNOWN_HOSTS="$2"; shift 2 ;;
-	--out-dir|--out)       require_arg $# "$1"; OUT_DIR="$2"; shift 2 ;;
-	--since)               require_arg $# "$1"; ACCEPT_SINCE="$2"; shift 2 ;;
-	--session-since)       require_arg $# "$1"; ACCEPT_SESSION_SINCE="$2"; shift 2 ;;
-	--expected-greetd-starts) require_arg $# "$1"; EXPECTED_GREETD_STARTS="$2"; shift 2 ;;
-	--max-greetd-restarts) require_arg $# "$1"; MAX_GREETD_RESTARTS="$2"; shift 2 ;;
+	--out-dir|--out)          require_arg $# "$1"; OUT_DIR="$2"; shift 2 ;;
+	--after-cursor)           require_arg $# "$1"; ACCEPT_AFTER_CURSOR="$2"; shift 2 ;;
+	--session-after-cursor)   require_arg $# "$1"; ACCEPT_SESSION_AFTER_CURSOR="$2"; shift 2 ;;
+	--since)                  require_arg $# "$1"; ACCEPT_SINCE="$2"; shift 2 ;;
+	--session-since)          require_arg $# "$1"; ACCEPT_SESSION_SINCE="$2"; shift 2 ;;
+	--max-greetd-restarts)    require_arg $# "$1"; MAX_GREETD_RESTARTS="$2"; shift 2 ;;
 	--touch-skip-uinput)   TOUCH_SKIP_UINPUT=1; shift ;;
 	-h|--help)             usage; exit 0 ;;
 	--)                    shift; break ;;
@@ -110,10 +115,14 @@ esac
 case "${MAX_GREETD_RESTARTS}" in
 	''|*[!0-9]*) echo "ERROR: invalid --max-greetd-restarts='${MAX_GREETD_RESTARTS}'" >&2; exit 2 ;;
 esac
-if [ -n "${EXPECTED_GREETD_STARTS}" ]; then
-	case "${EXPECTED_GREETD_STARTS}" in
-		*[!0-9]*) echo "ERROR: invalid --expected-greetd-starts='${EXPECTED_GREETD_STARTS}'" >&2; exit 2 ;;
-	esac
+cursor_re='^[0-9A-Za-z;=,:_+.-]+$'
+if [ -n "${ACCEPT_AFTER_CURSOR}" ] && [[ ! "${ACCEPT_AFTER_CURSOR}" =~ ${cursor_re} ]]; then
+	echo "ERROR: invalid --after-cursor='${ACCEPT_AFTER_CURSOR}'" >&2
+	exit 2
+fi
+if [ -n "${ACCEPT_SESSION_AFTER_CURSOR}" ] && [[ ! "${ACCEPT_SESSION_AFTER_CURSOR}" =~ ${cursor_re} ]]; then
+	echo "ERROR: invalid --session-after-cursor='${ACCEPT_SESSION_AFTER_CURSOR}'" >&2
+	exit 2
 fi
 if [ -n "${ACCEPT_SINCE}" ] && [[ ! "${ACCEPT_SINCE}" =~ ^[0-9A-Za-z.:@_+[:space:]-]+$ ]]; then
 	echo "ERROR: invalid --since='${ACCEPT_SINCE}'" >&2
@@ -165,6 +174,7 @@ REMOTE_ENV="${REMOTE_ENV} P3S_OSK_GRIM_WAIT='${P3S_OSK_GRIM_WAIT:-1}'"
 REMOTE_ENV="${REMOTE_ENV} P3S_EXPECTED_KEEL_EXE='${P3S_EXPECTED_KEEL_EXE:-/usr/bin/keel}'"
 REMOTE_ENV="${REMOTE_ENV} P3S_EXPECTED_DECK_EXE='${P3S_EXPECTED_DECK_EXE:-/usr/libexec/deck}'"
 REMOTE_ENV="${REMOTE_ENV} P3S_EXPECTED_RUDDER_EXE='${P3S_EXPECTED_RUDDER_EXE:-/usr/bin/rudder}'"
+REMOTE_ENV="${REMOTE_ENV} P3S_ACCEPT_AFTER_CURSOR='${ACCEPT_AFTER_CURSOR}' P3S_ACCEPT_SESSION_AFTER_CURSOR='${ACCEPT_SESSION_AFTER_CURSOR}'"
 REMOTE_ENV="${REMOTE_ENV} P3S_ACCEPT_SINCE='${ACCEPT_SINCE}' P3S_ACCEPT_SESSION_SINCE='${ACCEPT_SESSION_SINCE}'"
 
 SSH_RC=0
@@ -182,6 +192,8 @@ EXPECTED_KEEL="${P3S_EXPECTED_KEEL_EXE:-/usr/bin/keel}"
 EXPECTED_DECK="${P3S_EXPECTED_DECK_EXE:-/usr/libexec/deck}"
 EXPECTED_RUDDER="${P3S_EXPECTED_RUDDER_EXE:-/usr/bin/rudder}"
 OSK_WAIT="${P3S_OSK_GRIM_WAIT:-1}"
+ACCEPT_AFTER_CURSOR="${P3S_ACCEPT_AFTER_CURSOR:-}"
+ACCEPT_SESSION_AFTER_CURSOR="${P3S_ACCEPT_SESSION_AFTER_CURSOR:-}"
 ACCEPT_SINCE="${P3S_ACCEPT_SINCE:-}"
 ACCEPT_SESSION_SINCE="${P3S_ACCEPT_SESSION_SINCE:-}"
 
@@ -529,7 +541,9 @@ fi
 
 echo "===GREETD_JOURNAL==="
 j_args=(-b -u greetd.service --no-pager)
-if [ -n "${ACCEPT_SINCE}" ]; then
+if [ -n "${ACCEPT_AFTER_CURSOR}" ]; then
+	j_args+=(--after-cursor "${ACCEPT_AFTER_CURSOR}")
+elif [ -n "${ACCEPT_SINCE}" ]; then
 	j_args+=(--since "${ACCEPT_SINCE}")
 fi
 if j_out=$(sudo -n journalctl "${j_args[@]}" 2>/dev/null || journalctl "${j_args[@]}" 2>/dev/null); then
@@ -542,9 +556,12 @@ else
 fi
 
 echo "===SESSION_CRASH_JOURNAL==="
+sess_cursor="${ACCEPT_SESSION_AFTER_CURSOR:-${ACCEPT_AFTER_CURSOR}}"
 sess_since="${ACCEPT_SESSION_SINCE:-${ACCEPT_SINCE}}"
 uj_args=(-b --no-pager)
-if [ -n "${sess_since}" ]; then
+if [ -n "${sess_cursor}" ]; then
+	uj_args+=(--after-cursor "${sess_cursor}")
+elif [ -n "${sess_since}" ]; then
 	uj_args+=(--since "${sess_since}")
 fi
 sess_filter_re='(keel|deck|rudder|mobi\.phosh\.Shell|mobi\.phosh\.Phoc|sm\.puri\.OSK0|OSK0\.desktop|Error flushing display: Broken pipe|error in client communication)'
@@ -565,7 +582,7 @@ fi
 
 python3 - "${RAW_REPORT}" "${BASE_SHOT_PATH}" "${SHOT_PATH}" "${FINAL_REPORT}" "${SSH_TARGET}" "${MAX_GREETD_RESTARTS}" \
     "${P3S_EXPECTED_KEEL_EXE:-/usr/bin/keel}" "${P3S_EXPECTED_DECK_EXE:-/usr/libexec/deck}" "${P3S_EXPECTED_RUDDER_EXE:-/usr/bin/rudder}" \
-    "${EXPECTED_GREETD_STARTS}" "${ACCEPT_SINCE}" "${ACCEPT_SESSION_SINCE:-${ACCEPT_SINCE}}" <<'PYEOF'
+    "${ACCEPT_AFTER_CURSOR}" "${ACCEPT_SINCE}" "${ACCEPT_SESSION_AFTER_CURSOR:-${ACCEPT_AFTER_CURSOR}}" "${ACCEPT_SESSION_SINCE:-${ACCEPT_SINCE}}" <<'PYEOF'
 import base64
 import hashlib
 import pathlib
@@ -581,9 +598,7 @@ report_path = pathlib.Path(sys.argv[4])
 target = sys.argv[5]
 max_restarts = int(sys.argv[6])
 exp_keel, exp_deck, exp_rudder = sys.argv[7:10]
-expected_starts = int(sys.argv[10]) if sys.argv[10] != "" else None
-accept_since = sys.argv[11]
-session_since = sys.argv[12]
+accept_cursor, accept_since, session_cursor, session_since = sys.argv[10:14]
 
 text = raw_path.read_text(errors="replace")
 sections = {}
@@ -830,27 +845,24 @@ else:
     reason = f"OSK_VISIBLE_PIXELS={osk_visible_pixels} ({pix_detail}); {osk_toggle_line or 'missing'}; baseline={base_info}; shot={osk_info}"
     rec_fail("osk_screenshot", reason)
 
-# 6. Unexpected greetd restarts in journal (excluding expected deploy restart)
+# 6. Scheduled greetd crash-restarts in journal (full boot standalone, or strictly after checkpoint)
 raw_j_lines = [l for l in sections.get("GREETD_JOURNAL", []) if l.strip()]
 if not raw_j_lines or any(l.strip() == "GREETD_JOURNAL_UNREADABLE" for l in raw_j_lines):
     rec_fail("greetd_restarts", "greetd journal missing or unreadable")
 else:
     j_lines = [l for l in raw_j_lines if l.strip() not in ("GREETD_JOURNAL_OK", "-- No entries --")]
-    auto_restarts = sum(1 for l in j_lines if "Scheduled restart job" in l or "restart counter is at" in l)
+    restarts = sum(1 for l in j_lines if "Scheduled restart job" in l or "restart counter is at" in l)
     started = sum(1 for l in j_lines if "Started greetd.service" in l)
-    extra_starts = max(0, started - expected_starts) if expected_starts is not None else 0
-    restarts = max(auto_restarts, extra_starts)
-    since_label = accept_since or "boot"
-    exp_label = str(expected_starts) if expected_starts is not None else "any"
+    greetd_scope = f"cursor={accept_cursor}" if accept_cursor else (f"since={accept_since}" if accept_since else "boot")
     if restarts <= max_restarts and started >= 1:
         rec_pass(
             "greetd_restarts",
-            f"unexpected={restarts} (auto={auto_restarts}, started={started}, expected_starts={exp_label}, max={max_restarts}, since={since_label})",
+            f"restarts={restarts} (started={started}, max={max_restarts}, scope={greetd_scope})",
         )
     else:
         rec_fail(
             "greetd_restarts",
-            f"unexpected={restarts} (auto={auto_restarts}, started={started}, expected_starts={exp_label}, max={max_restarts}, since={since_label})",
+            f"restarts={restarts} (started={started}, max={max_restarts}, scope={greetd_scope})",
         )
 
 # 7. Unexpected session crashes of keel/deck/rudder in user/coredump journal
@@ -860,11 +872,11 @@ if not raw_s_lines or any(l.strip() == "SESSION_JOURNAL_UNREADABLE" for l in raw
 else:
     crash_lines = [l.strip() for l in raw_s_lines if l.strip() != "SESSION_JOURNAL_OK"]
     session_crashes = len(crash_lines)
-    sess_since_label = session_since or "boot"
+    sess_scope = f"cursor={session_cursor}" if session_cursor else (f"since={session_since}" if session_since else "boot")
     if session_crashes == 0:
-        rec_pass("session_crashes", f"crashes=0 (since={sess_since_label})")
+        rec_pass("session_crashes", f"crashes=0 (scope={sess_scope})")
     else:
-        rec_fail("session_crashes", f"crashes={session_crashes} (since={sess_since_label}): {'; '.join(crash_lines[:3])}")
+        rec_fail("session_crashes", f"crashes={session_crashes} (scope={sess_scope}): {'; '.join(crash_lines[:3])}")
 
 status = "PASS" if not fails else "FAIL"
 ver_short = f"keel={pkg_versions.get('keel', '?')} deck={pkg_versions.get('deck', '?')} rudder={pkg_versions.get('rudder', '?')}"

@@ -589,12 +589,26 @@ normalize_since_spec() {
     fi
 }
 
+normalize_cursor_spec() {
+    local raw="${1:-}" cursor_re='^[0-9A-Za-z;=,:_+.-]+$'
+    if [[ "${raw}" =~ ${cursor_re} ]]; then
+        printf '%s\n' "${raw}"
+    fi
+}
+
 echo "Restarting greetd.service on ${HOST}..."
+DEPLOY_RESTART_CURSOR=""
+DEPLOY_SESSION_CURSOR=""
 DEPLOY_RESTART_SINCE=""
 DEPLOY_SESSION_SINCE=""
-restart_meta=$(run_ssh "date -u '+DEPLOY_RESTART_SINCE=@%s.%6N' 2>/dev/null || date -u '+DEPLOY_RESTART_SINCE=@%s'; sudo -n systemctl restart greetd.service; date -u '+DEPLOY_SESSION_SINCE=@%s.%6N' 2>/dev/null || date -u '+DEPLOY_SESSION_SINCE=@%s'")
+# Capture exact boot-journal cursors around our deliberate systemctl restart greetd.service
+# so acceptance inspects only entries after this deploy's checkpoint (without subtracting 1
+# from Scheduled restart job). Falls back to UTC @epoch only if --show-cursor is unavailable.
+restart_meta=$(run_ssh "cur=\$(sudo -n journalctl -b -n 1 --show-cursor --no-pager -q 2>/dev/null || journalctl -b -n 1 --show-cursor --no-pager -q 2>/dev/null || true); cur=\$(printf '%s\n' \"\${cur}\" | sed -n 's/^-- cursor: //p' | tail -n1); [ -n \"\${cur}\" ] && printf 'DEPLOY_RESTART_CURSOR=%s\n' \"\${cur}\"; date -u '+DEPLOY_RESTART_SINCE=@%s.%6N' 2>/dev/null || date -u '+DEPLOY_RESTART_SINCE=@%s'; sudo -n systemctl restart greetd.service; cur2=\$(sudo -n journalctl -b -n 1 --show-cursor --no-pager -q 2>/dev/null || journalctl -b -n 1 --show-cursor --no-pager -q 2>/dev/null || true); cur2=\$(printf '%s\n' \"\${cur2}\" | sed -n 's/^-- cursor: //p' | tail -n1); [ -n \"\${cur2}\" ] && printf 'DEPLOY_SESSION_CURSOR=%s\n' \"\${cur2}\"; date -u '+DEPLOY_SESSION_SINCE=@%s.%6N' 2>/dev/null || date -u '+DEPLOY_SESSION_SINCE=@%s'")
 if [ -n "${restart_meta}" ]; then
     printf '%s\n' "${restart_meta}"
+    DEPLOY_RESTART_CURSOR=$(normalize_cursor_spec "$(printf '%s\n' "${restart_meta}" | sed -n 's/^DEPLOY_RESTART_CURSOR=//p' | tail -n1)")
+    DEPLOY_SESSION_CURSOR=$(normalize_cursor_spec "$(printf '%s\n' "${restart_meta}" | sed -n 's/^DEPLOY_SESSION_CURSOR=//p' | tail -n1)")
     DEPLOY_RESTART_SINCE=$(normalize_since_spec "$(printf '%s\n' "${restart_meta}" | sed -n 's/^DEPLOY_RESTART_SINCE=//p' | tail -n1)")
     DEPLOY_SESSION_SINCE=$(normalize_since_spec "$(printf '%s\n' "${restart_meta}" | sed -n 's/^DEPLOY_SESSION_SINCE=//p' | tail -n1)")
 fi
@@ -690,11 +704,15 @@ if [ "${RUN_ACCEPT}" -eq 1 ]; then
         exit 1
     fi
     settle_session_before_accept
-    accept_args=(--host "${HOST}" --user "${USER}" --out-dir "${ACCEPT_OUT_DIR}" --expected-greetd-starts 1)
-    if [ -n "${DEPLOY_RESTART_SINCE}" ]; then
+    accept_args=(--host "${HOST}" --user "${USER}" --out-dir "${ACCEPT_OUT_DIR}")
+    if [ -n "${DEPLOY_RESTART_CURSOR}" ]; then
+        accept_args+=(--after-cursor "${DEPLOY_RESTART_CURSOR}")
+    elif [ -n "${DEPLOY_RESTART_SINCE}" ]; then
         accept_args+=(--since "${DEPLOY_RESTART_SINCE}")
     fi
-    if [ -n "${DEPLOY_SESSION_SINCE}" ]; then
+    if [ -n "${DEPLOY_SESSION_CURSOR}" ]; then
+        accept_args+=(--session-after-cursor "${DEPLOY_SESSION_CURSOR}")
+    elif [ -n "${DEPLOY_SESSION_SINCE}" ]; then
         accept_args+=(--session-since "${DEPLOY_SESSION_SINCE}")
     fi
     if [ -n "${KNOWN_HOSTS}" ]; then
