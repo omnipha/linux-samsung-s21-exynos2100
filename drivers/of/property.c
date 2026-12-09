@@ -1408,7 +1408,6 @@ DEFINE_SIMPLE_PROP(pwms, "pwms", "#pwm-cells")
 DEFINE_SIMPLE_PROP(resets, "resets", "#reset-cells")
 DEFINE_SIMPLE_PROP(leds, "leds", NULL)
 DEFINE_SIMPLE_PROP(backlight, "backlight", NULL)
-DEFINE_SIMPLE_PROP(panel, "panel", NULL)
 DEFINE_SIMPLE_PROP(msi_parent, "msi-parent", "#msi-cells")
 DEFINE_SIMPLE_PROP(post_init_providers, "post-init-providers", NULL)
 DEFINE_SIMPLE_PROP(access_controllers, "access-controllers", "#access-controller-cells")
@@ -1417,6 +1416,30 @@ DEFINE_SIMPLE_PROP(power_supplies, "power-supplies", NULL)
 DEFINE_SIMPLE_PROP(mmc_pwrseq, "mmc-pwrseq", NULL)
 DEFINE_SUFFIX_PROP(regulators, "-supply", NULL)
 DEFINE_SUFFIX_PROP(gpio, "-gpio", "#gpio-cells")
+
+static struct device_node *parse_panel(struct device_node *np,
+				       const char *prop_name, int index)
+{
+	struct device_node *sup_np;
+
+	sup_np = parse_prop_cells(np, prop_name, index, "panel", NULL);
+	if (!sup_np)
+		return NULL;
+
+	/*
+	 * simple-framebuffer reads only passive panel dimensions and
+	 * orientation properties from DT; a geometry-only panel node has no
+	 * compatible string, device, or driver to satisfy fw_devlink and
+	 * would otherwise defer simpledrm probing indefinitely (#79).
+	 */
+	if (of_device_is_compatible(np, "simple-framebuffer") &&
+	    !of_property_present(sup_np, "compatible")) {
+		of_node_put(sup_np);
+		return NULL;
+	}
+
+	return sup_np;
+}
 
 static struct device_node *parse_pinctrl_n(struct device_node *np,
 					   const char *prop_name, int index)

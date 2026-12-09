@@ -302,6 +302,12 @@ if grep -q "dma_set_mask_and_coherent" "${REPO_DIR}/drivers/gpu/drm/sysfb/simple
 else
 	bad "simpledrm_probe missing 64-bit DMA mask or DECON0 TE trigger unmask"
 fi
+if [ -x "${SCRIPT_DIR}/test-simpledrm-panel.sh" ] \
+   && "${SCRIPT_DIR}/test-simpledrm-panel.sh" --outdir "${OUTDIR}" >/dev/null 2>&1; then
+	ok "simple-framebuffer /panel (71x158 mm) and parse_panel fw_devlink regression check passed (#79)"
+else
+	bad "simple-framebuffer /panel (71x158 mm) or parse_panel fw_devlink regression check failed (#79)"
+fi
 
 section "p3s-gadget.sh host simulation"
 SIM_DIR=$(mktemp -d)
