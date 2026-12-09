@@ -10,7 +10,7 @@
 #   3. Target missing rsync: auto falls back cleanly to tar-over-SSH; --transport rsync fails cleanly.
 #   4. Target missing both rsync and tar fails preflight cleanly before touching flag.
 #   5. tar-over-SSH transport pipeline obeys pipefail and aborts before touching flag on error.
-#   6. Executable-path process check handles 15-char comm-truncated phosh-osk-stevia + preserves known_hosts.
+#   6. Executable-path process check handles /opt/omnipha/*, enforces --unlocked in /proc/<pid>/cmdline, and preserves known_hosts.
 #   7. Partial SSH failure after flag touch, failed --rollback, and soak failure rollback behavior.
 #
 # Usage: p3s-rescue/scripts/test-deploy-omnipha.sh
@@ -41,6 +41,8 @@ make_valid_tree() {
         "${t}/bin" \
         "${t}/libexec" \
         "${t}/lib/aarch64-linux-gnu" \
+        "${t}/lib/systemd/user" \
+        "${t}/share/applications" \
         "${t}/share/glib-2.0/schemas"
     : > "${t}/bin/keel"
     : > "${t}/bin/rudder"
@@ -48,10 +50,14 @@ make_valid_tree() {
     : > "${t}/libexec/deck"
     : > "${t}/lib/aarch64-linux-gnu/libwayland-server.so.0"
     : > "${t}/share/glib-2.0/schemas/gschemas.compiled"
+    printf '[Desktop Entry]\nExec=/opt/omnipha/libexec/deck --unlocked\n' > "${t}/share/applications/mobi.phosh.Shell.desktop"
+    printf '[Service]\nExecStart=/opt/omnipha/libexec/deck --unlocked\n' > "${t}/lib/systemd/user/deck.service"
     chmod 0755 "${t}" "${t}/bin" "${t}/libexec" "${t}/lib" "${t}/lib/aarch64-linux-gnu" \
-               "${t}/share" "${t}/share/glib-2.0" "${t}/share/glib-2.0/schemas"
+               "${t}/lib/systemd" "${t}/lib/systemd/user" \
+               "${t}/share" "${t}/share/applications" "${t}/share/glib-2.0" "${t}/share/glib-2.0/schemas"
     chmod 0755 "${t}/bin/keel" "${t}/bin/rudder" "${t}/bin/deck-session" "${t}/libexec/deck"
-    chmod 0644 "${t}/lib/aarch64-linux-gnu/libwayland-server.so.0" "${t}/share/glib-2.0/schemas/gschemas.compiled"
+    chmod 0644 "${t}/lib/aarch64-linux-gnu/libwayland-server.so.0" "${t}/share/glib-2.0/schemas/gschemas.compiled" \
+               "${t}/share/applications/mobi.phosh.Shell.desktop" "${t}/lib/systemd/user/deck.service"
 }
 
 mkdir -p "${TMP}/mockbin"
@@ -179,6 +185,7 @@ setup_case() {
     printf 'keel\n' > "${d}/proc/101/comm"
     printf 'deck\n' > "${d}/proc/102/comm"
     printf 'rudder\n' > "${d}/proc/103/comm"
+    printf '/opt/omnipha/libexec/deck\0--unlocked\0' > "${d}/proc/102/cmdline"
     ln -s "${d}/fakeopt/opt/omnipha/bin/keel" "${d}/proc/101/exe"
     ln -s "${d}/fakeopt/opt/omnipha/libexec/deck" "${d}/proc/102/exe"
     ln -s "${d}/fakeopt/opt/omnipha/bin/rudder" "${d}/proc/103/exe"
@@ -481,6 +488,57 @@ if [ "${RC6}" -ne 0 ] && [ ! -e "${C6}/remote_flag" ] && grep -qxF "${MARKER}" "
 else
     echo "${OUT6}"
     bad "test 6 failed (rc=${RC6})"
+fi
+
+echo "### test 7: missing --unlocked in staged files or /proc/<pid>/cmdline rejected and rolled back"
+T7_TREE="${TMP}/t7_tree"
+make_valid_tree "${T7_TREE}"
+printf '[Service]\nExecStart=/opt/omnipha/libexec/deck\n' > "${T7_TREE}/lib/systemd/user/deck.service"
+OUT7A=$(
+    P3S_SSH_CMD="${TMP}/mockbin/ssh" \
+    P3S_KNOWN_HOSTS="${C6}/known_hosts" \
+    P3S_LOGDIR="${C6}/log" \
+    "${DEPLOY_BIN}" 192.0.2.10 --tree "${T7_TREE}" --dry-run 2>&1
+)
+RC7A=$?
+if [ "${RC7A}" -ne 0 ] && echo "${OUT7A}" | grep -q 'missing --unlocked'; then
+    ok "staged deck.service missing --unlocked rejected in preflight"
+else
+    echo "${OUT7A}"
+    bad "test 7a failed (rc=${RC7A})"
+fi
+
+C7="${TMP}/c7"
+setup_case "${C7}"
+printf '/opt/omnipha/libexec/deck\0' > "${C7}/proc/102/cmdline"
+OUT7B=$(
+    MOCK_BIN_DIR="${TMP}/mockbin" \
+    MOCK_OPT_ROOT="${C7}/fakeopt" \
+    MOCK_PROC_DIR="${C7}/proc" \
+    MOCK_REMOTE_FLAG="${C7}/remote_flag" \
+    MOCK_REMOTE_STAGE_DIR="${C7}/remote_stage" \
+    MOCK_VERIFY_ONCE="${C7}/verify_once" \
+    MOCK_SSH_OPTS_LOG="${C7}/ssh_opts.log" \
+    MOCK_SSH_CMD_LOG="${C7}/ssh_cmd.log" \
+    MOCK_RSYNC_LOG="${C7}/rsync.log" \
+    MOCK_TAR_LOG="${C7}/tar.log" \
+    P3S_SSH_CMD="${TMP}/mockbin/ssh" \
+    P3S_RSYNC_CMD="${TMP}/mockbin/rsync" \
+    P3S_TAR_CMD="${TMP}/mockbin/tar" \
+    P3S_KNOWN_HOSTS="${C7}/known_hosts" \
+    P3S_LOGDIR="${C7}/log" \
+    P3S_OMNIPHA_WAIT_TRIES=2 \
+    P3S_OMNIPHA_POLL_SECS=0 \
+    "${DEPLOY_BIN}" 192.0.2.10 --tree "${TMP}/tree" --soak-secs 0 2>&1
+)
+RC7B=$?
+if [ "${RC7B}" -ne 0 ] \
+   && echo "${OUT7B}" | grep -q 'missing required arg .*--unlocked' \
+   && [ ! -e "${C7}/remote_flag" ]; then
+    ok "missing --unlocked in /proc/<pid>/cmdline triggers failure and automatic rollback"
+else
+    echo "${OUT7B}"
+    bad "test 7b failed (rc=${RC7B})"
 fi
 
 echo
