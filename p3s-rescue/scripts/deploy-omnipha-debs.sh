@@ -129,12 +129,9 @@ verify_sha256sums() {
 
     local sel
     for sel in "$@"; do
-        if [ -n "${expected_hashes[${sel}]:-}" ]; then
-            actual=$("${SHA256_CMD}" "${dir}/${sel}" | awk '{print tolower($1)}')
-            if [ "${actual}" != "${expected_hashes[${sel}]}" ]; then
-                echo "ERROR: SHA256 mismatch for selected package ${sel}" >&2
-                return 1
-            fi
+        if [ -z "${expected_hashes[${sel}]:-}" ]; then
+            echo "ERROR: selected package not listed in ${sums_file}: ${sel}" >&2
+            return 1
         fi
     done
     return 0
@@ -289,9 +286,8 @@ on_err() {
     if [ "${ROLLBACK_ARMED}" -eq 1 ]; then
         ROLLBACK_ARMED=0
         echo "WARN: deployment step failed (rc=${rc}); invoking rollback..." >&2
-        if ! perform_rollback; then
-            echo "ERROR: automatic rollback also failed!" >&2
-        fi
+        # Call directly (never under if/!/||/&&) so errexit stays active inside every rollback step.
+        perform_rollback
     fi
     exit "${rc}"
 }
@@ -358,8 +354,12 @@ while [ "\$(date +%s)" -le "\${deadline}" ]; do
     rudder_pid=\$(check_exe "\${EXPECTED_RUDDER}" || true)
     wl_sock=\$(find "\${rt_dir}" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' -print 2>/dev/null | head -n1 || true)
     if [ -n "\${keel_pid}" ] && [ -n "\${deck_pid}" ] && [ -n "\${rudder_pid}" ] && [ -n "\${wl_sock}" ]; then
-        osk_owner=\$(XDG_RUNTIME_DIR="\${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=\${rt_dir}/bus" \
-            busctl --user get-name-owner sm.puri.OSK0 2>/dev/null || true)
+        osk_raw=\$(XDG_RUNTIME_DIR="\${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=\${rt_dir}/bus" \
+            busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s sm.puri.OSK0 2>/dev/null || true)
+        osk_owner=""
+        if [[ "\${osk_raw}" =~ ^s[[:space:]]+\"([^\"]+)\"\$ ]]; then
+            osk_owner="\${BASH_REMATCH[1]}"
+        fi
         if [ -n "\${osk_owner}" ]; then
             echo "VERIFY_OK keel=\${keel_pid} deck=\${deck_pid} rudder=\${rudder_pid} wayland=\$(basename "\${wl_sock}") osk=\${osk_owner}"
             exit 0
