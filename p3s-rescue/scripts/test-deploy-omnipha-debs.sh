@@ -216,6 +216,19 @@ if grep -q "tar -C '/tmp/omnipha-debs-" <<< "\${cmd}"; then
     echo "STREAM_DEBS" >> "${EVENTS_LOG}"
     exit 0
 fi
+if grep -q "^REMOTE_TMP=.*bash -s$" <<< "\${cmd}"; then
+    script=\$(cat)
+    grep -q 'apt-get install -d' <<< "\${script}" || { echo "MISSING_DEP_FETCH" >&2; exit 9; }
+    grep -q 'apt-get -s' <<< "\${script}" || { echo "MISSING_DEP_SIM" >&2; exit 9; }
+    grep -q 'ORIGIN' <<< "\${script}" || { echo "MISSING_ORIGIN_HANDLING" >&2; exit 9; }
+    if [ "\${P3S_MOCK_SYMCHECK_FAIL:-0}" = "1" ]; then
+        echo "PRECHECK_SYMBOL_FAIL" >> "${EVENTS_LOG}"
+        echo "ERROR: PRECHECK_SYMBOL_FAIL: /usr/bin/keel: undefined symbol: wl_resource_post_error_vargs" >&2
+        exit 1
+    fi
+    echo "PRECHECK_SYMBOLS" >> "${EVENTS_LOG}"
+    exit 0
+fi
 if grep -q "DEBIAN_FRONTEND=noninteractive apt-get install" <<< "\${cmd}"; then
     echo "INSTALL_OMNIPHA_DEBS" >> "${EVENTS_LOG}"
     exit 0
@@ -272,7 +285,7 @@ if P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_DEPLOY_W
 fi
 # Check exact rollback ordering: reinstall+purge+rm_flag+rm_dropin -> SYNC_SESSION -> RESTART_GREETD -> VERIFY_ROLLBACK
 ORDER=$(paste -sd',' "${EVENTS_LOG}")
-[[ "${ORDER}" == *"PREFLIGHT_PRECACHE,STREAM_DEBS,INSTALL_OMNIPHA_DEBS,SYNC_SESSION,RESTART_GREETD,VERIFY_OMNIPHA,RB_REINSTALL_DEBIAN,RB_PURGE_OMNIPHA,RB_RM_FLAG,RB_RM_DECK_DROPIN,SYNC_SESSION,RESTART_GREETD,VERIFY_ROLLBACK"* ]] \
+[[ "${ORDER}" == *"PREFLIGHT_PRECACHE,STREAM_DEBS,PRECHECK_SYMBOLS,INSTALL_OMNIPHA_DEBS,SYNC_SESSION,RESTART_GREETD,VERIFY_OMNIPHA,RB_REINSTALL_DEBIAN,RB_PURGE_OMNIPHA,RB_RM_FLAG,RB_RM_DECK_DROPIN,SYNC_SESSION,RESTART_GREETD,VERIFY_ROLLBACK"* ]] \
     || fail "unexpected step/rollback order: ${ORDER}"
 ok "missing --unlocked detected via /proc/<pid>/exe scan and ordered rollback executed cleanly"
 
@@ -409,6 +422,18 @@ grep -q 'undefined symbol: wl_resource_post_error_vargs' <<< "${DIAG_OUT}" || fa
 rm -f "${REMOTE_STUB_BIN}/sudo" "${REMOTE_STUB_BIN}/journalctl" "${REMOTE_STUB_BIN}/ldd"
 ok "verification timeout captures journalctl and dynamic-link diagnostics before rollback"
 
+# 5h. Pre-apt symbol/RUNPATH failure aborts cleanly BEFORE apt-get install and WITHOUT triggering rollback
+: > "${EVENTS_LOG}"
+if SYM_FAIL_OUT=$(P3S_MOCK_SYMCHECK_FAIL=1 P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" \
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --host 10.0.0.2 2>&1); then
+    fail "expected pre-apt symbol check failure to abort"
+fi
+grep -q 'PRECHECK_SYMBOL_FAIL' <<< "${SYM_FAIL_OUT}" || fail "missing PRECHECK_SYMBOL_FAIL error: ${SYM_FAIL_OUT}"
+SYM_ORDER=$(paste -sd',' "${EVENTS_LOG}")
+[ "${SYM_ORDER}" = "PREFLIGHT_PRECACHE,STREAM_DEBS,PRECHECK_SYMBOL_FAIL" ] \
+    || fail "pre-apt symbol failure touched apt or rollback unexpectedly: ${SYM_ORDER}"
+ok "pre-apt symbol check fails closed before apt-get install and without triggering rollback"
+
 if [ -n "${P3S_REAL_TX_ROOT:-}" ]; then
     REAL_ROOT="${P3S_REAL_TX_ROOT}"
     REAL_DEBS="${P3S_REAL_TX_DEBS:-/home/gregor/phone-second-life-data/mb011/build/omnipha-debs}"
@@ -532,6 +557,26 @@ EOF
     rm -f "${REAL_ROOT}/etc/apt/apt.conf.d/99offline"
     P3S_SSH_CMD="${REAL_SSH}" P3S_PROC_DIR=/opt/tx-proc P3S_DEPLOY_WAIT_SECS=2 \
         "${TARGET}" --debs-dir "${REAL_DEBS}" --host tx-chroot --user root --rollback >/dev/null
+
+    # 6d. Real pre-apt symbol/RUNPATH check rejects broken omnipha-debs-v6 BEFORE apt-get install, leaving stock phoc/phosh intact
+    BROKEN_DEBS="${P3S_REAL_TX_BROKEN_DEBS:-/home/gregor/phone-second-life-data/mb011/build/omnipha-debs-v6}"
+    if [ -d "${BROKEN_DEBS}" ]; then
+        : > "${REAL_ROOT}/tmp/tx-systemctl.log"
+        if REAL_SYM_FAIL=$(P3S_SSH_CMD="${REAL_SSH}" P3S_PROC_DIR=/opt/tx-proc P3S_DEPLOY_WAIT_SECS=2 \
+            "${TARGET}" --debs-dir "${BROKEN_DEBS}" --host tx-chroot --user root 2>&1); then
+            fail "real-tx broken-debs (${BROKEN_DEBS}) unexpectedly exited 0"
+        fi
+        grep -q 'PRECHECK_SYMBOL_FAIL' <<< "${REAL_SYM_FAIL}" || fail "real-tx broken-debs missing PRECHECK_SYMBOL_FAIL: ${REAL_SYM_FAIL}"
+        [ ! -s "${REAL_ROOT}/tmp/tx-systemctl.log" ] || fail "real-tx broken-debs still invoked systemctl restart"
+        for stock_pkg in phoc phosh phosh-common phosh-mobile-tweaks squeekboard; do
+            st=$(chroot "${REAL_ROOT}" dpkg-query -W -f='${db:Status-Abbrev}' "${stock_pkg}" 2>/dev/null || true)
+            [ "${st}" = "ii " ] || fail "real-tx broken-debs altered stock package ${stock_pkg} (got '${st}')"
+        done
+        if chroot "${REAL_ROOT}" dpkg-query -W keel >/dev/null 2>&1; then
+            fail "real-tx broken-debs installed keel despite PRECHECK_SYMBOL_FAIL"
+        fi
+        ok "real-tx: pre-apt ELF/ldd check rejected broken omnipha-debs-v6 before apt-get, leaving stock Phosh intact"
+    fi
 fi
 
 echo "ALL_TESTS_PASSED (${PASS})"

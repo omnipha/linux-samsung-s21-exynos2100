@@ -320,15 +320,182 @@ sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -d -y --reinstall --no-in
     phoc phosh phosh-common phosh-mobile-tweaks squeekboard >/dev/null
 EOS
 
-# 2. Arm rollback BEFORE the first mutating device step, then stream verified .deb files.
-ROLLBACK_ARMED=1
+# 2. Stream verified .deb files into temp dir and verify target ELF RUNPATH + ldd -r symbols BEFORE mutating apt state.
 REMOTE_TMP="/tmp/omnipha-debs-$$"
 echo "Streaming ${#DEB_FILES[@]} .deb packages from ${DEBS_DIR} to ${HOST}:${REMOTE_TMP}..."
 tar -C "${DEBS_DIR}" -cf - "${DEB_FILES[@]}" | \
     run_ssh "set -Eeuo pipefail; rm -rf '${REMOTE_TMP}' && mkdir -p '${REMOTE_TMP}' && chmod 0755 '${REMOTE_TMP}' && tar -C '${REMOTE_TMP}' -xf - && chmod 0644 '${REMOTE_TMP}'/*.deb"
 
-# 3. Install .deb packages via apt-get (leaving Conflicts/Provides/Replaces resolution to apt cleanly),
-#    clear legacy /etc/p3s-use-omnipha, and configure --unlocked drop-in for deck.
+echo "Checking ELF RUNPATH and target dynamic symbols (ldd -r) on staged .deb binaries..."
+run_ssh "REMOTE_TMP='${REMOTE_TMP}' bash -s" <<'EOS'
+set -Eeuo pipefail
+symdir="${REMOTE_TMP}/symcheck"
+trap 'rc=$?; rm -rf "${symdir}"; [ "${rc}" -eq 0 ] || rm -rf "${REMOTE_TMP}"' EXIT
+rm -rf "${symdir}"
+mkdir -p "${symdir}/deps"
+for deb in "${REMOTE_TMP}"/*.deb; do
+    dpkg-deb -x "${deb}" "${symdir}"
+done
+sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -d -y --no-install-recommends --allow-downgrades \
+    "${REMOTE_TMP}"/*.deb >/dev/null
+apt-get -s -y --no-install-recommends --allow-downgrades install "${REMOTE_TMP}"/*.deb > "${symdir}/apt-sim.txt"
+python3 - "${REMOTE_TMP}" "${symdir}/deps" "${symdir}/apt-sim.txt" <<'PYDEPS'
+import glob, pathlib, re, subprocess, sys
+
+remote_tmp = pathlib.Path(sys.argv[1])
+deps_dir = pathlib.Path(sys.argv[2])
+sim_text = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8", errors="replace")
+local_pkgs = set()
+for deb in sorted(remote_tmp.glob("*.deb")):
+    pkg = subprocess.check_output(["dpkg-deb", "-f", str(deb), "Package"], text=True).strip()
+    if pkg:
+        local_pkgs.add(pkg)
+
+for line in sim_text.splitlines():
+    m = re.match(r"^Inst\s+(\S+)(?:\s+\[[^\]]+\])?\s+\((\S+)\s+(.*?)(?:\s+\[([A-Za-z0-9_-]+)\])?\)(?:\s+\[[^\]]*\])*\s*$", line)
+    if not m:
+        continue
+    pkg, ver, origin, arch = m.groups()
+    if pkg in local_pkgs or origin.startswith("local-deb"):
+        continue
+    ver_enc = ver.replace(":", "%3a")
+    matches = []
+    if arch:
+        cand = f"/var/cache/apt/archives/{pkg}_{ver_enc}_{arch}.deb"
+        if pathlib.Path(cand).is_file():
+            matches = [cand]
+    if not matches:
+        matches = glob.glob(f"/var/cache/apt/archives/{glob.escape(pkg)}_{glob.escape(ver_enc)}_*.deb")
+    if matches:
+        subprocess.run(["dpkg-deb", "-x", matches[0], str(deps_dir)], check=True)
+PYDEPS
+python3 - "${symdir}" "${symdir}/deps" <<'PYEOF'
+import os, pathlib, posixpath, struct, subprocess, sys
+
+root = pathlib.Path(sys.argv[1])
+deps_root = pathlib.Path(sys.argv[2])
+
+def read_elf_runpaths(path: pathlib.Path):
+    data = path.read_bytes()
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        return None
+    e_phoff = struct.unpack_from("<Q", data, 32)[0]
+    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+    e_shoff = struct.unpack_from("<Q", data, 40)[0]
+    e_shentsize, e_shnum = struct.unpack_from("<HH", data, 58)
+    sections = []
+    for i in range(e_shnum):
+        off = e_shoff + i * e_shentsize
+        if off + 44 <= len(data):
+            sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size = struct.unpack_from("<IIQQQQ", data, off)
+            sections.append((sh_addr, sh_offset, sh_size, sh_type))
+    loads = []
+    dyn_off = dyn_size = 0
+    for i in range(e_phnum):
+        off = e_phoff + i * e_phentsize
+        p_type, p_flags, p_offset, p_vaddr, p_paddr, p_filesz = struct.unpack_from("<IIQQQQ", data, off)
+        if p_type == 1:
+            loads.append((p_vaddr, p_offset, p_filesz))
+        elif p_type == 2:
+            dyn_off, dyn_size = p_offset, p_filesz
+    if not dyn_off:
+        return []
+    def vaddr_to_off(va):
+        for sh_addr, sh_offset, sh_size, sh_type in sections:
+            if sh_type != 8 and sh_addr <= va < sh_addr + sh_size:
+                return sh_offset + (va - sh_addr)
+        for p_vaddr, p_offset, p_filesz in loads:
+            if p_vaddr <= va < p_vaddr + p_filesz:
+                return p_offset + (va - p_vaddr)
+        return None
+    strtab_va = strsz = 0
+    rpath_offs = []
+    for off in range(dyn_off, dyn_off + dyn_size, 16):
+        if off + 16 > len(data):
+            break
+        d_tag, d_val = struct.unpack_from("<qQ", data, off)
+        if d_tag == 0:
+            break
+        elif d_tag == 5:
+            strtab_va = d_val
+        elif d_tag == 10:
+            strsz = d_val
+        elif d_tag in (15, 29):
+            rpath_offs.append(d_val)
+    if not rpath_offs or not strtab_va:
+        return []
+    st_off = vaddr_to_off(strtab_va)
+    if st_off is None:
+        return []
+    strtab = data[st_off:st_off + (strsz or 65536)]
+    out = []
+    for r_off in rpath_offs:
+        end = strtab.find(b"\x00", r_off)
+        out.append(strtab[r_off:end if end != -1 else None].decode("utf-8", "replace"))
+    return out
+
+# Only standard library dirs from staged .debs and downloaded apt deps; private subdirs
+# require an explicit validated RPATH/RUNPATH on the executable itself.
+sys_lib_paths = []
+for base in (root, deps_root):
+    for pat in ("lib", "lib/*-linux-gnu*", "usr/lib", "usr/lib/*-linux-gnu*"):
+        for dpath in sorted(base.glob(pat)):
+            if dpath.is_dir():
+                sys_lib_paths.append(str(dpath))
+
+errors = []
+for sub in ("usr/bin", "usr/libexec"):
+    d = root / sub
+    if not d.is_dir():
+        continue
+    for p in sorted(d.iterdir()):
+        if not p.is_file() or p.is_symlink():
+            continue
+        rpaths = read_elf_runpaths(p)
+        if rpaths is None:
+            continue
+        origin = posixpath.dirname("/" + p.relative_to(root).as_posix())
+        ld_paths = []
+        for raw in rpaths:
+            for entry in raw.split(":"):
+                if not entry or "//" in entry:
+                    errors.append(f"malformed RPATH/RUNPATH {entry!r} in /{sub}/{p.name}")
+                    continue
+                exp = entry.replace("${ORIGIN}", origin).replace("$ORIGIN", origin)
+                norm = posixpath.normpath(exp)
+                if not norm.startswith("/"):
+                    errors.append(f"non-absolute RPATH/RUNPATH {entry!r} in /{sub}/{p.name}")
+                    continue
+                rel = norm.lstrip("/")
+                in_stage = [str(b / rel) for b in (root, deps_root) if (b / rel).is_dir()]
+                if in_stage:
+                    ld_paths.extend(in_stage)
+                elif pathlib.Path(norm).is_dir():
+                    ld_paths.append(norm)
+        for sp in sys_lib_paths:
+            if sp not in ld_paths:
+                ld_paths.append(sp)
+        env = os.environ.copy()
+        if ld_paths:
+            env["LD_LIBRARY_PATH"] = ":".join(ld_paths)
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+        res = subprocess.run(["ldd", "-r", str(p)], capture_output=True, text=True, env=env)
+        bad = [l.strip() for l in (res.stdout + "\n" + res.stderr).splitlines() if "not found" in l or "undefined symbol:" in l]
+        if res.returncode != 0 or bad:
+            errors.append(f"/{sub}/{p.name}: " + "; ".join(bad or [f"ldd exited {res.returncode}"]))
+
+if errors:
+    for err in errors:
+        print(f"ERROR: PRECHECK_SYMBOL_FAIL: {err}", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+EOS
+
+# 3. Arm rollback BEFORE the first mutating apt step, then install .deb packages
+#    (leaving Conflicts/Provides/Replaces resolution to apt cleanly), clear legacy
+#    /etc/p3s-use-omnipha, and configure --unlocked drop-in for deck.
+ROLLBACK_ARMED=1
 echo "Installing Omnipha /usr .deb packages on ${HOST}..."
 run_ssh "set -Eeuo pipefail
 sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --allow-downgrades '${REMOTE_TMP}'/*.deb
