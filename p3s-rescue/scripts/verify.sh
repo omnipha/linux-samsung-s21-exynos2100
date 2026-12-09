@@ -1670,6 +1670,32 @@ else
 fi
 rm -f "${_neg_pix_rootfs}"
 
+section "Omnipha /usr deb deployment, minimal GTK4 apps, and fresh rootfs defaults (#70)"
+for helper in p3s-apps-setup.sh deploy-omnipha-debs.sh test-apps-setup.sh test-deploy-omnipha-debs.sh; do
+	if [ -x "${SCRIPT_DIR}/${helper}" ] && bash -n "${SCRIPT_DIR}/${helper}"; then
+		ok "${helper} executable and valid bash syntax"
+	else
+		bad "${helper} missing, not executable, or invalid syntax"
+	fi
+done
+if grep -q 'P3S_DEFAULT_OMNIPHA' "${ROOTFS_BUILDER}" \
+   && grep -q 'P3S_OMNIPHA_DEBS_DIR' "${ROOTFS_BUILDER}" \
+   && grep -q 'gnome-console' "${ROOTFS_BUILDER}" \
+   && grep -q 'epiphany-browser' "${ROOTFS_BUILDER}" \
+   && grep -q 'phosh-mobile-settings' "${ROOTFS_BUILDER}" \
+   && grep -q 'gnome-control-center' "${ROOTFS_BUILDER}" \
+   && grep -q '/usr/bin/deck-session' "${SCRIPT_DIR}/p3s-phosh-session"; then
+	ok "build-rootfs.sh defaults to Omnipha /usr debs + minimal GTK4 apps without /etc/p3s-use-omnipha"
+else
+	bad "build-rootfs.sh or p3s-phosh-session missing default Omnipha /usr deb or minimal app wiring"
+fi
+if "${SCRIPT_DIR}/test-apps-setup.sh" >/dev/null 2>&1 \
+   && "${SCRIPT_DIR}/test-deploy-omnipha-debs.sh" >/dev/null 2>&1; then
+	ok "test-apps-setup.sh and test-deploy-omnipha-debs.sh host regression tests pass"
+else
+	bad "test-apps-setup.sh or test-deploy-omnipha-debs.sh failed"
+fi
+
 section "measure-clk-pd.sh --report/--compare and v54 reference (#54)"
 MEASURE_CLK="${SCRIPT_DIR}/measure-clk-pd.sh"
 CLK_REF="${SCRIPT_DIR}/reference/measure-clk-pd-v54.txt"

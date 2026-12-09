@@ -8,6 +8,7 @@ DRM_DIR="${P3S_DRM_DIR:-/dev/dri}"
 OMNIPHA_FLAG="${P3S_OMNIPHA_FLAG:-/etc/p3s-use-omnipha}"
 OMNIPHA_ROOT="${P3S_OMNIPHA_ROOT:-/opt/omnipha}"
 OMNIPHA_LIBDIR="${OMNIPHA_ROOT}/lib/aarch64-linux-gnu"
+DECK_SESSION_BIN="${P3S_DECK_SESSION_BIN:-/usr/bin/deck-session}"
 PHOSH_CMD="${P3S_PHOSH_SESSION_CMD:-phosh-session}"
 LOGGER_CMD="${P3S_LOGGER_CMD:-logger}"
 SYSTEMCTL_CMD="${P3S_SYSTEMCTL_CMD:-systemctl}"
@@ -107,11 +108,18 @@ if [ -e "${OMNIPHA_FLAG}" ] && [ -n "${OMNIPHA_SESSION_BIN}" ]; then
     sync_omnipha_units
     "${LOGGER_CMD}" -t p3s-phosh-session "Omnipha mode enabled via ${OMNIPHA_FLAG} (${OMNIPHA_ROOT}, session=${OMNIPHA_SESSION_BIN})" 2>/dev/null || true
 elif [ -e "${OMNIPHA_FLAG}" ]; then
-    echo "p3s-phosh-session: warning: ${OMNIPHA_FLAG} set but neither ${OMNIPHA_ROOT}/bin/deck-session nor phosh-session exists; using Debian path" >&2
-    "${LOGGER_CMD}" -t p3s-phosh-session "warning: ${OMNIPHA_FLAG} set but Omnipha session launcher missing; falling back to Debian" 2>/dev/null || true
+    echo "p3s-phosh-session: warning: ${OMNIPHA_FLAG} set but neither ${OMNIPHA_ROOT}/bin/deck-session nor phosh-session exists; using /usr launcher" >&2
+    "${LOGGER_CMD}" -t p3s-phosh-session "warning: ${OMNIPHA_FLAG} set but /opt/omnipha launcher missing; checking /usr launcher" 2>/dev/null || true
     cleanup_omnipha_units
+    if [ -z "${P3S_PHOSH_SESSION_CMD:-}" ] && [ -x "${DECK_SESSION_BIN}" ]; then
+        PHOSH_CMD="${DECK_SESSION_BIN}"
+    fi
 else
     cleanup_omnipha_units
+    if [ -z "${P3S_PHOSH_SESSION_CMD:-}" ] && [ -x "${DECK_SESSION_BIN}" ]; then
+        PHOSH_CMD="${DECK_SESSION_BIN}"
+        "${LOGGER_CMD}" -t p3s-phosh-session "Omnipha /usr session active (${DECK_SESSION_BIN})" 2>/dev/null || true
+    fi
 fi
 
 i=0

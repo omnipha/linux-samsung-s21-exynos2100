@@ -199,9 +199,45 @@ else
     bad "sshd key-only config or host keys missing"
 fi
 
-section "Phosh, Pixman on simpledrm, greetd autologin, no lockscreen/PIN, USB gadget (#51)"
-for bin in usr/bin/phosh-session usr/bin/phoc usr/bin/squeekboard usr/bin/dconf usr/bin/grim usr/bin/wlr-randr usr/sbin/greetd usr/local/bin/p3s-phosh-session usr/local/bin/p3s-phosh-check; do
-    if [ -x "${MNT}/${bin}" ]; then ok "exists: /${bin}"; else bad "missing: /${bin}"; fi
+section "Omnipha / Phosh, Pixman on simpledrm, greetd autologin, minimal GTK4 apps, USB gadget (#51, #70)"
+if [ -x "${MNT}/usr/bin/deck-session" ]; then
+    for bin in usr/bin/deck-session usr/libexec/deck usr/bin/keel usr/bin/rudder usr/bin/dconf usr/bin/grim usr/bin/wlr-randr usr/sbin/greetd usr/local/bin/p3s-phosh-session usr/local/bin/p3s-phosh-check; do
+        if [ -x "${MNT}/${bin}" ]; then ok "exists: /${bin}"; else bad "missing: /${bin}"; fi
+    done
+    if [ ! -e "${MNT}/etc/p3s-use-omnipha" ]; then
+        ok "Omnipha /usr defaults active without /etc/p3s-use-omnipha flag"
+    else
+        bad "/etc/p3s-use-omnipha should not be required in default Omnipha rootfs"
+    fi
+    if [ "$(readlink "${MNT}/usr/share/applications/sm.puri.OSK0.desktop" 2>/dev/null || true)" = "/etc/alternatives/Phosh-OSK" ] \
+       && [ "$(readlink "${MNT}/etc/alternatives/Phosh-OSK" 2>/dev/null || true)" = "/usr/share/rudder/rudder.desktop" ] \
+       && [ "$(readlink "${MNT}/usr/lib/systemd/user/mobi.phosh.OSK.service" 2>/dev/null || true)" = "/etc/alternatives/Phosh-OSK.service" ] \
+       && [ "$(readlink "${MNT}/etc/alternatives/Phosh-OSK.service" 2>/dev/null || true)" = "/usr/share/rudder/rudder.service" ]; then
+        ok "Phosh-OSK alternatives point to rudder.desktop and rudder.service"
+    else
+        bad "Phosh-OSK alternatives do not point to rudder"
+    fi
+else
+    for bin in usr/bin/phosh-session usr/bin/phoc usr/bin/squeekboard usr/bin/dconf usr/bin/grim usr/bin/wlr-randr usr/sbin/greetd usr/local/bin/p3s-phosh-session usr/local/bin/p3s-phosh-check; do
+        if [ -x "${MNT}/${bin}" ]; then ok "exists: /${bin}"; else bad "missing: /${bin}"; fi
+    done
+fi
+for app_spec in \
+    "usr/bin/kgx|usr/share/applications/org.gnome.Console.desktop" \
+    "usr/bin/nautilus|usr/share/applications/org.gnome.Nautilus.desktop" \
+    "usr/bin/epiphany|usr/share/applications/org.gnome.Epiphany.desktop" \
+    "usr/bin/phosh-mobile-settings|usr/share/applications/mobi.phosh.MobileSettings.desktop" \
+    "usr/bin/gnome-control-center|usr/share/applications/org.gnome.Settings.desktop" \
+    "usr/bin/gnome-text-editor|usr/share/applications/org.gnome.TextEditor.desktop" \
+    "usr/bin/gnome-calculator|usr/share/applications/org.gnome.Calculator.desktop" \
+    "usr/bin/gnome-clocks|usr/share/applications/org.gnome.clocks.desktop"; do
+    app_bin="${app_spec%%|*}"
+    app_desk="${app_spec#*|}"
+    if [ -x "${MNT}/${app_bin}" ] && [ -f "${MNT}/${app_desk}" ]; then
+        ok "minimal app installed: /${app_bin} & /${app_desk}"
+    else
+        bad "minimal app missing: /${app_bin} or /${app_desk}"
+    fi
 done
 if grep -q 'command = "/usr/local/bin/p3s-phosh-session"' "${MNT}/etc/greetd/config.toml" \
    && grep -q 'user = "rescue"' "${MNT}/etc/greetd/config.toml" \
@@ -240,12 +276,19 @@ if [ -s "${MNT}/etc/dconf/db/local" ] \
    && grep -q "idle-activation-enabled=true" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
    && grep -q "idle-delay=300" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" \
    && ( [ ! -f "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override" ] || grep -q "^idle-delay=300$" "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override" ) \
-   && grep -q 'ATTR{power/control}="on"' "${MNT}/etc/udev/rules.d/70-p3s-touch-power.rules" \
-   && grep -q "Exec=/usr/libexec/phosh --unlocked" "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop" \
-   && grep -q "ExecStart=/usr/libexec/phosh --unlocked" "${MNT}/etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf"; then
-    ok "Phosh configured for 1440x3200, gnome-backgrounds, compiled dconf local db (300s idle-blank/no-lock), s6sy761 power/control=on, and unlocked systemd user service"
+   && grep -q 'ATTR{power/control}="on"' "${MNT}/etc/udev/rules.d/70-p3s-touch-power.rules"; then
+    EXPECTED_EXEC="/usr/libexec/phosh --unlocked"
+    if [ -x "${MNT}/usr/libexec/deck" ]; then
+        EXPECTED_EXEC="/usr/libexec/deck --unlocked"
+    fi
+    if grep -q "Exec=${EXPECTED_EXEC}" "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop" \
+       && grep -q "ExecStart=${EXPECTED_EXEC}" "${MNT}/etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf"; then
+        ok "Shell configured for 1440x3200, gnome-backgrounds, compiled dconf local db (300s idle-blank/no-lock), s6sy761 power/control=on, and ${EXPECTED_EXEC}"
+    else
+        bad "Shell unlocked launcher mismatch (expected ${EXPECTED_EXEC})"
+    fi
 else
-    bad "Phosh mode, backgrounds, dconf db, or 300s idle/touch-power override invalid"
+    bad "Phosh/Deck mode, backgrounds, dconf db, or 300s idle/touch-power override invalid"
 fi
 if command -v qemu-aarch64 >/dev/null 2>&1; then
     if QEMU_LD_PREFIX="${MNT}" qemu-aarch64 "${MNT}/usr/bin/glib-compile-schemas" --strict --dry-run "${MNT}/usr/share/glib-2.0/schemas" >/dev/null 2>&1; then
