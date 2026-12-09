@@ -283,6 +283,53 @@ fi
     cat "${SESSION_SRC}" | remote "set -euo pipefail; sudo -n tee /usr/local/bin/p3s-phosh-session >/dev/null && sudo -n chmod 0755 /usr/local/bin/p3s-phosh-session && sudo -n chown 0:0 /usr/local/bin/p3s-phosh-session"
 )
 
+echo "Resetting stale per-user /mobi/phosh/osk/scaling override on ${HOST} (best effort)..."
+if ! remote "P3S_OSK_RESET=1 P3S_SESSION_USER='${SSH_USER}' P3S_RUNTIME_DIR='${P3S_RUNTIME_DIR:-}' bash -s" <<'EOS'
+set -u
+if ! command -v dconf >/dev/null 2>&1; then
+    echo "OSK_USER_RESET: skipped (dconf not installed)"
+    exit 0
+fi
+session_user="${P3S_SESSION_USER:-rescue}"
+uid_num=$(id -u 2>/dev/null || echo "")
+if [ -z "${uid_num}" ] || [ "${uid_num}" = "0" ]; then
+    uid_num=$(id -u "${session_user}" 2>/dev/null || id -u rescue 2>/dev/null || echo 1000)
+fi
+rt_dir="${P3S_RUNTIME_DIR:-/run/user/${uid_num}}"
+bus_sock="${rt_dir}/bus"
+run_as_session() {
+    if [ "$(id -u 2>/dev/null || echo 1000)" = "0" ] && id -u "${session_user}" >/dev/null 2>&1; then
+        sudo -n -u "${session_user}" env "$@"
+    else
+        env "$@"
+    fi
+}
+if [ -S "${bus_sock}" ]; then
+    if run_as_session XDG_RUNTIME_DIR="${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=${bus_sock}" \
+        dconf reset /mobi/phosh/osk/scaling 2>/dev/null; then
+        echo "OSK_USER_RESET: reset /mobi/phosh/osk/scaling (${session_user}, uid=${uid_num})"
+    else
+        echo "OSK_USER_RESET: skipped (dconf reset failed for uid=${uid_num})"
+    fi
+elif command -v dbus-run-session >/dev/null 2>&1; then
+    if run_as_session XDG_RUNTIME_DIR="${rt_dir}" \
+        dbus-run-session -- dconf reset /mobi/phosh/osk/scaling 2>/dev/null; then
+        echo "OSK_USER_RESET: reset /mobi/phosh/osk/scaling via dbus-run-session (uid=${uid_num})"
+    else
+        echo "OSK_USER_RESET: skipped (dconf reset failed via dbus-run-session for uid=${uid_num})"
+    fi
+elif run_as_session XDG_RUNTIME_DIR="${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=${bus_sock}" \
+    dconf reset /mobi/phosh/osk/scaling 2>/dev/null; then
+    echo "OSK_USER_RESET: reset /mobi/phosh/osk/scaling (uid=${uid_num})"
+else
+    echo "OSK_USER_RESET: skipped (dconf reset unavailable for uid=${uid_num})"
+fi
+exit 0
+EOS
+then
+    echo "WARN: per-user OSK scaling reset returned non-zero (best-effort; continuing deploy)" >&2
+fi
+
 ARMED_ROLLBACK=0
 on_exit() {
     local rc=$?
