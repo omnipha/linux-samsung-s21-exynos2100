@@ -7,7 +7,7 @@
 #
 # Usage:
 #   p3s-rescue/scripts/deploy-omnipha.sh <host> [--tree PATH] [--user rescue] \
-#       [--soak-secs 15] [--dry-run] [--rollback]
+#       [--transport auto|tar|rsync] [--soak-secs 15] [--dry-run] [--rollback]
 
 set -euo pipefail
 export PATH="/usr/sbin:/sbin:/usr/bin:/bin:${PATH}"
@@ -17,6 +17,8 @@ TREE="${P3S_OMNIPHA_TREE:-/home/gregor/phone-second-life-data/mb011/build/omniph
 SSH_USER="${P3S_SSH_USER:-rescue}"
 SSH_CMD="${P3S_SSH_CMD:-ssh}"
 RSYNC_CMD="${P3S_RSYNC_CMD:-rsync}"
+TAR_CMD="${P3S_TAR_CMD:-tar}"
+TRANSPORT="${P3S_OMNIPHA_TRANSPORT:-auto}"
 SOAK_SECS="${P3S_OMNIPHA_SOAK_SECS:-15}"
 DRY_RUN=0
 DO_ROLLBACK=0
@@ -25,11 +27,12 @@ HOST="${P3S_SSH_HOST:-}"
 usage() {
     cat <<'EOF'
 Usage: p3s-rescue/scripts/deploy-omnipha.sh <host> [options]
-  --tree PATH       Staged /opt/omnipha directory (default: $P3S_OMNIPHA_TREE or mb011/build/omnipha-opt)
-  --user USER       SSH username (default: rescue)
-  --soak-secs N     Post-start stability soak in seconds (default: 15)
-  --dry-run         Validate local tree and print actions without touching the target
-  --rollback        Remove /etc/p3s-use-omnipha and restart greetd on <host>
+  --tree PATH              Staged /opt/omnipha directory (default: $P3S_OMNIPHA_TREE or mb011/build/omnipha-opt)
+  --user USER              SSH username (default: rescue)
+  --transport MODE         Transfer mode: auto (default), tar, or rsync
+  --soak-secs N            Post-start stability soak in seconds (default: 15)
+  --dry-run                Validate local tree and print actions without touching the target
+  --rollback               Remove /etc/p3s-use-omnipha and restart greetd on <host>
 EOF
 }
 
@@ -46,6 +49,7 @@ while [ $# -gt 0 ]; do
         -h|--help) usage; exit 0 ;;
         --tree) require_arg "$@"; TREE="$2"; shift 2 ;;
         --user) require_arg "$@"; SSH_USER="$2"; shift 2 ;;
+        --transport) require_arg "$@"; TRANSPORT="$2"; shift 2 ;;
         --soak-secs) require_arg "$@"; SOAK_SECS="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         --rollback) DO_ROLLBACK=1; shift ;;
@@ -66,6 +70,14 @@ done
 case "${SOAK_SECS}" in
     ''|*[!0-9]*)
         echo "ERROR: --soak-secs must be a non-negative integer (got '${SOAK_SECS}')" >&2
+        exit 2
+        ;;
+esac
+
+case "${TRANSPORT}" in
+    auto|tar|rsync) ;;
+    *)
+        echo "ERROR: --transport must be auto, tar, or rsync (got '${TRANSPORT}')" >&2
         exit 2
         ;;
 esac
@@ -98,7 +110,7 @@ remote() {
 
 rollback_remote() {
     echo "ROLLBACK: removing /etc/p3s-use-omnipha and restarting greetd on ${HOST}..." >&2
-    if ! remote "sudo -n rm -f /etc/p3s-use-omnipha && sudo -n systemctl restart greetd"; then
+    if ! remote "set -euo pipefail; sudo -n rm -f /etc/p3s-use-omnipha && sudo -n systemctl restart greetd"; then
         echo "ERROR: remote rollback failed on ${HOST}" >&2
         return 1
     fi
@@ -106,8 +118,12 @@ rollback_remote() {
 
 if [ "${DO_ROLLBACK}" = "1" ]; then
     if [ "${DRY_RUN}" = "1" ]; then
-        echo "[DRY-RUN] ssh ${SSH_USER}@${HOST} 'sudo -n rm -f /etc/p3s-use-omnipha && sudo -n systemctl restart greetd'"
+        echo "[DRY-RUN] ${SSH_CMD} ${SSH_USER}@${HOST} 'sudo -n rm -f /etc/p3s-use-omnipha && sudo -n systemctl restart greetd'"
         exit 0
+    fi
+    if ! command -v "${SSH_CMD}" >/dev/null 2>&1; then
+        echo "ERROR: missing required host command: ${SSH_CMD}" >&2
+        exit 1
     fi
     rollback_remote
     echo "PASS: rollback completed on ${HOST}"
@@ -115,28 +131,59 @@ if [ "${DO_ROLLBACK}" = "1" ]; then
 fi
 
 SESSION_SRC="${SCRIPT_DIR}/p3s-phosh-session"
-if [ ! -x "${SESSION_SRC}" ]; then
-    echo "ERROR: missing executable ${SESSION_SRC}" >&2
+if [ ! -r "${SESSION_SRC}" ] || [ ! -x "${SESSION_SRC}" ]; then
+    echo "ERROR: missing readable/executable ${SESSION_SRC}" >&2
     exit 1
 fi
 
-for req in \
-    bin/phoc \
-    bin/phosh-osk-stevia \
-    bin/phosh-session \
-    libexec/phosh \
-    lib/aarch64-linux-gnu/libwayland-server.so.0 \
-    share/glib-2.0/schemas/gschemas.compiled; do
-    if [ ! -e "${TREE}/${req}" ]; then
-        echo "ERROR: staged tree ${TREE} missing required file: ${req}" >&2
-        exit 1
+validate_staged_tree() {
+    if [ ! -d "${TREE}" ] || [ ! -r "${TREE}" ] || [ ! -x "${TREE}" ]; then
+        echo "ERROR: staged tree missing or unreadable directory: ${TREE}" >&2
+        echo "Remediation: ensure ${TREE} exists and run: sudo chmod -R a+rX '${TREE}'" >&2
+        return 1
     fi
-done
+
+    local req
+    for req in \
+        bin/phoc \
+        bin/phosh-osk-stevia \
+        bin/phosh-session \
+        libexec/phosh \
+        lib/aarch64-linux-gnu/libwayland-server.so.0 \
+        share/glib-2.0/schemas/gschemas.compiled; do
+        if [ ! -e "${TREE}/${req}" ]; then
+            echo "ERROR: staged tree ${TREE} missing required file: ${req}" >&2
+            return 1
+        fi
+        if [ ! -r "${TREE}/${req}" ]; then
+            echo "ERROR: staged file not readable by caller: ${TREE}/${req}" >&2
+            echo "Remediation: sudo chmod -R a+rX '${TREE}'" >&2
+            return 1
+        fi
+    done
+
+    local bad_entries find_rc=0
+    bad_entries=$(find "${TREE}" \( \
+        \( -type d \( ! -perm -0005 -o ! -readable -o ! -executable \) \) -o \
+        \( -type f \( ! -perm -0004 -o ! -readable \) \) -o \
+        \( \( -path '*/bin/*' -o -path '*/libexec/*' \) -type f ! -perm -0005 \) \
+    \) 2>&1) || find_rc=$?
+
+    if [ "${find_rc}" -ne 0 ] || [ -n "${bad_entries}" ]; then
+        echo "ERROR: staged tree ${TREE} contains unreadable or unprivileged-unusable files (session user 'rescue' requires o+r / o+rx):" >&2
+        printf '%s\n' "${bad_entries}" | head -n 20 >&2
+        echo "Remediation: sudo chmod -R a+rX '${TREE}'" >&2
+        return 1
+    fi
+}
+
+validate_staged_tree
 
 if [ "${DRY_RUN}" = "1" ]; then
-    echo "[DRY-RUN] Staged tree verified: ${TREE}"
+    echo "[DRY-RUN] Staged tree verified (readable & world-usable): ${TREE}"
+    echo "[DRY-RUN] Transport mode: ${TRANSPORT} (auto probes target rsync/tar before touching /etc/p3s-use-omnipha)"
     echo "[DRY-RUN] Would preserve SSH host keys in ${KH}"
-    echo "[DRY-RUN] Would rsync ${TREE}/ -> ${SSH_USER}@${HOST}:/tmp/p3s-omnipha-stage/ and install to /opt/omnipha"
+    echo "[DRY-RUN] Would stage ${TREE}/ -> /opt/omnipha on ${SSH_USER}@${HOST} via tar-over-SSH or rsync"
     echo "[DRY-RUN] Would install ${SESSION_SRC} -> /usr/local/bin/p3s-phosh-session"
     echo "[DRY-RUN] Would arm rollback, create /etc/p3s-use-omnipha, and run: sudo -n systemctl restart greetd"
     echo "[DRY-RUN] Would verify /proc/<pid>/exe under /opt/omnipha/ for phoc, phosh, phosh-osk-stevia and soak ${SOAK_SECS}s"
@@ -144,19 +191,86 @@ if [ "${DRY_RUN}" = "1" ]; then
     exit 0
 fi
 
-for cmd in "${RSYNC_CMD}" "${SSH_CMD}"; do
-    if ! command -v "${cmd}" >/dev/null 2>&1; then
-        echo "ERROR: missing required host command: ${cmd}" >&2
-        exit 1
-    fi
-done
+if ! command -v "${SSH_CMD}" >/dev/null 2>&1; then
+    echo "ERROR: missing required host command: ${SSH_CMD}" >&2
+    exit 1
+fi
 
-echo "Syncing ${TREE}/ to ${SSH_USER}@${HOST}:/opt/omnipha (known_hosts=${KH}) ..."
-remote "rm -rf /tmp/p3s-omnipha-stage && mkdir -p /tmp/p3s-omnipha-stage"
-"${RSYNC_CMD}" -a --delete -e "${SSH_CMD} ${SSH_OPTS[*]}" "${TREE}/" "${SSH_USER}@${HOST}:/tmp/p3s-omnipha-stage/"
+echo "Running target preflight on ${SSH_USER}@${HOST} (known_hosts=${KH}) ..."
+PREFLIGHT_OUT=""
+if ! PREFLIGHT_OUT=$(remote "set -euo pipefail; sudo -n true; printf 'HAVE_RSYNC=%s\nHAVE_TAR=%s\n' \"\$(command -v rsync >/dev/null 2>&1 && echo 1 || echo 0)\" \"\$(command -v tar >/dev/null 2>&1 && echo 1 || echo 0)\""); then
+    echo "ERROR: target preflight failed on ${HOST} (check SSH connectivity, host key in ${KH}, and passwordless sudo)" >&2
+    exit 1
+fi
 
-remote "sudo -n rsync -a --delete /tmp/p3s-omnipha-stage/ /opt/omnipha/ && sudo -n chown -R 0:0 /opt/omnipha && rm -rf /tmp/p3s-omnipha-stage"
-remote "sudo -n tee /usr/local/bin/p3s-phosh-session >/dev/null && sudo -n chmod 0755 /usr/local/bin/p3s-phosh-session && sudo -n chown 0:0 /usr/local/bin/p3s-phosh-session" < "${SESSION_SRC}"
+HAVE_RSYNC=0
+HAVE_TAR=0
+while IFS='=' read -r k v; do
+    case "${k}" in
+        HAVE_RSYNC) HAVE_RSYNC="${v}" ;;
+        HAVE_TAR) HAVE_TAR="${v}" ;;
+    esac
+done <<< "${PREFLIGHT_OUT}"
+
+SELECTED_TRANSPORT=""
+case "${TRANSPORT}" in
+    rsync)
+        if ! command -v "${RSYNC_CMD}" >/dev/null 2>&1; then
+            echo "ERROR: --transport rsync requested but host lacks ${RSYNC_CMD}" >&2
+            exit 1
+        fi
+        if [ "${HAVE_RSYNC}" != "1" ]; then
+            echo "ERROR: target ${HOST} does not have rsync installed (install rsync on target or use default --transport auto / --transport tar)" >&2
+            exit 1
+        fi
+        SELECTED_TRANSPORT="rsync"
+        ;;
+    tar)
+        if ! command -v "${TAR_CMD}" >/dev/null 2>&1; then
+            echo "ERROR: --transport tar requested but host lacks ${TAR_CMD}" >&2
+            exit 1
+        fi
+        if [ "${HAVE_TAR}" != "1" ]; then
+            echo "ERROR: target ${HOST} does not have tar installed" >&2
+            exit 1
+        fi
+        SELECTED_TRANSPORT="tar"
+        ;;
+    auto)
+        if [ "${HAVE_RSYNC}" = "1" ] && command -v "${RSYNC_CMD}" >/dev/null 2>&1; then
+            SELECTED_TRANSPORT="rsync"
+        elif [ "${HAVE_TAR}" = "1" ] && command -v "${TAR_CMD}" >/dev/null 2>&1; then
+            if [ "${HAVE_RSYNC}" != "1" ]; then
+                echo "Preflight: target ${HOST} lacks rsync; falling back to tar-over-SSH transport"
+            fi
+            SELECTED_TRANSPORT="tar"
+        else
+            echo "ERROR: no supported transport available (target HAVE_RSYNC=${HAVE_RSYNC} HAVE_TAR=${HAVE_TAR})" >&2
+            echo "Remediation: ensure tar (or rsync on both host and target) is installed before retrying" >&2
+            exit 1
+        fi
+        ;;
+esac
+
+echo "Syncing ${TREE}/ to ${SSH_USER}@${HOST}:/opt/omnipha via ${SELECTED_TRANSPORT} ..."
+if [ "${SELECTED_TRANSPORT}" = "rsync" ]; then
+    remote "set -euo pipefail; rm -rf /tmp/p3s-omnipha-stage && mkdir -p /tmp/p3s-omnipha-stage"
+    "${RSYNC_CMD}" -a --delete -e "${SSH_CMD} ${SSH_OPTS[*]}" "${TREE}/" "${SSH_USER}@${HOST}:/tmp/p3s-omnipha-stage/"
+    remote "set -euo pipefail; sudo -n rsync -a --delete /tmp/p3s-omnipha-stage/ /opt/omnipha/ && sudo -n chown -R 0:0 /opt/omnipha && sudo -n chmod -R a+rX /opt/omnipha && rm -rf /tmp/p3s-omnipha-stage"
+else
+    remote "set -euo pipefail; rm -rf /tmp/p3s-omnipha-stage && mkdir -p /tmp/p3s-omnipha-stage"
+    (
+        set -euo pipefail
+        "${TAR_CMD}" -C "${TREE}" -cf - . | \
+            remote "set -euo pipefail; tar -xf - -C /tmp/p3s-omnipha-stage"
+    )
+    remote "set -euo pipefail; sudo -n rm -rf /opt/omnipha.new /opt/omnipha.old && sudo -n cp -a /tmp/p3s-omnipha-stage /opt/omnipha.new && sudo -n chown -R 0:0 /opt/omnipha.new && sudo -n chmod -R a+rX /opt/omnipha.new && if [ -e /opt/omnipha ]; then sudo -n mv /opt/omnipha /opt/omnipha.old; fi && sudo -n mv /opt/omnipha.new /opt/omnipha && sudo -n rm -rf /opt/omnipha.old /tmp/p3s-omnipha-stage"
+fi
+
+(
+    set -euo pipefail
+    cat "${SESSION_SRC}" | remote "set -euo pipefail; sudo -n tee /usr/local/bin/p3s-phosh-session >/dev/null && sudo -n chmod 0755 /usr/local/bin/p3s-phosh-session && sudo -n chown 0:0 /usr/local/bin/p3s-phosh-session"
+)
 
 ARMED_ROLLBACK=0
 on_exit() {
@@ -175,10 +289,10 @@ trap 'exit 143' TERM
 # (e.g. flag created before greetd restart fails or disconnects) cleans up.
 ARMED_ROLLBACK=1
 echo "Enabling /etc/p3s-use-omnipha and restarting greetd on ${HOST}..."
-remote "sudo -n touch /etc/p3s-use-omnipha && sudo -n systemctl restart greetd"
+remote "set -euo pipefail; sudo -n touch /etc/p3s-use-omnipha && sudo -n systemctl restart greetd"
 
 verify_procs() {
-    remote 'bash -s' <<'EOF'
+    remote 'bash -o pipefail -s' <<'EOF'
 set -euo pipefail
 PROC_DIR="${P3S_PROC_DIR:-/proc}"
 check_exe() {
@@ -230,8 +344,8 @@ if [ "${SOAK_SECS}" -gt 0 ]; then
 fi
 
 echo "Collecting touchscreen IRQ & D-Bus OSK snapshot..."
-remote 'grep -iE "touch|fts|sec_ts|synaptics|goodix" /proc/interrupts | head -n 5 || true'
-remote 'USER_UID=$(id -u rescue); sudo -u rescue XDG_RUNTIME_DIR="/run/user/${USER_UID}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${USER_UID}/bus" gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetNameOwner sm.puri.OSK0 || true'
+remote 'set -euo pipefail; grep -iE "touch|fts|sec_ts|synaptics|goodix" /proc/interrupts | head -n 5 || true' </dev/null
+remote 'set -euo pipefail; USER_UID=$(id -u rescue); sudo -u rescue XDG_RUNTIME_DIR="/run/user/${USER_UID}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${USER_UID}/bus" gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.GetNameOwner sm.puri.OSK0 || true' </dev/null
 
 ARMED_ROLLBACK=0
 echo "PASS: /opt/omnipha active and verified on ${HOST}"

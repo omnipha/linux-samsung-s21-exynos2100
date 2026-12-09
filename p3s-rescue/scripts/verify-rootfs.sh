@@ -31,10 +31,17 @@ section "rootfs builder scripts & userdata identification"
 for f in "${RESCUE_DIR}/scripts/build-rootfs.sh" \
          "${RESCUE_DIR}/scripts/p3s-phosh-session" \
          "${RESCUE_DIR}/scripts/deploy-omnipha.sh" \
+         "${RESCUE_DIR}/scripts/test-deploy-omnipha.sh" \
          "${RESCUE_DIR}/initramfs/usr/sbin/p3s-gadget-init" \
          "${RESCUE_DIR}/initramfs/usr/sbin/p3s-find-userdata"; do
     if [ -x "${f}" ]; then ok "executable: ${f##*/}"; else bad "missing/not executable: ${f}"; fi
 done
+if grep -q 'libgstreamer1.0-0' "${RESCUE_DIR}/scripts/build-rootfs.sh" \
+   && grep -q 'libgstreamer-plugins-base1.0-0' "${RESCUE_DIR}/scripts/build-rootfs.sh"; then
+    ok "build-rootfs.sh includes libgstreamer1.0-0 and libgstreamer-plugins-base1.0-0 for rudder"
+else
+    bad "build-rootfs.sh missing libgstreamer1.0-0 or libgstreamer-plugins-base1.0-0"
+fi
 if ! grep -qE 'psk=[A-Za-z0-9]{4,}|mindstorms' "${RESCUE_DIR}/scripts/build-rootfs.sh"; then
     ok "build-rootfs.sh contains zero hardcoded WLAN PSKs/credentials"
 else
@@ -336,10 +343,13 @@ if [ -n "${P3S_OMNIPHA_TREE:-}" ]; then
        && [ -x "${MNT}/opt/omnipha/libexec/phosh" ] \
        && [ -x "${MNT}/opt/omnipha/bin/phosh-osk-stevia" ] \
        && [ -x "${MNT}/opt/omnipha/bin/phosh-session" ] \
-       && [ -f "${MNT}/opt/omnipha/share/glib-2.0/schemas/gschemas.compiled" ]; then
-        ok "optional /opt/omnipha tree staged cleanly in rootfs"
+       && [ -f "${MNT}/opt/omnipha/share/glib-2.0/schemas/gschemas.compiled" ] \
+       && find "${MNT}/opt/omnipha/share/glib-2.0/schemas/gschemas.compiled" -perm -0004 | grep -q . \
+       && [ -e "${MNT}/usr/lib/aarch64-linux-gnu/libgstreamer-1.0.so.0" ] \
+       && [ -e "${MNT}/usr/lib/aarch64-linux-gnu/libgstapp-1.0.so.0" ]; then
+        ok "optional /opt/omnipha tree, world-readable schemas, and gstreamer runtime libs staged in rootfs"
     else
-        bad "/opt/omnipha tree missing required binaries or compiled schemas despite P3S_OMNIPHA_TREE=${P3S_OMNIPHA_TREE}"
+        bad "/opt/omnipha tree missing required binaries, world-readable schemas, or gstreamer runtime libs despite P3S_OMNIPHA_TREE=${P3S_OMNIPHA_TREE}"
     fi
 fi
 

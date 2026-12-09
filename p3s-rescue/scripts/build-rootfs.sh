@@ -97,6 +97,7 @@ else
         sudo openssh-server ca-certificates curl nano less procps psmisc iproute2 e2fsprogs python3 libglib2.0-bin
         # Display & Phosh
         phosh phoc squeekboard phosh-mobile-tweaks gnome-session-bin gnome-settings-daemon greetd librsvg2-common gnome-backgrounds
+        libgstreamer1.0-0 libgstreamer-plugins-base1.0-0
         # Mesa & GPU & Input
         libgl1-mesa-dri libegl-mesa0 libgles2 mesa-utils mesa-utils-bin glmark2-es2-wayland libinput-bin libinput-tools grim wlr-randr
         # Networking & Wi-Fi & Bluetooth & Time
@@ -235,6 +236,7 @@ if [ -n "${P3S_OMNIPHA_TREE:-}" ]; then
     sudo -n mkdir -p "${MNT}/opt/omnipha"
     sudo -n cp -a "${P3S_OMNIPHA_TREE}/." "${MNT}/opt/omnipha/"
     sudo -n chown -R 0:0 "${MNT}/opt/omnipha"
+    sudo -n chmod -R a+rX "${MNT}/opt/omnipha"
     if [ "${P3S_USE_OMNIPHA:-0}" = "1" ]; then
         sudo -n touch "${MNT}/etc/p3s-use-omnipha"
     fi
