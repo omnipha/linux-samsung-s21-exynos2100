@@ -59,6 +59,10 @@ DRY_OUT=$(PATH="${FORBID_BIN}:${PATH}" P3S_SSH_CMD="${FORBID_BIN}/ssh" P3S_DPKG_
     "${TARGET}" --debs-dir "${DEBS_DIR}" --dry-run)
 grep -q 'DRY-RUN packages:.*keel_0.59.0-1_arm64.deb.*deck_0.59.0-1_arm64.deb' <<< "${DRY_OUT}" || fail "dry-run missing debs"
 grep -q 'verify_wait=45s' <<< "${DRY_OUT}" || fail "dry-run missing default verify_wait=45s: ${DRY_OUT}"
+grep -q "DRY-RUN accept: enabled settle=30s out_dir=${DEBS_DIR}/accept-" <<< "${DRY_OUT}" || fail "dry-run missing accept line: ${DRY_OUT}"
+DRY_NOACC=$(PATH="${FORBID_BIN}:${PATH}" P3S_SSH_CMD="${FORBID_BIN}/ssh" P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" \
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --no-accept --dry-run)
+grep -q 'DRY-RUN accept: disabled (--no-accept)' <<< "${DRY_NOACC}" || fail "dry-run missing --no-accept line: ${DRY_NOACC}"
 DRY_WAIT_OUT=$(PATH="${FORBID_BIN}:${PATH}" P3S_SSH_CMD="${FORBID_BIN}/ssh" P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" \
     P3S_VERIFY_WAIT=60 "${TARGET}" --debs-dir "${DEBS_DIR}" --dry-run)
 grep -q 'verify_wait=60s' <<< "${DRY_WAIT_OUT}" || fail "dry-run did not honor P3S_VERIFY_WAIT=60: ${DRY_WAIT_OUT}"
@@ -288,6 +292,11 @@ if grep -q "EXPECTED_PHOC=" <<< "\${cmd}"; then
     PATH="${REMOTE_STUB_BIN}:\${PATH}" eval "\${cmd%%bash -s}" bash -s <<< "\$(cat)"
     exit \$?
 fi
+if grep -q "P3S_ACCEPT_SETTLE=1" <<< "\${cmd}"; then
+    echo "ACCEPT_SETTLE" >> "${EVENTS_LOG}"
+    PATH="${REMOTE_STUB_BIN}:\${PATH}" eval "\${cmd%%bash -s}" bash -s <<< "\$(cat)"
+    exit \$?
+fi
 if grep -qE '^bash -s$' <<< "\${cmd}"; then
     script=\$(cat)
     # Record rollback steps in order for strict ordering assertion
@@ -324,13 +333,30 @@ ORDER=$(paste -sd',' "${EVENTS_LOG}")
     || fail "unexpected step/rollback order: ${ORDER}"
 ok "missing --unlocked detected via /proc/<pid>/exe scan and ordered rollback executed cleanly"
 
-# 5b. Positive deploy verify succeeds with >15-char exe name, --unlocked, GetNameOwner busctl call, and single OSK reset
+# 5b. Positive deploy verify succeeds with >15-char exe name, --unlocked, GetNameOwner busctl call, single OSK reset, and post-deploy accept PASS
+ACCEPT_LOG="${TMPDIR_ROOT}/accept.log"
+MOCK_ACCEPT="${TMPDIR_ROOT}/mock-accept"
+cat > "${MOCK_ACCEPT}" <<EOF
+#!/bin/bash
+set -euo pipefail
+printf 'ssh=%s|%s\n' "\${P3S_SSH_CMD:-}" "\$*" >> "${ACCEPT_LOG}"
+echo "ACCEPT" >> "${EVENTS_LOG}"
+if [ "\${P3S_MOCK_ACCEPT_FAIL:-0}" = "1" ]; then
+    echo "OMNIPHA_ACCEPT_FAIL target=mock reason=test_forced_fail"
+    exit 1
+fi
+echo "OMNIPHA_ACCEPT_PASS target=mock"
+EOF
+chmod +x "${MOCK_ACCEPT}"
+
 KH="${TMPDIR_ROOT}/kh"
 printf '10.0.0.2 ssh-ed25519 AAAA\n' > "${KH}"
 : > "${EVENTS_LOG}"
 : > "${BUSCTL_LOG}"
 : > "${DCONF_LOG}"
+: > "${ACCEPT_LOG}"
 DEP_OUT=$(P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_DEPLOY_WAIT_SECS=1 \
+    P3S_ACCEPT_CMD="${MOCK_ACCEPT}" P3S_ACCEPT_SETTLE_SECS=0 \
     P3S_RUNTIME_DIR="${TEST_RT_DIR}" \
     P3S_EXPECTED_KEEL_EXE="${FAKE_BINS}/keel-long-binary" \
     P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
@@ -338,6 +364,7 @@ DEP_OUT=$(P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_D
     P3S_PROC_DIR="${PROC_OMNI}" \
     "${TARGET}" --debs-dir "${DEBS_DIR}" --known-hosts "${KH}" --host 10.0.0.2)
 grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${DEP_OUT}" || fail "expected DEPLOY_PASS: ${DEP_OUT}"
+grep -q 'OMNIPHA_DEBS_ACCEPT_PASS' <<< "${DEP_OUT}" || fail "expected ACCEPT_PASS: ${DEP_OUT}"
 grep -q 'VERIFY_OK .*osk=:1.232' <<< "${DEP_OUT}" || fail "expected osk=:1.232 from GetNameOwner: ${DEP_OUT}"
 grep -q 'OSK_USER_RESET: reset /mobi/phosh/osk/scaling' <<< "${DEP_OUT}" || fail "missing OSK_USER_RESET log: ${DEP_OUT}"
 [ "$(wc -l < "${DCONF_LOG}")" -eq 1 ] || fail "expected dconf reset to be issued exactly once, got $(wc -l < "${DCONF_LOG}")"
@@ -346,7 +373,13 @@ grep -qxF "${TEST_RT_DIR}|unix:path=${TEST_RT_DIR}/bus|reset /mobi/phosh/osk/sca
 grep -qxF -- '--user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s sm.puri.OSK0' "${BUSCTL_LOG}" \
     || fail "busctl not invoked with GetNameOwner: $(cat "${BUSCTL_LOG}")"
 grep -q '10.0.0.2 ssh-ed25519 AAAA' "${KH}" || fail "known_hosts modified"
-ok "positive deploy issues single /mobi/phosh/osk/scaling reset before greetd and passes verification"
+[ "$(wc -l < "${ACCEPT_LOG}")" -eq 1 ] || fail "expected accept helper called once: $(cat "${ACCEPT_LOG}")"
+grep -qF "ssh=${MOCK_SSH_RB}|--host 10.0.0.2 --user rescue --out-dir ${DEBS_DIR}/accept-" "${ACCEPT_LOG}" \
+    || fail "accept helper missing target/out_dir: $(cat "${ACCEPT_LOG}")"
+grep -qF -- "--known-hosts ${KH}" "${ACCEPT_LOG}" || fail "accept helper missing --known-hosts: $(cat "${ACCEPT_LOG}")"
+DEP_ORDER=$(paste -sd',' "${EVENTS_LOG}")
+[[ "${DEP_ORDER}" == *",VERIFY_OMNIPHA,ACCEPT" ]] || fail "accept did not run right after VERIFY_OMNIPHA: ${DEP_ORDER}"
+ok "positive deploy issues single /mobi/phosh/osk/scaling reset before greetd and passes accept verification"
 
 # 5b-neg. Empty busctl GetNameOwner owner fails verification and triggers rollback
 : > "${EVENTS_LOG}"
@@ -426,7 +459,7 @@ DELAY_OUT=$(P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S
     P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
     P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
     P3S_PROC_DIR="${PROC_DELAYED}" \
-    "${TARGET}" --debs-dir "${DEBS_DIR}" --host 10.0.0.2)
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --no-accept --host 10.0.0.2)
 grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${DELAY_OUT}" || fail "delayed greeter-restart deploy failed: ${DELAY_OUT}"
 [ "$(wc -l < "${DELAY_STATE}")" -ge 2 ] || fail "expected >=2 delayed polls before success"
 rm -f "${REMOTE_STUB_BIN}/sleep"
@@ -484,7 +517,7 @@ NO_DCONF_OUT=$(P3S_TEST_NO_DCONF=1 P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_C
     P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
     P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
     P3S_PROC_DIR="${PROC_OMNI}" \
-    "${TARGET}" --debs-dir "${DEBS_DIR}" --host 10.0.0.2 2>&1)
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --no-accept --host 10.0.0.2 2>&1)
 grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${NO_DCONF_OUT}" || fail "missing dconf broke deploy: ${NO_DCONF_OUT}"
 grep -q 'OSK_USER_RESET: skipped (dconf not installed)' <<< "${NO_DCONF_OUT}" || fail "missing dconf skip log: ${NO_DCONF_OUT}"
 [ ! -s "${DCONF_LOG}" ] || fail "dconf should not run when missing: $(cat "${DCONF_LOG}")"
@@ -498,7 +531,7 @@ DCONF_FAIL_OUT=$(P3S_TEST_DCONF_FAIL=1 P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_S
     P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
     P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
     P3S_PROC_DIR="${PROC_OMNI}" \
-    "${TARGET}" --debs-dir "${DEBS_DIR}" --host 10.0.0.2 2>&1)
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --no-accept --host 10.0.0.2 2>&1)
 grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${DCONF_FAIL_OUT}" || fail "failed dconf reset broke deploy: ${DCONF_FAIL_OUT}"
 [ "$(wc -l < "${DCONF_LOG}")" -eq 1 ] || fail "expected 1 dconf call on failure test, got $(wc -l < "${DCONF_LOG}")"
 if grep -q 'VERIFY_ROLLBACK' "${EVENTS_LOG}"; then fail "failed dconf triggered rollback"; fi
@@ -509,11 +542,70 @@ OSK_SSH_FAIL_OUT=$(P3S_TEST_OSK_SSH_FAIL=1 P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P
     P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
     P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
     P3S_PROC_DIR="${PROC_OMNI}" \
-    "${TARGET}" --debs-dir "${DEBS_DIR}" --host 10.0.0.2 2>&1)
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --no-accept --host 10.0.0.2 2>&1)
 grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${OSK_SSH_FAIL_OUT}" || fail "SSH OSK reset failure broke deploy: ${OSK_SSH_FAIL_OUT}"
 grep -q 'WARN: per-user OSK scaling reset returned non-zero' <<< "${OSK_SSH_FAIL_OUT}" || fail "missing best-effort warning: ${OSK_SSH_FAIL_OUT}"
 if grep -q 'VERIFY_ROLLBACK' "${EVENTS_LOG}"; then fail "SSH OSK reset failure triggered rollback"; fi
 ok "missing dconf, failing dconf reset, and SSH reset failure all skip harmlessly without rollback"
+
+# 5j. Integrated post-deploy accept: PASS with --accept-out-dir + settle wait, FAIL without rollback, and --no-accept
+CUSTOM_ACC_OUT="${TMPDIR_ROOT}/custom-accept-out"
+: > "${EVENTS_LOG}"
+: > "${ACCEPT_LOG}"
+cat > "${REMOTE_STUB_BIN}/sleep" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "${REMOTE_STUB_BIN}/sleep"
+ACC_PASS_OUT=$(P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_DEPLOY_WAIT_SECS=1 \
+    P3S_ACCEPT_CMD="${MOCK_ACCEPT}" P3S_ACCEPT_SETTLE_SECS=2 \
+    P3S_RUNTIME_DIR="${TEST_RT_DIR}" \
+    P3S_EXPECTED_KEEL_EXE="${FAKE_BINS}/keel-long-binary" \
+    P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
+    P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
+    P3S_PROC_DIR="${PROC_OMNI}" \
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --accept-out-dir "${CUSTOM_ACC_OUT}" --host 10.0.0.2)
+grep -q 'SETTLE_OK' <<< "${ACC_PASS_OUT}" || fail "missing SETTLE_OK in settle run: ${ACC_PASS_OUT}"
+grep -q "OMNIPHA_DEBS_ACCEPT_PASS out_dir=${CUSTOM_ACC_OUT}" <<< "${ACC_PASS_OUT}" || fail "missing ACCEPT_PASS custom out_dir: ${ACC_PASS_OUT}"
+grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${ACC_PASS_OUT}" || fail "missing DEPLOY_PASS after accept PASS: ${ACC_PASS_OUT}"
+grep -qF -- "--out-dir ${CUSTOM_ACC_OUT}" "${ACCEPT_LOG}" || fail "accept script missed --accept-out-dir: $(cat "${ACCEPT_LOG}")"
+rm -f "${REMOTE_STUB_BIN}/sleep"
+
+: > "${EVENTS_LOG}"
+: > "${ACCEPT_LOG}"
+if ACC_FAIL_OUT=$(P3S_MOCK_ACCEPT_FAIL=1 P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_DEPLOY_WAIT_SECS=1 \
+    P3S_ACCEPT_CMD="${MOCK_ACCEPT}" P3S_ACCEPT_SETTLE_SECS=0 \
+    P3S_RUNTIME_DIR="${TEST_RT_DIR}" \
+    P3S_EXPECTED_KEEL_EXE="${FAKE_BINS}/keel-long-binary" \
+    P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
+    P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
+    P3S_PROC_DIR="${PROC_OMNI}" \
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --accept-out-dir "${CUSTOM_ACC_OUT}" --host 10.0.0.2 2>&1); then
+    fail "expected accept failure to cause non-zero exit"
+fi
+grep -q 'ERROR: post-deploy acceptance FAILED.*keeping verified /usr Omnipha shell without automatic rollback' <<< "${ACC_FAIL_OUT}" \
+    || fail "accept failure missing loud non-rollback error: ${ACC_FAIL_OUT}"
+if grep -qE '(OMNIPHA_DEBS_DEPLOY_PASS|OMNIPHA_DEBS_ACCEPT_PASS|PASS)' <<< "${ACC_FAIL_OUT}"; then
+    fail "accept failure must never print PASS: ${ACC_FAIL_OUT}"
+fi
+if grep -qE '(VERIFY_ROLLBACK|RB_REINSTALL_DEBIAN|RB_PURGE_OMNIPHA)' "${EVENTS_LOG}"; then
+    fail "accept failure must NOT trigger rollback (events=$(cat "${EVENTS_LOG}"))"
+fi
+
+: > "${EVENTS_LOG}"
+: > "${ACCEPT_LOG}"
+NO_ACC_OUT=$(P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_DEPLOY_WAIT_SECS=1 \
+    P3S_ACCEPT_CMD="${MOCK_ACCEPT}" P3S_ACCEPT_SETTLE_SECS=0 \
+    P3S_RUNTIME_DIR="${TEST_RT_DIR}" \
+    P3S_EXPECTED_KEEL_EXE="${FAKE_BINS}/keel-long-binary" \
+    P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
+    P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
+    P3S_PROC_DIR="${PROC_OMNI}" \
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --no-accept --host 10.0.0.2)
+grep -q 'Skipping post-deploy acceptance (--no-accept)' <<< "${NO_ACC_OUT}" || fail "missing --no-accept log: ${NO_ACC_OUT}"
+grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${NO_ACC_OUT}" || fail "--no-accept failed to pass deploy: ${NO_ACC_OUT}"
+[ ! -s "${ACCEPT_LOG}" ] || fail "--no-accept unexpectedly invoked accept helper: $(cat "${ACCEPT_LOG}")"
+ok "integrated accept PASS, accept FAIL without rollback, and --no-accept cases pass"
 
 if [ -n "${P3S_REAL_TX_ROOT:-}" ]; then
     REAL_ROOT="${P3S_REAL_TX_ROOT}"
@@ -585,7 +677,7 @@ EOF
     # 6a. Real install transaction
     rm -f "${REAL_ROOT}/etc/apt/apt.conf.d/99offline"
     P3S_SSH_CMD="${REAL_SSH}" P3S_PROC_DIR=/opt/tx-proc P3S_DEPLOY_WAIT_SECS=2 \
-        "${TARGET}" --debs-dir "${REAL_DEBS}" --host tx-chroot --user root >/dev/null
+        "${TARGET}" --debs-dir "${REAL_DEBS}" --no-accept --host tx-chroot --user root >/dev/null
     for pkg in keel rudder rudder-common deck deck-common deck-mobile-tweaks deck-plugins; do
         st=$(chroot "${REAL_ROOT}" dpkg-query -W -f='${db:Status-Abbrev}' "${pkg}" 2>/dev/null || true)
         [ "${st}" = "ii " ] || fail "real-tx install: expected ${pkg} ii, got '${st}'"
@@ -620,7 +712,7 @@ EOF
     # 6c. Real failed rollback (delete cached phoc*.deb while offline after installing debs) must exit non-zero without PASS/ROLLBACK_OK
     rm -f "${REAL_ROOT}/etc/apt/apt.conf.d/99offline"
     P3S_SSH_CMD="${REAL_SSH}" P3S_PROC_DIR=/opt/tx-proc P3S_DEPLOY_WAIT_SECS=2 \
-        "${TARGET}" --debs-dir "${REAL_DEBS}" --host tx-chroot --user root >/dev/null
+        "${TARGET}" --debs-dir "${REAL_DEBS}" --no-accept --host tx-chroot --user root >/dev/null
     rm -f "${REAL_ROOT}"/var/cache/apt/archives/phoc_*.deb
     printf 'Acquire::http::Proxy "http://127.0.0.1:9";\n' > "${REAL_ROOT}/etc/apt/apt.conf.d/99offline"
     : > "${REAL_ROOT}/tmp/tx-systemctl.log"

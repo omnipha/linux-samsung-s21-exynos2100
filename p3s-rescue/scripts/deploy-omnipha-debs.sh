@@ -7,7 +7,8 @@
 #
 # Usage:
 #   p3s-rescue/scripts/deploy-omnipha-debs.sh [--debs-dir PATH] [--host IP]
-#     [--user NAME] [--known-hosts PATH] [--keep-opt-omnipha] [--rollback] [--dry-run]
+#     [--user NAME] [--known-hosts PATH] [--accept-out-dir PATH] [--no-accept]
+#     [--keep-opt-omnipha] [--rollback] [--dry-run]
 
 set -Eeuo pipefail
 
@@ -19,6 +20,10 @@ KNOWN_HOSTS="${P3S_SSH_KNOWN_HOSTS:-}"
 ROLLBACK=0
 DRY_RUN=0
 KEEP_OPT=0
+RUN_ACCEPT="${P3S_RUN_ACCEPT:-1}"
+ACCEPT_OUT_DIR="${P3S_ACCEPT_OUT_DIR:-}"
+ACCEPT_SETTLE_SECS="${P3S_ACCEPT_SETTLE_SECS:-30}"
+ACCEPT_CMD="${P3S_ACCEPT_CMD:-${SCRIPT_DIR}/p3s-omnipha-accept.sh}"
 WAIT_SECS="${P3S_VERIFY_WAIT:-${P3S_DEPLOY_WAIT_SECS:-45}}"
 MIN_FREE_MIB="${P3S_DEPLOY_MIN_FREE_MIB:-300}"
 SSH_CMD="${P3S_SSH_CMD:-ssh}"
@@ -33,7 +38,7 @@ EXPECTED_PHOC_EXE="${P3S_EXPECTED_PHOC_EXE:-/usr/bin/phoc}"
 EXPECTED_PHOSH_EXE="${P3S_EXPECTED_PHOSH_EXE:-/usr/libexec/phosh}"
 
 usage() {
-    sed -n '2,12p' "$0"
+    sed -n '2,13p' "$0"
 }
 
 while [ $# -gt 0 ]; do
@@ -42,6 +47,8 @@ while [ $# -gt 0 ]; do
         --host) HOST="$2"; shift 2 ;;
         --user) USER="$2"; shift 2 ;;
         --known-hosts) KNOWN_HOSTS="$2"; shift 2 ;;
+        --accept-out-dir) ACCEPT_OUT_DIR="$2"; shift 2 ;;
+        --no-accept) RUN_ACCEPT=0; shift ;;
         --keep-opt-omnipha) KEEP_OPT=1; shift ;;
         --rollback) ROLLBACK=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
@@ -56,6 +63,12 @@ esac
 case "${WAIT_SECS}" in
     ''|*[!0-9]*) echo "ERROR: invalid P3S_VERIFY_WAIT / P3S_DEPLOY_WAIT_SECS='${WAIT_SECS}'" >&2; exit 2 ;;
 esac
+case "${ACCEPT_SETTLE_SECS}" in
+    ''|*[!0-9]*) echo "ERROR: invalid P3S_ACCEPT_SETTLE_SECS='${ACCEPT_SETTLE_SECS}'" >&2; exit 2 ;;
+esac
+if [ "${RUN_ACCEPT}" -eq 1 ] && [ -z "${ACCEPT_OUT_DIR}" ]; then
+    ACCEPT_OUT_DIR="${DEBS_DIR}/accept-$(date -u +%Y%m%dT%H%M%SZ)"
+fi
 
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes)
 if [ -n "${KNOWN_HOSTS}" ] && [ "${DRY_RUN}" -eq 0 ]; then
@@ -329,6 +342,12 @@ mapfile -t DEB_FILES <<< "${DEB_RAW}"
 if [ "${DRY_RUN}" -eq 1 ]; then
     echo "DRY-RUN install target=${USER}@${HOST} debs_dir=${DEBS_DIR} keep_opt=${KEEP_OPT} min_free_mib=${MIN_FREE_MIB} verify_wait=${WAIT_SECS}s"
     echo "DRY-RUN verify_exes: ${EXPECTED_KEEL_EXE} ${EXPECTED_DECK_EXE}(--unlocked) ${EXPECTED_RUDDER_EXE}"
+    if [ "${RUN_ACCEPT}" -eq 1 ]; then
+        [ -x "${ACCEPT_CMD}" ] || { echo "ERROR: missing executable accept helper: ${ACCEPT_CMD}" >&2; exit 1; }
+        echo "DRY-RUN accept: enabled settle=${ACCEPT_SETTLE_SECS}s out_dir=${ACCEPT_OUT_DIR} cmd=${ACCEPT_CMD}"
+    else
+        echo "DRY-RUN accept: disabled (--no-accept)"
+    fi
     echo "DRY-RUN packages: ${DEB_FILES[*]}"
     exit 0
 fi
@@ -610,6 +629,70 @@ EOS
 ROLLBACK_ARMED=0
 if [ "${KEEP_OPT}" -eq 0 ]; then
     run_ssh "sudo -n rm -rf /opt/omnipha /run/p3s-omnipha-units" >/dev/null 2>&1 || true
+fi
+
+settle_session_before_accept() {
+    [ "${ACCEPT_SETTLE_SECS}" -gt 0 ] || return 0
+    echo "Waiting up to ${ACCEPT_SETTLE_SECS}s for ${HOST} desktop session to settle before acceptance..."
+    if ! run_ssh "P3S_ACCEPT_SETTLE=1 SETTLE='${ACCEPT_SETTLE_SECS}' EXPECTED_KEEL='${EXPECTED_KEEL_EXE}' EXPECTED_DECK='${EXPECTED_DECK_EXE}' EXPECTED_RUDDER='${EXPECTED_RUDDER_EXE}' P3S_PROC_DIR='${P3S_PROC_DIR:-/proc}' bash -s" <<EOS
+set -u
+${PROC_CHECK_HELPER}
+uid_num=\$(id -u 2>/dev/null || echo 1000)
+rt_dir="/run/user/\${uid_num}"
+deadline=\$(( \$(date +%s) + SETTLE ))
+stable=0
+needed=\$(( SETTLE < 5 ? SETTLE : 5 ))
+while [ "\$(date +%s)" -le "\${deadline}" ]; do
+    keel_pid=\$(check_exe "\${EXPECTED_KEEL}" || true)
+    deck_pid=\$(check_exe "\${EXPECTED_DECK}" "--unlocked" || true)
+    rudder_pid=\$(check_exe "\${EXPECTED_RUDDER}" || true)
+    osk_raw=\$(XDG_RUNTIME_DIR="\${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=\${rt_dir}/bus" \
+        busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s sm.puri.OSK0 2>/dev/null || true)
+    if [ -n "\${keel_pid}" ] && [ -n "\${deck_pid}" ] && [ -n "\${rudder_pid}" ] && [[ "\${osk_raw}" =~ ^s[[:space:]]+\"[^\"]+\"\$ ]]; then
+        stable=\$((stable + 1))
+        if [ "\${stable}" -ge "\${needed}" ]; then
+            echo "SETTLE_OK stable=\${stable}s"
+            exit 0
+        fi
+    else
+        stable=0
+    fi
+    sleep 1
+done
+echo "WARN: session settle window (${ACCEPT_SETTLE_SECS}s) elapsed with stable=\${stable}s" >&2
+exit 0
+EOS
+    then
+        echo "WARN: session settle check exited non-zero; proceeding with post-deploy acceptance" >&2
+    fi
+}
+
+if [ "${RUN_ACCEPT}" -eq 1 ]; then
+    if [ ! -x "${ACCEPT_CMD}" ]; then
+        echo "ERROR: post-deploy acceptance script missing or not executable: ${ACCEPT_CMD} (NOT rolling back verified Omnipha /usr shell)" >&2
+        exit 1
+    fi
+    settle_session_before_accept
+    accept_args=(--host "${HOST}" --user "${USER}" --out-dir "${ACCEPT_OUT_DIR}")
+    if [ -n "${KNOWN_HOSTS}" ]; then
+        accept_args+=(--known-hosts "${KNOWN_HOSTS}")
+    fi
+    if [ -n "${P3S_SSH_PORT:-}" ]; then
+        accept_args+=(--port "${P3S_SSH_PORT}")
+    fi
+    if [ -n "${P3S_SSH_KEY:-}" ]; then
+        accept_args+=(--identity "${P3S_SSH_KEY}")
+    fi
+    echo "Running post-deploy acceptance (${ACCEPT_CMD} ${accept_args[*]})..."
+    if P3S_SSH_CMD="${SSH_CMD}" "${ACCEPT_CMD}" "${accept_args[@]}"; then
+        echo "OMNIPHA_DEBS_ACCEPT_PASS out_dir=${ACCEPT_OUT_DIR}"
+    else
+        accept_rc=$?
+        echo "ERROR: post-deploy acceptance FAILED (rc=${accept_rc}, out_dir=${ACCEPT_OUT_DIR}); keeping verified /usr Omnipha shell without automatic rollback" >&2
+        exit "${accept_rc}"
+    fi
+else
+    echo "Skipping post-deploy acceptance (--no-accept)"
 fi
 
 echo "OMNIPHA_DEBS_DEPLOY_PASS"
