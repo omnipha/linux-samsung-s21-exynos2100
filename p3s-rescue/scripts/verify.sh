@@ -308,6 +308,12 @@ if [ -x "${SCRIPT_DIR}/test-simpledrm-panel.sh" ] \
 else
 	bad "simple-framebuffer /panel (71x158 mm) or parse_panel fw_devlink regression check failed (#79)"
 fi
+if [ -x "${SCRIPT_DIR}/test-panel-accept.sh" ] \
+   && "${SCRIPT_DIR}/test-panel-accept.sh" >/dev/null 2>&1; then
+	ok "test-panel-accept.sh passed (positive + v82 negative acceptance controls, #79)"
+else
+	bad "test-panel-accept.sh failed (#79)"
+fi
 
 section "p3s-gadget.sh host simulation"
 SIM_DIR=$(mktemp -d)
