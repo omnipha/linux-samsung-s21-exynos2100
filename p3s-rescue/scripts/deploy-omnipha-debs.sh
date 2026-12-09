@@ -19,7 +19,7 @@ KNOWN_HOSTS="${P3S_SSH_KNOWN_HOSTS:-}"
 ROLLBACK=0
 DRY_RUN=0
 KEEP_OPT=0
-WAIT_SECS="${P3S_DEPLOY_WAIT_SECS:-25}"
+WAIT_SECS="${P3S_VERIFY_WAIT:-${P3S_DEPLOY_WAIT_SECS:-45}}"
 MIN_FREE_MIB="${P3S_DEPLOY_MIN_FREE_MIB:-300}"
 SSH_CMD="${P3S_SSH_CMD:-ssh}"
 DPKG_DEB_CMD="${P3S_DPKG_DEB_CMD:-dpkg-deb}"
@@ -54,7 +54,7 @@ case "${MIN_FREE_MIB}" in
     ''|*[!0-9]*) echo "ERROR: invalid P3S_DEPLOY_MIN_FREE_MIB='${MIN_FREE_MIB}'" >&2; exit 2 ;;
 esac
 case "${WAIT_SECS}" in
-    ''|*[!0-9]*) echo "ERROR: invalid P3S_DEPLOY_WAIT_SECS='${WAIT_SECS}'" >&2; exit 2 ;;
+    ''|*[!0-9]*) echo "ERROR: invalid P3S_VERIFY_WAIT / P3S_DEPLOY_WAIT_SECS='${WAIT_SECS}'" >&2; exit 2 ;;
 esac
 
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes)
@@ -274,7 +274,7 @@ mapfile -t DEB_FILES <<< "${DEB_RAW}"
 [ -r "${SESSION_SRC}" ] || { echo "ERROR: missing readable ${SESSION_SRC}" >&2; exit 1; }
 
 if [ "${DRY_RUN}" -eq 1 ]; then
-    echo "DRY-RUN install target=${USER}@${HOST} debs_dir=${DEBS_DIR} keep_opt=${KEEP_OPT} min_free_mib=${MIN_FREE_MIB}"
+    echo "DRY-RUN install target=${USER}@${HOST} debs_dir=${DEBS_DIR} keep_opt=${KEEP_OPT} min_free_mib=${MIN_FREE_MIB} verify_wait=${WAIT_SECS}s"
     echo "DRY-RUN verify_exes: ${EXPECTED_KEEL_EXE} ${EXPECTED_DECK_EXE}(--unlocked) ${EXPECTED_RUDDER_EXE}"
     echo "DRY-RUN packages: ${DEB_FILES[*]}"
     exit 0
@@ -371,7 +371,18 @@ while [ "\$(date +%s)" -le "\${deadline}" ]; do
 done
 
 echo "ERROR: \${EXPECTED_KEEL} + \${EXPECTED_DECK} (--unlocked) + \${EXPECTED_RUDDER} failed verification within \${WAIT}s" >&2
-ps -eo pid,comm,args | grep -E 'keel|deck|rudder|phoc|phosh|squeekboard' || true
+echo "=== matching processes ===" >&2
+ps -eo pid,comm,args | grep -E 'greetd|keel|deck|rudder|phoc|phosh|squeekboard|p3s-phosh-session|gnome-session' | grep -v grep >&2 || true
+echo "=== recent journal (greetd/p3s-phosh-session/keel/deck/rudder) ===" >&2
+sudo -n journalctl --no-pager -n 80 --since "-\$((WAIT + 15))s" \
+    -u greetd.service -t p3s-phosh-session -t keel -t deck -t rudder >&2 2>/dev/null \
+    || journalctl --no-pager -n 80 -u greetd.service -t p3s-phosh-session -t keel >&2 2>/dev/null \
+    || true
+echo "=== dynamic-link check ===" >&2
+for bin in "\${EXPECTED_KEEL}" "\${EXPECTED_DECK}" "\${EXPECTED_RUDDER}"; do
+    [ -x "\${bin}" ] || continue
+    ldd -r "\${bin}" 2>&1 | grep -E 'not found|undefined symbol' >&2 || true
+done
 exit 1
 EOS
 
