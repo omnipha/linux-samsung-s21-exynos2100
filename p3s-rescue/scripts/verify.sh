@@ -1695,6 +1695,47 @@ if "${SCRIPT_DIR}/test-apps-setup.sh" >/dev/null 2>&1 \
 else
 	bad "test-apps-setup.sh or test-deploy-omnipha-debs.sh failed"
 fi
+AUTH_SIM=$(mktemp -d)
+mkdir -p "${AUTH_SIM}/op/.ssh" "${AUTH_SIM}/bin"
+printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestOperatorKey test@host\n' > "${AUTH_SIM}/op/.ssh/authorized_keys"
+cat <<'EOF' > "${AUTH_SIM}/bin/id"
+#!/bin/sh
+echo 1000
+EOF
+cat <<'EOF' > "${AUTH_SIM}/bin/stat"
+#!/bin/sh
+echo 1000
+EOF
+chmod +x "${AUTH_SIM}/bin/id" "${AUTH_SIM}/bin/stat"
+if PATH="${AUTH_SIM}/bin:${PATH}" HOME="${AUTH_SIM}/op" SUDO_USER="" P3S_AUTHORIZED_KEYS="" \
+   sh -c '. "'"${SCRIPT_DIR}"'/p3s-resolve-authkeys.sh"; p3s_resolve_authkeys && [ "${AUTHKEYS}" = "'"${AUTH_SIM}"'/op/.ssh/authorized_keys" ]' >/dev/null 2>&1; then
+	ok "p3s-resolve-authkeys selects unprivileged operator key when non-root"
+else
+	bad "p3s-resolve-authkeys failed valid unprivileged operator lookup"
+fi
+if ! PATH="${AUTH_SIM}/bin:${PATH}" HOME="${AUTH_SIM}/op" SUDO_USER="gregor" P3S_AUTHORIZED_KEYS="" \
+   sh -c '. "'"${SCRIPT_DIR}"'/p3s-resolve-authkeys.sh"; p3s_resolve_authkeys' >/dev/null 2>&1; then
+	ok "p3s-resolve-authkeys rejects SUDO_USER without explicit P3S_AUTHORIZED_KEYS"
+else
+	bad "p3s-resolve-authkeys failed to reject SUDO_USER"
+fi
+cat <<'EOF' > "${AUTH_SIM}/bin/stat"
+#!/bin/sh
+echo 0
+EOF
+if ! PATH="${AUTH_SIM}/bin:${PATH}" HOME="${AUTH_SIM}/op" SUDO_USER="" P3S_AUTHORIZED_KEYS="" \
+   sh -c '. "'"${SCRIPT_DIR}"'/p3s-resolve-authkeys.sh"; p3s_resolve_authkeys' >/dev/null 2>&1; then
+	ok "p3s-resolve-authkeys rejects root-owned key without explicit P3S_AUTHORIZED_KEYS"
+else
+	bad "p3s-resolve-authkeys failed to reject root-owned key"
+fi
+if PATH="${AUTH_SIM}/bin:${PATH}" HOME="/root" SUDO_USER="gregor" P3S_AUTHORIZED_KEYS="${AUTH_SIM}/op/.ssh/authorized_keys" \
+   sh -c '. "'"${SCRIPT_DIR}"'/p3s-resolve-authkeys.sh"; p3s_resolve_authkeys && [ "${AUTHKEYS}" = "'"${AUTH_SIM}"'/op/.ssh/authorized_keys" ]' >/dev/null 2>&1; then
+	ok "p3s-resolve-authkeys accepts explicit P3S_AUTHORIZED_KEYS"
+else
+	bad "p3s-resolve-authkeys rejected explicit P3S_AUTHORIZED_KEYS"
+fi
+rm -rf "${AUTH_SIM}"
 
 section "measure-clk-pd.sh --report/--compare and v54 reference (#54)"
 MEASURE_CLK="${SCRIPT_DIR}/measure-clk-pd.sh"

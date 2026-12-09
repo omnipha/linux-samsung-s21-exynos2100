@@ -33,17 +33,10 @@ MIRROR="${P3S_DEBIAN_MIRROR:-http://deb.debian.org/debian}"
 DEFAULT_OMNIPHA="${P3S_DEFAULT_OMNIPHA:-1}"
 OMNIPHA_DEBS_DIR="${P3S_OMNIPHA_DEBS_DIR:-/home/gregor/phone-second-life-data/mb011/build/omnipha-debs}"
 
-if [ -n "${P3S_AUTHORIZED_KEYS:-}" ]; then
-    AUTHKEYS="${P3S_AUTHORIZED_KEYS}"
-elif [ -f "${HOME}/.ssh/authorized_keys" ]; then
-    AUTHKEYS="${HOME}/.ssh/authorized_keys"
-else
-    AUTHKEYS="${HOME}/.ssh/id_ed25519.pub"
-fi
-if [ ! -s "${AUTHKEYS}" ]; then
-    echo "ERROR: operator public key not found or empty at ${AUTHKEYS}" >&2
-    exit 1
-fi
+# shellcheck source=p3s-resolve-authkeys.sh
+. "${SCRIPT_DIR}/p3s-resolve-authkeys.sh"
+p3s_resolve_authkeys || exit 1
+echo "Operator SSH key source: ${AUTHKEYS}"
 
 mkdir -p "${OUTDIR}"
 IMAGE="${OUTDIR}/${IMAGE_NAME}"
@@ -179,7 +172,8 @@ EOF
 sudo -n chmod 0440 "${MNT}/etc/sudoers.d/90-rescue"
 sudo -n chown 0:0 "${MNT}/etc/sudoers.d/90-rescue"
 
-# 6. SSH authorized_keys (both rescue and root, key-only)
+# 6. SSH authorized_keys (both rescue and root, key-only; only resolved operator key file)
+sudo -n rm -f "${MNT}/home/rescue/.ssh/authorized_keys" "${MNT}/root/.ssh/authorized_keys"
 sudo -n mkdir -p "${MNT}/home/rescue/.ssh" "${MNT}/root/.ssh"
 sudo -n cp "${AUTHKEYS}" "${MNT}/home/rescue/.ssh/authorized_keys"
 sudo -n cp "${AUTHKEYS}" "${MNT}/root/.ssh/authorized_keys"

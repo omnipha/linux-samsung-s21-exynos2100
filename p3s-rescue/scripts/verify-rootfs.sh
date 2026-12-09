@@ -13,13 +13,10 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 RESCUE_DIR=$(cd -- "${SCRIPT_DIR}/.." && pwd)
 IMAGE="${1:-${P3S_ROOTFS_OUTDIR:-/home/gregor/phone-second-life-data/mb011/build}/p3s-root.img}"
 
-if [ -n "${P3S_AUTHORIZED_KEYS:-}" ]; then
-    AUTHKEYS="${P3S_AUTHORIZED_KEYS}"
-elif [ -f "${HOME}/.ssh/authorized_keys" ]; then
-    AUTHKEYS="${HOME}/.ssh/authorized_keys"
-else
-    AUTHKEYS="${HOME}/.ssh/id_ed25519.pub"
-fi
+# shellcheck source=p3s-resolve-authkeys.sh
+. "${SCRIPT_DIR}/p3s-resolve-authkeys.sh"
+p3s_resolve_authkeys || exit 1
+echo "Verifying rootfs authorized_keys against: ${AUTHKEYS}"
 
 PASS=0
 FAIL=0
@@ -186,7 +183,7 @@ if sudo -n cmp -s "${AUTHKEYS}" "${MNT}/home/rescue/.ssh/authorized_keys" \
    && sudo -n cmp -s "${AUTHKEYS}" "${MNT}/root/.ssh/authorized_keys" \
    && [ "$(sudo -n stat -c %a "${MNT}/home/rescue/.ssh/authorized_keys")" = "600" ] \
    && [ "$(sudo -n stat -c %a "${MNT}/root/.ssh/authorized_keys")" = "600" ]; then
-    ok "authorized_keys (0600) matches host key for rescue and root"
+    ok "authorized_keys (0600) matches resolved operator file ${AUTHKEYS} for rescue and root"
 else
     bad "authorized_keys missing or mismatched"
 fi
