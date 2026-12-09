@@ -203,13 +203,15 @@ check_exe() {
 
 perform_rollback() {
     echo "Rolling back ${USER}@${HOST} to stock Debian phoc/phosh/squeekboard..." >&2
-    # 1) Reinstall stock Debian packages first (tolerates already-newest; pre-cached offline).
-    # 2) Purge omnipha packages.
+    # 1) Reinstall stock Debian packages while removing Omnipha packages (including deck-, so apt
+    #    does not pull Debian's unrelated 'deck' package offline/online). Tolerates already-newest.
+    # 2) Purge any remaining config-files/extra Omnipha packages.
     # 3) Remove /etc/p3s-use-omnipha and any deck-pointing 10-p3s-unlocked.conf drop-ins BEFORE greetd restart.
     run_ssh "bash -s" <<'EOS'
 set -Eeuo pipefail
 sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall --no-install-recommends \
-    phoc phosh phosh-common phosh-mobile-tweaks squeekboard
+    phoc phosh phosh-common phosh-mobile-tweaks squeekboard \
+    keel- rudder- rudder-common- deck- deck-common- deck-mobile-tweaks- deck-plugins-
 
 to_purge=()
 for pkg in keel rudder rudder-common deck deck-common deck-mobile-tweaks deck-plugins deck-dev deck-doc rudder-doc rudder-uim libdeck-0.45-0 libdeck-0.45-dev gir1.2-deck-0-dev; do
