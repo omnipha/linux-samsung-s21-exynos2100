@@ -58,6 +58,13 @@ done
 DRY_OUT=$(PATH="${FORBID_BIN}:${PATH}" P3S_SSH_CMD="${FORBID_BIN}/ssh" P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" \
     "${TARGET}" --debs-dir "${DEBS_DIR}" --dry-run)
 grep -q 'DRY-RUN packages:.*keel_0.59.0-1_arm64.deb.*deck_0.59.0-1_arm64.deb' <<< "${DRY_OUT}" || fail "dry-run missing debs"
+grep -q 'verify_wait=45s' <<< "${DRY_OUT}" || fail "dry-run missing default verify_wait=45s: ${DRY_OUT}"
+DRY_WAIT_OUT=$(PATH="${FORBID_BIN}:${PATH}" P3S_SSH_CMD="${FORBID_BIN}/ssh" P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" \
+    P3S_VERIFY_WAIT=60 "${TARGET}" --debs-dir "${DEBS_DIR}" --dry-run)
+grep -q 'verify_wait=60s' <<< "${DRY_WAIT_OUT}" || fail "dry-run did not honor P3S_VERIFY_WAIT=60: ${DRY_WAIT_OUT}"
+if P3S_VERIFY_WAIT=bad "${TARGET}" --debs-dir "${DEBS_DIR}" --dry-run >/dev/null 2>&1; then
+    fail "expected invalid P3S_VERIFY_WAIT=bad to fail"
+fi
 ! grep -qiE '(BEGIN .*PRIVATE KEY|psk=|wpa_passphrase)' <<< "${DRY_OUT}" || fail "dry-run printed secret-like text"
 
 RB_DRY=$(PATH="${FORBID_BIN}:${PATH}" P3S_SSH_CMD="${FORBID_BIN}/ssh" P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" \
@@ -344,6 +351,63 @@ if [[ "${RB_ORDER}" != *"VERIFY_OMNIPHA,RB_APT_FAIL" ]]; then
     fail "rollback did not abort immediately at RB_APT_FAIL (events=${RB_ORDER})"
 fi
 ok "automatic rollback preserves errexit, stops at failed apt reinstall, and never prints ROLLBACK_OK/PASS"
+
+# 5f. Greeter-restart / delayed-start convergence within P3S_VERIFY_WAIT (succeeds after initial empty polls)
+PROC_DELAYED="${TMPDIR_ROOT}/proc-delayed"
+mkdir -p "${PROC_DELAYED}"
+DELAY_STATE="${TMPDIR_ROOT}/delay-polls"
+: > "${DELAY_STATE}"
+cat > "${REMOTE_STUB_BIN}/sleep" <<EOF
+#!/bin/sh
+echo tick >> "${DELAY_STATE}"
+if [ "\$(wc -l < "${DELAY_STATE}")" -ge 2 ]; then
+    cp -a "${PROC_OMNI}/." "${PROC_DELAYED}/"
+fi
+exit 0
+EOF
+chmod +x "${REMOTE_STUB_BIN}/sleep"
+: > "${EVENTS_LOG}"
+DELAY_OUT=$(P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_VERIFY_WAIT=6 \
+    P3S_EXPECTED_KEEL_EXE="${FAKE_BINS}/keel-long-binary" \
+    P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
+    P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
+    P3S_PROC_DIR="${PROC_DELAYED}" \
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --host 10.0.0.2)
+grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${DELAY_OUT}" || fail "delayed greeter-restart deploy failed: ${DELAY_OUT}"
+[ "$(wc -l < "${DELAY_STATE}")" -ge 2 ] || fail "expected >=2 delayed polls before success"
+rm -f "${REMOTE_STUB_BIN}/sleep"
+ok "greeter-restart / delayed session startup converges within P3S_VERIFY_WAIT without false rollback"
+
+# 5g. Timeout captures recent journalctl and dynamic-link diagnostics before rollback runs
+cat > "${REMOTE_STUB_BIN}/sudo" <<'EOF'
+#!/bin/sh
+[ "${1:-}" = "-n" ] && shift
+exec "$@"
+EOF
+cat > "${REMOTE_STUB_BIN}/journalctl" <<'EOF'
+#!/bin/sh
+echo "greetd[100]: greeter exited without creating a session"
+echo "p3s-phosh-session[101]: Omnipha /usr session active (/usr/bin/deck-session)"
+EOF
+cat > "${REMOTE_STUB_BIN}/ldd" <<'EOF'
+#!/bin/sh
+echo "undefined symbol: wl_resource_post_error_vargs ($2)"
+EOF
+chmod +x "${REMOTE_STUB_BIN}/sudo" "${REMOTE_STUB_BIN}/journalctl" "${REMOTE_STUB_BIN}/ldd"
+if DIAG_OUT=$(P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_VERIFY_WAIT=1 \
+    P3S_EXPECTED_KEEL_EXE="${FAKE_BINS}/keel-long-binary" \
+    P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
+    P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
+    P3S_EXPECTED_PHOC_EXE="${FAKE_BINS}/phoc-stock" \
+    P3S_EXPECTED_PHOSH_EXE="${FAKE_BINS}/phosh-stock" \
+    P3S_PROC_DIR="${PROC_MISSING_UNLOCK}" \
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --host 10.0.0.2 2>&1); then
+    fail "expected timeout diagnostic check to fail and roll back"
+fi
+grep -q 'greeter exited without creating a session' <<< "${DIAG_OUT}" || fail "missing captured journalctl before rollback: ${DIAG_OUT}"
+grep -q 'undefined symbol: wl_resource_post_error_vargs' <<< "${DIAG_OUT}" || fail "missing captured ldd diagnostic before rollback: ${DIAG_OUT}"
+rm -f "${REMOTE_STUB_BIN}/sudo" "${REMOTE_STUB_BIN}/journalctl" "${REMOTE_STUB_BIN}/ldd"
+ok "verification timeout captures journalctl and dynamic-link diagnostics before rollback"
 
 if [ -n "${P3S_REAL_TX_ROOT:-}" ]; then
     REAL_ROOT="${P3S_REAL_TX_ROOT}"
