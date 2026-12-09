@@ -59,6 +59,64 @@ usage() {
 	sed -n '2,42p' "$0"
 }
 
+refresh_subproject_wraps() {
+	local dst_sub="$1"
+	local -a sudo_cmd=()
+	if [ ! -w "${dst_sub}" ]; then
+		sudo_cmd=(sudo -n)
+	fi
+
+	"${sudo_cmd[@]}" python3 - "${dst_sub}" <<'PYEOF'
+import configparser, pathlib, subprocess, sys
+
+sub_dir = pathlib.Path(sys.argv[1]).resolve()
+pkg_dir = sub_dir / "packagefiles"
+
+for wrap_path in sorted(sub_dir.glob("*.wrap")):
+    cfg = configparser.ConfigParser()
+    cfg.read(wrap_path)
+    sec = next((s for s in cfg.sections() if s.startswith("wrap-")), None)
+    if not sec:
+        continue
+    diff_raw = cfg[sec].get("diff_files", "").strip()
+    target_rel = cfg[sec].get("directory", wrap_path.stem).strip()
+    target_dir = sub_dir / target_rel
+    if not diff_raw or not (target_dir / ".git").exists():
+        continue
+
+    # Mark safe.directory in case caller uid differs from root-owned chroot copy
+    subprocess.run(
+        ["git", "-c", f"safe.directory={target_dir}", "-C", str(target_dir), "checkout", "--", "."],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-c", f"safe.directory={target_dir}", "-C", str(target_dir), "clean", "-fd"],
+        check=True,
+    )
+    hash_file = target_dir / ".meson-subproject-wrap-hash.txt"
+    if hash_file.exists():
+        hash_file.unlink()
+
+    for entry in diff_raw.split(","):
+        rel_patch = entry.strip()
+        if not rel_patch:
+            continue
+        patch_path = (pkg_dir / rel_patch).resolve()
+        if not patch_path.is_file():
+            raise SystemExit(f"ERROR: missing wrap patch {patch_path} referenced by {wrap_path}")
+        subprocess.run(
+            ["patch", "-d", str(target_dir), "-p1", "-i", str(patch_path)],
+            check=True,
+        )
+PYEOF
+}
+
+if [ "${1:-}" = "--refresh-wraps" ]; then
+	[ $# -eq 2 ] && [ -d "$2" ] || { echo "ERROR: --refresh-wraps requires an existing subprojects directory" >&2; exit 2; }
+	refresh_subproject_wraps "$2"
+	exit 0
+fi
+
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--check-only) CHECK_ONLY=1; shift ;;
@@ -293,6 +351,7 @@ EOF
 
 	if [ -d "${CHROOT_DIR}/build/${src_name}/subprojects" ]; then
 		copy_cached_subprojects "${comp}" "${CHROOT_DIR}/build/${src_name}/subprojects"
+		refresh_subproject_wraps "${CHROOT_DIR}/build/${src_name}/subprojects"
 	fi
 
 	cat > "${runner}" <<EOF
