@@ -303,6 +303,7 @@ if [ "${RC2}" -eq 0 ] \
    && [ -s "${C2}/tar.log" ] \
    && [ -r "${C2}/remote_stage/share/glib-2.0/schemas/gschemas.compiled" ] \
    && [ -e "${C2}/remote_flag" ] \
+   && grep -q 'P3S_OSK_RESET=1' "${C2}/ssh_cmd.log" \
    && grep -qxF "${MARKER}" "${KH_FILE}" \
    && grep -q "^UserKnownHostsFile=${KH_FILE}$" "${C2}/ssh_opts.log"; then
     ok "target missing rsync uses tar-over-SSH, verifies /proc/*/exe with 15-char comm, and preserves known_hosts"

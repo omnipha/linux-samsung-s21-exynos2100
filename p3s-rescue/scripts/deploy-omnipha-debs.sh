@@ -175,6 +175,59 @@ sync_session_wrapper() {
     run_ssh "set -Eeuo pipefail; sudo -n tee /usr/local/bin/p3s-phosh-session >/dev/null && sudo -n chmod 0755 /usr/local/bin/p3s-phosh-session && sudo -n chown 0:0 /usr/local/bin/p3s-phosh-session" < "${SESSION_SRC}"
 }
 
+reset_osk_user_scaling() {
+    echo "Resetting stale per-user /mobi/phosh/osk/scaling override on ${HOST} (best effort)..."
+    if ! run_ssh "P3S_OSK_RESET=1 P3S_SESSION_USER='${P3S_SESSION_USER:-rescue}' P3S_RUNTIME_DIR='${P3S_RUNTIME_DIR:-}' bash -s" <<'EOS'
+set -u
+if ! command -v dconf >/dev/null 2>&1; then
+    echo "OSK_USER_RESET: skipped (dconf not installed)"
+    exit 0
+fi
+session_user="${P3S_SESSION_USER:-rescue}"
+self_uid=$(id -u 2>/dev/null || echo 1000)
+uid_num="${self_uid}"
+use_sudo=0
+if [ "${self_uid}" = "0" ] && id -u "${session_user}" >/dev/null 2>&1; then
+    uid_num=$(id -u "${session_user}" 2>/dev/null || echo 1000)
+    use_sudo=1
+fi
+rt_dir="${P3S_RUNTIME_DIR:-/run/user/${uid_num}}"
+bus_sock="${rt_dir}/bus"
+run_as_session() {
+    if [ "${use_sudo}" -eq 1 ]; then
+        sudo -n -u "${session_user}" env "$@"
+    else
+        env "$@"
+    fi
+}
+if [ -S "${bus_sock}" ]; then
+    if run_as_session XDG_RUNTIME_DIR="${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=${bus_sock}" \
+        dconf reset /mobi/phosh/osk/scaling 2>/dev/null; then
+        echo "OSK_USER_RESET: reset /mobi/phosh/osk/scaling (${session_user}, uid=${uid_num})"
+    else
+        echo "OSK_USER_RESET: skipped (dconf reset failed for uid=${uid_num})"
+    fi
+elif command -v dbus-run-session >/dev/null 2>&1; then
+    if run_as_session XDG_RUNTIME_DIR="${rt_dir}" \
+        dbus-run-session -- dconf reset /mobi/phosh/osk/scaling 2>/dev/null; then
+        echo "OSK_USER_RESET: reset /mobi/phosh/osk/scaling via dbus-run-session (uid=${uid_num})"
+    else
+        echo "OSK_USER_RESET: skipped (dconf reset failed via dbus-run-session for uid=${uid_num})"
+    fi
+elif [ "${use_sudo}" -eq 0 ] && \
+    XDG_RUNTIME_DIR="${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=${bus_sock}" \
+    dconf reset /mobi/phosh/osk/scaling 2>/dev/null; then
+    echo "OSK_USER_RESET: reset /mobi/phosh/osk/scaling (uid=${uid_num})"
+else
+    echo "OSK_USER_RESET: skipped (dconf reset unavailable for uid=${uid_num})"
+fi
+exit 0
+EOS
+    then
+        echo "WARN: per-user OSK scaling reset returned non-zero (best-effort; continuing deploy)" >&2
+    fi
+}
+
 # Shared remote /proc/<pid>/exe matcher (avoids 15-char task comm truncation).
 # Args: check_exe <expected_exe> [required_cmdline_arg]
 PROC_CHECK_HELPER='
@@ -505,6 +558,7 @@ printf '[Service]\nExecStart=\nExecStart=/usr/libexec/deck --unlocked\n' | \
     sudo -n tee /etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf >/dev/null
 rm -rf '${REMOTE_TMP}'"
 sync_session_wrapper
+reset_osk_user_scaling
 
 echo "Restarting greetd.service on ${HOST}..."
 run_ssh "sudo -n systemctl restart greetd.service"

@@ -169,8 +169,25 @@ mkdir -p "${PROC_EMPTY}"
 #     and removing /etc/p3s-use-omnipha + deck 10-p3s-unlocked.conf BEFORE systemctl restart greetd.
 EVENTS_LOG="${TMPDIR_ROOT}/events.log"
 BUSCTL_LOG="${TMPDIR_ROOT}/busctl.log"
+DCONF_LOG="${TMPDIR_ROOT}/dconf.log"
 REMOTE_STUB_BIN="${TMPDIR_ROOT}/remote-bin"
-mkdir -p "${REMOTE_STUB_BIN}"
+NO_DCONF_BIN="${TMPDIR_ROOT}/no-dconf-bin"
+TEST_RT_DIR="${TMPDIR_ROOT}/rt-1000"
+mkdir -p "${REMOTE_STUB_BIN}" "${NO_DCONF_BIN}" "${TEST_RT_DIR}"
+python3 - "${TEST_RT_DIR}/bus" <<'PYEOF'
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sys.argv[1])
+PYEOF
+cat > "${REMOTE_STUB_BIN}/dconf" <<EOF
+#!/bin/sh
+printf '%s|%s|%s\n' "\${XDG_RUNTIME_DIR:-}" "\${DBUS_SESSION_BUS_ADDRESS:-}" "\$*" >> "${DCONF_LOG}"
+if [ "\${P3S_TEST_DCONF_FAIL:-0}" = "1" ]; then
+    echo "mock dconf failure" >&2
+    exit 1
+fi
+exit 0
+EOF
 cat > "${REMOTE_STUB_BIN}/busctl" <<EOF
 #!/bin/sh
 echo "\$*" >> "${BUSCTL_LOG}"
@@ -198,7 +215,12 @@ cat > "${REMOTE_STUB_BIN}/find" <<EOF
 #!/bin/sh
 echo "/run/user/1000/wayland-0"
 EOF
-chmod +x "${REMOTE_STUB_BIN}/busctl" "${REMOTE_STUB_BIN}/id" "${REMOTE_STUB_BIN}/find"
+chmod +x "${REMOTE_STUB_BIN}/busctl" "${REMOTE_STUB_BIN}/id" "${REMOTE_STUB_BIN}/find" "${REMOTE_STUB_BIN}/dconf"
+ln -sf "${REMOTE_STUB_BIN}/id" "${NO_DCONF_BIN}/id"
+for util in bash env rm grep tr awk sed cat printf; do
+    bin_path=$(command -v "${util}" || true)
+    [ -n "${bin_path}" ] && ln -sf "${bin_path}" "${NO_DCONF_BIN}/${util}"
+done
 
 MOCK_SSH_RB="${TMPDIR_ROOT}/ssh-rb"
 cat > "${MOCK_SSH_RB}" <<EOF
@@ -237,6 +259,19 @@ if grep -q "tee /usr/local/bin/p3s-phosh-session" <<< "\${cmd}"; then
     cat >/dev/null
     echo "SYNC_SESSION" >> "${EVENTS_LOG}"
     exit 0
+fi
+if grep -q "P3S_OSK_RESET=1" <<< "\${cmd}"; then
+    script=\$(cat)
+    echo "OSK_USER_RESET" >> "${EVENTS_LOG}"
+    if [ "\${P3S_TEST_OSK_SSH_FAIL:-0}" = "1" ]; then
+        exit 255
+    fi
+    if [ "\${P3S_TEST_NO_DCONF:-0}" = "1" ]; then
+        PATH="${NO_DCONF_BIN}" eval "\${cmd%%bash -s}" bash -s <<< "\${script}"
+    else
+        PATH="${REMOTE_STUB_BIN}:\${PATH}" eval "\${cmd%%bash -s}" bash -s <<< "\${script}"
+    fi
+    exit \$?
 fi
 if grep -q "systemctl restart greetd.service" <<< "\${cmd}"; then
     echo "RESTART_GREETD" >> "${EVENTS_LOG}"
@@ -285,16 +320,18 @@ if P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_DEPLOY_W
 fi
 # Check exact rollback ordering: reinstall+purge+rm_flag+rm_dropin -> SYNC_SESSION -> RESTART_GREETD -> VERIFY_ROLLBACK
 ORDER=$(paste -sd',' "${EVENTS_LOG}")
-[[ "${ORDER}" == *"PREFLIGHT_PRECACHE,STREAM_DEBS,PRECHECK_SYMBOLS,INSTALL_OMNIPHA_DEBS,SYNC_SESSION,RESTART_GREETD,VERIFY_OMNIPHA,RB_REINSTALL_DEBIAN,RB_PURGE_OMNIPHA,RB_RM_FLAG,RB_RM_DECK_DROPIN,SYNC_SESSION,RESTART_GREETD,VERIFY_ROLLBACK"* ]] \
+[[ "${ORDER}" == *"PREFLIGHT_PRECACHE,STREAM_DEBS,PRECHECK_SYMBOLS,INSTALL_OMNIPHA_DEBS,SYNC_SESSION,OSK_USER_RESET,RESTART_GREETD,VERIFY_OMNIPHA,RB_REINSTALL_DEBIAN,RB_PURGE_OMNIPHA,RB_RM_FLAG,RB_RM_DECK_DROPIN,SYNC_SESSION,RESTART_GREETD,VERIFY_ROLLBACK"* ]] \
     || fail "unexpected step/rollback order: ${ORDER}"
 ok "missing --unlocked detected via /proc/<pid>/exe scan and ordered rollback executed cleanly"
 
-# 5b. Positive deploy verify succeeds with >15-char exe name, --unlocked, and GetNameOwner busctl call
+# 5b. Positive deploy verify succeeds with >15-char exe name, --unlocked, GetNameOwner busctl call, and single OSK reset
 KH="${TMPDIR_ROOT}/kh"
 printf '10.0.0.2 ssh-ed25519 AAAA\n' > "${KH}"
 : > "${EVENTS_LOG}"
 : > "${BUSCTL_LOG}"
+: > "${DCONF_LOG}"
 DEP_OUT=$(P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_DEPLOY_WAIT_SECS=1 \
+    P3S_RUNTIME_DIR="${TEST_RT_DIR}" \
     P3S_EXPECTED_KEEL_EXE="${FAKE_BINS}/keel-long-binary" \
     P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
     P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
@@ -302,10 +339,14 @@ DEP_OUT=$(P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_D
     "${TARGET}" --debs-dir "${DEBS_DIR}" --known-hosts "${KH}" --host 10.0.0.2)
 grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${DEP_OUT}" || fail "expected DEPLOY_PASS: ${DEP_OUT}"
 grep -q 'VERIFY_OK .*osk=:1.232' <<< "${DEP_OUT}" || fail "expected osk=:1.232 from GetNameOwner: ${DEP_OUT}"
+grep -q 'OSK_USER_RESET: reset /mobi/phosh/osk/scaling' <<< "${DEP_OUT}" || fail "missing OSK_USER_RESET log: ${DEP_OUT}"
+[ "$(wc -l < "${DCONF_LOG}")" -eq 1 ] || fail "expected dconf reset to be issued exactly once, got $(wc -l < "${DCONF_LOG}")"
+grep -qxF "${TEST_RT_DIR}|unix:path=${TEST_RT_DIR}/bus|reset /mobi/phosh/osk/scaling" "${DCONF_LOG}" \
+    || fail "unexpected dconf call or env: $(cat "${DCONF_LOG}")"
 grep -qxF -- '--user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s sm.puri.OSK0' "${BUSCTL_LOG}" \
     || fail "busctl not invoked with GetNameOwner: $(cat "${BUSCTL_LOG}")"
 grep -q '10.0.0.2 ssh-ed25519 AAAA' "${KH}" || fail "known_hosts modified"
-ok "positive deploy succeeds with GetNameOwner busctl call and >15-char exe scan"
+ok "positive deploy issues single /mobi/phosh/osk/scaling reset before greetd and passes verification"
 
 # 5b-neg. Empty busctl GetNameOwner owner fails verification and triggers rollback
 : > "${EVENTS_LOG}"
@@ -433,6 +474,46 @@ SYM_ORDER=$(paste -sd',' "${EVENTS_LOG}")
 [ "${SYM_ORDER}" = "PREFLIGHT_PRECACHE,STREAM_DEBS,PRECHECK_SYMBOL_FAIL" ] \
     || fail "pre-apt symbol failure touched apt or rollback unexpectedly: ${SYM_ORDER}"
 ok "pre-apt symbol check fails closed before apt-get install and without triggering rollback"
+
+# 5i. Best-effort OSK user reset when dconf is missing, dconf fails, or SSH reset fails: never fails deploy or triggers rollback
+: > "${EVENTS_LOG}"
+: > "${DCONF_LOG}"
+NO_DCONF_OUT=$(P3S_TEST_NO_DCONF=1 P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_DEPLOY_WAIT_SECS=1 \
+    P3S_RUNTIME_DIR="${TEST_RT_DIR}" \
+    P3S_EXPECTED_KEEL_EXE="${FAKE_BINS}/keel-long-binary" \
+    P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
+    P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
+    P3S_PROC_DIR="${PROC_OMNI}" \
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --host 10.0.0.2 2>&1)
+grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${NO_DCONF_OUT}" || fail "missing dconf broke deploy: ${NO_DCONF_OUT}"
+grep -q 'OSK_USER_RESET: skipped (dconf not installed)' <<< "${NO_DCONF_OUT}" || fail "missing dconf skip log: ${NO_DCONF_OUT}"
+[ ! -s "${DCONF_LOG}" ] || fail "dconf should not run when missing: $(cat "${DCONF_LOG}")"
+if grep -q 'VERIFY_ROLLBACK' "${EVENTS_LOG}"; then fail "missing dconf triggered rollback"; fi
+
+: > "${EVENTS_LOG}"
+: > "${DCONF_LOG}"
+DCONF_FAIL_OUT=$(P3S_TEST_DCONF_FAIL=1 P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_DEPLOY_WAIT_SECS=1 \
+    P3S_RUNTIME_DIR="${TEST_RT_DIR}" \
+    P3S_EXPECTED_KEEL_EXE="${FAKE_BINS}/keel-long-binary" \
+    P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
+    P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
+    P3S_PROC_DIR="${PROC_OMNI}" \
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --host 10.0.0.2 2>&1)
+grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${DCONF_FAIL_OUT}" || fail "failed dconf reset broke deploy: ${DCONF_FAIL_OUT}"
+[ "$(wc -l < "${DCONF_LOG}")" -eq 1 ] || fail "expected 1 dconf call on failure test, got $(wc -l < "${DCONF_LOG}")"
+if grep -q 'VERIFY_ROLLBACK' "${EVENTS_LOG}"; then fail "failed dconf triggered rollback"; fi
+
+: > "${EVENTS_LOG}"
+OSK_SSH_FAIL_OUT=$(P3S_TEST_OSK_SSH_FAIL=1 P3S_DPKG_DEB_CMD="${MOCK_DPKG_DEB}" P3S_SSH_CMD="${MOCK_SSH_RB}" P3S_DEPLOY_WAIT_SECS=1 \
+    P3S_EXPECTED_KEEL_EXE="${FAKE_BINS}/keel-long-binary" \
+    P3S_EXPECTED_DECK_EXE="${FAKE_BINS}/deck-over-15-chars-exe" \
+    P3S_EXPECTED_RUDDER_EXE="${FAKE_BINS}/rudder-long-binary" \
+    P3S_PROC_DIR="${PROC_OMNI}" \
+    "${TARGET}" --debs-dir "${DEBS_DIR}" --host 10.0.0.2 2>&1)
+grep -q 'OMNIPHA_DEBS_DEPLOY_PASS' <<< "${OSK_SSH_FAIL_OUT}" || fail "SSH OSK reset failure broke deploy: ${OSK_SSH_FAIL_OUT}"
+grep -q 'WARN: per-user OSK scaling reset returned non-zero' <<< "${OSK_SSH_FAIL_OUT}" || fail "missing best-effort warning: ${OSK_SSH_FAIL_OUT}"
+if grep -q 'VERIFY_ROLLBACK' "${EVENTS_LOG}"; then fail "SSH OSK reset failure triggered rollback"; fi
+ok "missing dconf, failing dconf reset, and SSH reset failure all skip harmlessly without rollback"
 
 if [ -n "${P3S_REAL_TX_ROOT:-}" ]; then
     REAL_ROOT="${P3S_REAL_TX_ROOT}"
