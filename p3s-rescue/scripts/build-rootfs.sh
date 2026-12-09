@@ -30,6 +30,8 @@ IMAGE_SIZE_G="${P3S_ROOTFS_SIZE_G:-6}"
 IMAGE_NAME="${P3S_ROOTFS_IMAGE_NAME:-p3s-root.img}"
 SUITE="${P3S_DEBIAN_SUITE:-trixie}"
 MIRROR="${P3S_DEBIAN_MIRROR:-http://deb.debian.org/debian}"
+DEFAULT_OMNIPHA="${P3S_DEFAULT_OMNIPHA:-1}"
+OMNIPHA_DEBS_DIR="${P3S_OMNIPHA_DEBS_DIR:-/home/gregor/phone-second-life-data/mb011/build/omnipha-debs}"
 
 if [ -n "${P3S_AUTHORIZED_KEYS:-}" ]; then
     AUTHKEYS="${P3S_AUTHORIZED_KEYS}"
@@ -63,6 +65,20 @@ if ! sudo -n true 2>/dev/null; then
     echo "ERROR: passwordless sudo (sudo -n) is required for loop mount and mmdebstrap" >&2
     exit 1
 fi
+OMNIPHA_DEB_FILES=()
+if [ "${DEFAULT_OMNIPHA}" = "1" ]; then
+    for deb_pkg in keel rudder rudder-common deck deck-common deck-mobile-tweaks deck-plugins; do
+        deb_match=$(find "${OMNIPHA_DEBS_DIR}" -maxdepth 1 -type f -name "${deb_pkg}_*.deb" ! -name '*-dbgsym_*.deb' 2>/dev/null | sort -V | tail -n1 || true)
+        if [ -z "${deb_match}" ] || [ ! -r "${deb_match}" ]; then
+            echo "ERROR: missing required Omnipha .deb for '${deb_pkg}' in ${OMNIPHA_DEBS_DIR} (set P3S_DEFAULT_OMNIPHA=0 for stock Debian)" >&2
+            exit 1
+        fi
+        OMNIPHA_DEB_FILES+=("${deb_match}")
+    done
+    while IFS= read -r deb_extra; do
+        [ -n "${deb_extra}" ] && [ -r "${deb_extra}" ] && OMNIPHA_DEB_FILES+=("${deb_extra}")
+    done < <(find "${OMNIPHA_DEBS_DIR}" -maxdepth 1 -type f -name 'libdeck-*.deb' ! -name '*-dbgsym_*.deb' ! -name '*-dev_*.deb' 2>/dev/null | sort -V || true)
+fi
 
 if [ "${REUSE_BOOTSTRAP:-0}" = "1" ] && [ -f "${IMAGE}" ]; then
     step "Reusing existing bootstrap image at ${IMAGE}"
@@ -95,9 +111,11 @@ else
         # Base system
         systemd systemd-sysv udev dbus-broker dconf-cli
         sudo openssh-server ca-certificates curl nano less procps psmisc iproute2 e2fsprogs python3 libglib2.0-bin
-        # Display & Phosh
+        # Display & Phosh / Omnipha runtime deps
         phosh phoc squeekboard phosh-mobile-tweaks gnome-session-bin gnome-settings-daemon greetd librsvg2-common gnome-backgrounds
-        libgstreamer1.0-0 libgstreamer-plugins-base1.0-0
+        libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 xdg-desktop-portal-phosh
+        # Minimal GTK4/libadwaita apps
+        gnome-console nautilus epiphany-browser phosh-mobile-settings gnome-control-center gnome-text-editor gnome-calculator gnome-clocks
         # Mesa & GPU & Input
         libgl1-mesa-dri libegl-mesa0 libgles2 mesa-utils mesa-utils-bin glmark2-es2-wayland libinput-bin libinput-tools grim wlr-randr
         # Networking & Wi-Fi & Bluetooth & Time
@@ -226,6 +244,35 @@ sudo -n cp "${SCRIPT_DIR}/p3s-phosh-session" "${MNT}/usr/local/bin/p3s-phosh-ses
 sudo -n chmod 0755 "${MNT}/usr/local/bin/p3s-phosh-session"
 sudo -n chown 0:0 "${MNT}/usr/local/bin/p3s-phosh-session"
 
+if [ "${DEFAULT_OMNIPHA}" = "1" ] && [ "${#OMNIPHA_DEB_FILES[@]}" -gt 0 ]; then
+    step "Installing default Omnipha /usr .deb packages from ${OMNIPHA_DEBS_DIR}"
+    sudo -n rm -rf "${MNT}/tmp/omnipha-debs"
+    sudo -n mkdir -p "${MNT}/tmp/omnipha-debs"
+    sudo -n cp "${OMNIPHA_DEB_FILES[@]}" "${MNT}/tmp/omnipha-debs/"
+    sudo -n chmod 0755 "${MNT}/tmp/omnipha-debs"
+    sudo -n chmod 0644 "${MNT}/tmp/omnipha-debs"/*.deb
+    RESTORE_RESOLV=0
+    if [ ! -s "${MNT}/etc/resolv.conf" ] && [ -r /etc/resolv.conf ]; then
+        sudo -n cp -L /etc/resolv.conf "${MNT}/etc/resolv.conf"
+        RESTORE_RESOLV=1
+    fi
+    sudo -n mount -t proc proc "${MNT}/proc"
+    sudo -n mount -t sysfs sys "${MNT}/sys"
+    sudo -n mount --bind /dev "${MNT}/dev"
+    sudo -n mkdir -p "${MNT}/dev/pts"
+    sudo -n chroot "${MNT}" apt-get update >> "${LOG}" 2>&1
+    sudo -n chroot "${MNT}" /bin/sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --allow-downgrades /tmp/omnipha-debs/*.deb' >> "${LOG}" 2>&1
+    sudo -n chroot "${MNT}" apt-get clean >> "${LOG}" 2>&1 || true
+    sudo -n umount -R "${MNT}/dev" || true
+    sudo -n umount "${MNT}/sys" || true
+    sudo -n umount "${MNT}/proc" || true
+    if [ "${RESTORE_RESOLV}" -eq 1 ]; then
+        sudo -n rm -f "${MNT}/etc/resolv.conf"
+    fi
+    sudo -n rm -rf "${MNT}/tmp/omnipha-debs"
+    sudo -n rm -f "${MNT}/etc/p3s-use-omnipha"
+fi
+
 if [ -n "${P3S_OMNIPHA_TREE:-}" ]; then
     if [ ! -d "${P3S_OMNIPHA_TREE}" ] || [ ! -x "${P3S_OMNIPHA_TREE}/bin/keel" ]; then
         echo "ERROR: P3S_OMNIPHA_TREE is invalid: ${P3S_OMNIPHA_TREE}" >&2
@@ -261,25 +308,25 @@ done
 
 echo "=== systemd greetd & mobi.phosh.Shell ==="
 systemctl is-active greetd.service 2>&1 || true
-systemctl --user -M rescue@ is-active mobi.phosh.Shell.service 2>&1 || true
+systemctl --user -M rescue@ is-active deck.service mobi.phosh.Shell.service 2>&1 || true
 echo "=== DRM / fb0 ==="
 ls -la /dev/dri/ 2>&1 || true
 [ -r /sys/class/graphics/fb0/blank ] && echo "fb0/blank=$(cat /sys/class/graphics/fb0/blank)"
 echo "=== processes ==="
-pgrep -a 'phoc|phosh|squeekboard|greetd' 2>&1 || true
-PHOC_PID=$(pgrep -x phoc 2>/dev/null | head -n1 || true)
+pgrep -a 'keel|deck|rudder|phoc|phosh|squeekboard|greetd' 2>&1 || true
+PHOC_PID=$(pgrep -x keel 2>/dev/null | head -n1 || pgrep -x phoc 2>/dev/null | head -n1 || true)
 if [ -n "${PHOC_PID}" ] && [ -r "/proc/${PHOC_PID}/environ" ]; then
-    echo "=== phoc environ ==="
+    echo "=== compositor environ ==="
     tr '\0' '\n' < "/proc/${PHOC_PID}/environ" | grep -E '^(WLR_|LIBGL_|GSK_|XDG_|WAYLAND_)' || true
 fi
-PHOSH_PID=$(pgrep -x phosh 2>/dev/null | head -n1 || true)
+PHOSH_PID=$(pgrep -x deck 2>/dev/null | head -n1 || pgrep -x phosh 2>/dev/null | head -n1 || true)
 if [ -n "${PHOSH_PID}" ] && [ -r "/proc/${PHOSH_PID}/cmdline" ]; then
-    echo "=== phosh cmdline ==="
+    echo "=== shell cmdline ==="
     tr '\0' ' ' < "/proc/${PHOSH_PID}/cmdline"
     echo ""
 fi
-echo "=== phoc journal ==="
-journalctl -b -t phoc -n 25 --no-pager 2>&1 || true
+echo "=== compositor journal ==="
+journalctl -b -t keel -t phoc -n 25 --no-pager 2>&1 || true
 
 UID_NUM=$(id -u rescue 2>/dev/null || echo 1000)
 RT_DIR="/run/user/${UID_NUM}"
@@ -587,18 +634,27 @@ if [ -f "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override" ]; th
     sudo -n sed -i 's/^idle-delay=.*/idle-delay=300/' "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override"
 fi
 sudo -n chroot "${MNT}" glib-compile-schemas --strict /usr/share/glib-2.0/schemas >> "${LOG}" 2>&1
+SHELL_LIBEXEC="/usr/libexec/phosh"
+if [ -x "${MNT}/usr/libexec/deck" ]; then
+    SHELL_LIBEXEC="/usr/libexec/deck"
+fi
 if [ -f "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop" ]; then
     if [ ! -e "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop.orig" ]; then
         sudo -n cp "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop" "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop.orig"
     fi
-    sudo -n sed -i 's|^Exec=/usr/libexec/phosh$|Exec=/usr/libexec/phosh --unlocked|' "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop"
+    sudo -n sed -i "s|^Exec=${SHELL_LIBEXEC}$|Exec=${SHELL_LIBEXEC} --unlocked|" "${MNT}/usr/share/applications/mobi.phosh.Shell.desktop"
 fi
 sudo -n mkdir -p "${MNT}/etc/systemd/user/mobi.phosh.Shell.service.d"
-sudo -n tee "${MNT}/etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf" > /dev/null <<'EOF'
+sudo -n tee "${MNT}/etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf" > /dev/null <<EOF
 [Service]
 ExecStart=
-ExecStart=/usr/libexec/phosh --unlocked
+ExecStart=${SHELL_LIBEXEC} --unlocked
 EOF
+if [ "${SHELL_LIBEXEC}" = "/usr/libexec/deck" ]; then
+    sudo -n mkdir -p "${MNT}/etc/systemd/user/deck.service.d"
+    sudo -n cp "${MNT}/etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf" \
+        "${MNT}/etc/systemd/user/deck.service.d/10-p3s-unlocked.conf"
+fi
 
 # 12. USB Gadget network initializer & p3s utilities
 sudo -n mkdir -p "${MNT}/usr/lib" "${MNT}/usr/sbin"
