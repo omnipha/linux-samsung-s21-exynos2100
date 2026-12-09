@@ -401,13 +401,12 @@ sleep-inactive-ac-timeout=0
 sleep-inactive-battery-type='nothing'
 sleep-inactive-battery-timeout=0
 EOF
-sudo -n tee "${MNT}/etc/dconf/db/local.d/01-osk-size" > /dev/null <<'EOF'
-# Keep OSK at full default height while auto-portrait/auto-landscape are disabled
-# until booted kernels report verified physical panel size 71x158 mm (#79).
-[mobi/phosh/osk]
-scaling=@as []
-EOF
-sudo -n chmod 0644 "${MNT}/etc/dconf/profile/user" "${MNT}/etc/dconf/db/local.d/00-no-lock" "${MNT}/etc/dconf/db/local.d/01-osk-size"
+# Kernel >= v83 (PR #80 + PR #84, 71x158 mm panel) restores valid physical DPI, so rudder's
+# upstream mobi.phosh.osk schema default ['auto-portrait', 'auto-landscape'] yields
+# 40 mm target OSK height (270 lpx at scale 3, 405 lpx at scale 2) instead of
+# forcing 200 lpx; ensure the legacy 381x846 mm workaround file is absent (#79).
+sudo -n rm -f "${MNT}/etc/dconf/db/local.d/01-osk-size"
+sudo -n chmod 0644 "${MNT}/etc/dconf/profile/user" "${MNT}/etc/dconf/db/local.d/00-no-lock"
 
 sudo -n chroot "${MNT}" dconf update >> "${LOG}" 2>&1
 
@@ -630,13 +629,10 @@ power-button-action='nothing'
 sleep-inactive-ac-type='nothing'
 sleep-inactive-battery-type='nothing'
 EOF
-sudo -n tee "${MNT}/usr/share/glib-2.0/schemas/99_p3s_osk_scaling.gschema.override" > /dev/null <<'EOF'
-# Disable OSK auto-scaling (auto-portrait/auto-landscape) until booted kernels
-# report verified panel size 71x158 mm instead of 96 DPI fallback 381x846 mm (#79).
-[mobi.phosh.osk]
-scaling=@as []
-EOF
-sudo -n chmod 0644 "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_osk_scaling.gschema.override"
+# Kernel >= v83 (PR #80 + PR #84) reports 71x158 mm (1440x3200), allowing rudder auto-portrait
+# scaling (270 lpx / 40 mm at scale 3) instead of disabling OSK scaling (#79).
+sudo -n rm -f "${MNT}/usr/share/glib-2.0/schemas/99_p3s_osk_scaling.gschema.override"
+sudo -n chmod 0644 "${MNT}/usr/share/glib-2.0/schemas/99_p3s_no_lockscreen.gschema.override"
 if [ -f "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override" ]; then
     sudo -n sed -i 's/^idle-delay=.*/idle-delay=300/' "${MNT}/usr/share/glib-2.0/schemas/00_mobi.Phosh.gschema.override"
 fi

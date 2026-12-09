@@ -39,12 +39,12 @@ if grep -q 'libgstreamer1.0-0' "${RESCUE_DIR}/scripts/build-rootfs.sh" \
 else
     bad "build-rootfs.sh missing libgstreamer1.0-0 or libgstreamer-plugins-base1.0-0"
 fi
-if grep -q '01-osk-size' "${RESCUE_DIR}/scripts/build-rootfs.sh" \
-   && grep -q '99_p3s_osk_scaling.gschema.override' "${RESCUE_DIR}/scripts/build-rootfs.sh" \
-   && grep -q 'scaling=@as \[\]' "${RESCUE_DIR}/scripts/build-rootfs.sh"; then
-    ok "build-rootfs.sh configures system-wide dconf and gschema default mobi.phosh.osk scaling=@as [] (#79)"
+if ! grep -q 'scaling=@as \[\]' "${RESCUE_DIR}/scripts/build-rootfs.sh" \
+   && grep -q 'rm -f "${MNT}/etc/dconf/db/local.d/01-osk-size"' "${RESCUE_DIR}/scripts/build-rootfs.sh" \
+   && grep -q 'rm -f "${MNT}/usr/share/glib-2.0/schemas/99_p3s_osk_scaling.gschema.override"' "${RESCUE_DIR}/scripts/build-rootfs.sh"; then
+    ok "build-rootfs.sh removes legacy mobi.phosh.osk empty-scaling workaround for v83 71x158 mm panel (#79)"
 else
-    bad "build-rootfs.sh missing mobi.phosh.osk scaling=@as [] default (#79)"
+    bad "build-rootfs.sh still configures legacy mobi.phosh.osk empty-scaling workaround (#79)"
 fi
 if ! grep -qE 'psk=[A-Za-z0-9]{4,}|mindstorms' "${RESCUE_DIR}/scripts/build-rootfs.sh"; then
     ok "build-rootfs.sh contains zero hardcoded WLAN PSKs/credentials"
@@ -271,8 +271,8 @@ if [ -s "${MNT}/etc/dconf/db/local" ] \
    && grep -q "idle-dim=false" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
    && grep -q "sleep-inactive-ac-type='nothing'" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
    && grep -q "require-unlock=false" "${MNT}/etc/dconf/db/local.d/00-no-lock" \
-   && grep -q "^scaling=@as \[\]$" "${MNT}/etc/dconf/db/local.d/01-osk-size" 2>/dev/null \
-   && grep -q "^scaling=@as \[\]$" "${MNT}/usr/share/glib-2.0/schemas/99_p3s_osk_scaling.gschema.override" 2>/dev/null \
+   && [ ! -e "${MNT}/etc/dconf/db/local.d/01-osk-size" ] \
+   && [ ! -e "${MNT}/usr/share/glib-2.0/schemas/99_p3s_osk_scaling.gschema.override" ] \
    && [ -s "${MNT}/usr/share/backgrounds/gnome/blobs-d.svg" ] \
    && [ -s "${MNT}/usr/share/backgrounds/gnome/blobs-l.svg" ] \
    && grep -q "xwayland = false" "${MNT}/etc/phosh/phoc.ini" \
