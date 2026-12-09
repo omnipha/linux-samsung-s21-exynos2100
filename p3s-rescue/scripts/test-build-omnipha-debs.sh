@@ -216,4 +216,36 @@ set -e
 grep -q 'NEEDS_REVISION_BUMP deck:' <<< "${DECK_BUMP}" || fail "missing NEEDS_REVISION_BUMP deck: ${DECK_BUMP}"
 ok "v11 SOURCES.txt detects UP_TO_DATE and subsequent un-bumped origin/main SHA change"
 
+# 6. Cached wrap diff_files refresh resets stale patches and applies new wrap patches cleanly
+WRAP_SUB="${TMPDIR_ROOT}/wrap-subprojects"
+mkdir -p "${WRAP_SUB}/packagefiles/wlroots" "${WRAP_SUB}/wlroots-test"
+git -C "${WRAP_SUB}/wlroots-test" init -q
+git -C "${WRAP_SUB}/wlroots-test" config user.name "Test"
+git -C "${WRAP_SUB}/wlroots-test" config user.email "test@omnipha.invalid"
+printf 'line1\n' > "${WRAP_SUB}/wlroots-test/file.c"
+git -C "${WRAP_SUB}/wlroots-test" add file.c
+git -C "${WRAP_SUB}/wlroots-test" commit -q -m "base"
+# Simulate stale cached working tree carrying an old patch + wrap hash
+printf 'stale_line\n' > "${WRAP_SUB}/wlroots-test/file.c"
+printf 'deadbeef\n' > "${WRAP_SUB}/wlroots-test/.meson-subproject-wrap-hash.txt"
+cat > "${WRAP_SUB}/packagefiles/wlroots/0001-new.patch" <<'EOF'
+--- a/file.c
++++ b/file.c
+@@ -1 +1,2 @@
+ line1
++patched_line
+EOF
+cat > "${WRAP_SUB}/wlroots.wrap" <<'EOF'
+[wrap-git]
+directory=wlroots-test
+url=https://example.invalid/wlroots.git
+revision=0.20.2
+diff_files = wlroots/0001-new.patch
+EOF
+"${TARGET}" --refresh-wraps "${WRAP_SUB}"
+[ ! -e "${WRAP_SUB}/wlroots-test/.meson-subproject-wrap-hash.txt" ] || fail "expected stale wrap hash removed"
+grep -qxF 'patched_line' "${WRAP_SUB}/wlroots-test/file.c" || fail "expected updated wrap patch applied"
+! grep -qxF 'stale_line' "${WRAP_SUB}/wlroots-test/file.c" || fail "stale patch line remained"
+ok "--refresh-wraps resets stale cached subproject and applies current diff_files cleanly"
+
 echo "ALL_TESTS_PASSED (${PASS})"
