@@ -1,0 +1,7 @@
+[Unit]
+Description=Omnipha package sync (check, build, and deploy to mb011)
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=%h/github_repos/linux-samsung-s21-exynos2100/p3s-rescue/scripts/p3s-omnipha-sync-service.sh
