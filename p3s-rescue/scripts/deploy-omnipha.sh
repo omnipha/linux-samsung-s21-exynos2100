@@ -145,10 +145,10 @@ validate_staged_tree() {
 
     local req
     for req in \
-        bin/phoc \
-        bin/phosh-osk-stevia \
-        bin/phosh-session \
-        libexec/phosh \
+        bin/keel \
+        bin/rudder \
+        bin/deck-session \
+        libexec/deck \
         lib/aarch64-linux-gnu/libwayland-server.so.0 \
         share/glib-2.0/schemas/gschemas.compiled; do
         if [ ! -e "${TREE}/${req}" ]; then
@@ -186,7 +186,7 @@ if [ "${DRY_RUN}" = "1" ]; then
     echo "[DRY-RUN] Would stage ${TREE}/ -> /opt/omnipha on ${SSH_USER}@${HOST} via tar-over-SSH or rsync"
     echo "[DRY-RUN] Would install ${SESSION_SRC} -> /usr/local/bin/p3s-phosh-session"
     echo "[DRY-RUN] Would arm rollback, create /etc/p3s-use-omnipha, and run: sudo -n systemctl restart greetd"
-    echo "[DRY-RUN] Would verify /proc/<pid>/exe under /opt/omnipha/ for phoc, phosh, phosh-osk-stevia and soak ${SOAK_SECS}s"
+    echo "[DRY-RUN] Would verify /proc/<pid>/exe under /opt/omnipha/ for keel, deck, rudder and soak ${SOAK_SECS}s"
     echo "[DRY-RUN] On failure, would roll back: rm -f /etc/p3s-use-omnipha && systemctl restart greetd"
     exit 0
 fi
@@ -309,17 +309,17 @@ check_exe() {
     done
     return 1
 }
-check_exe phoc /opt/omnipha/bin/phoc
-check_exe phosh /opt/omnipha/libexec/phosh
+check_exe keel /opt/omnipha/bin/keel
+check_exe deck /opt/omnipha/libexec/deck
 # rudder can be started on-demand via D-Bus or immediately by systemd; trigger/verify D-Bus activation if not already up
-if ! check_exe phosh-osk-stevia /opt/omnipha/bin/phosh-osk-stevia >/dev/null 2>&1; then
+if ! check_exe rudder /opt/omnipha/bin/rudder >/dev/null 2>&1; then
     USER_UID=$(id -u rescue)
     sudo -u rescue XDG_RUNTIME_DIR="/run/user/${USER_UID}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/${USER_UID}/bus" \
         gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
         --method org.freedesktop.DBus.StartServiceByName sm.puri.OSK0 0 >/dev/null 2>&1 || true
     sleep 1
 fi
-check_exe phosh-osk-stevia /opt/omnipha/bin/phosh-osk-stevia
+check_exe rudder /opt/omnipha/bin/rudder
 EOF
 }
 

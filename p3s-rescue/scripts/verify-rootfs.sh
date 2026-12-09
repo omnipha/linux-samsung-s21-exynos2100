@@ -71,8 +71,8 @@ rm -rf "${UD_SIM}"
 
 OM_SIM=$(mktemp -d)
 mkdir -p "${OM_SIM}/dri" "${OM_SIM}/bin" "${OM_SIM}/run" "${OM_SIM}/sysd" \
-         "${OM_SIM}/omnipha/bin" "${OM_SIM}/omnipha/share" "${OM_SIM}/omnipha/lib/aarch64-linux-gnu" \
-         "${OM_SIM}/omnipha/lib/systemd/user/gnome-session@phosh.target.d"
+         "${OM_SIM}/omnipha/bin" "${OM_SIM}/omnipha/libexec" "${OM_SIM}/omnipha/share" "${OM_SIM}/omnipha/lib/aarch64-linux-gnu" \
+         "${OM_SIM}/omnipha/lib/systemd/user/gnome-session@deck.target.d"
 : > "${OM_SIM}/dri/card0"
 : > "${OM_SIM}/persist"
 cat <<'EOF' > "${OM_SIM}/bin/mock-phosh-session"
@@ -80,14 +80,16 @@ cat <<'EOF' > "${OM_SIM}/bin/mock-phosh-session"
 printf 'EXEC=debian\nLD_LIBRARY_PATH=%s\nWLR_RENDERER=%s\n' "${LD_LIBRARY_PATH:-}" "${WLR_RENDERER:-}" > "${P3S_TEST_ENV_OUT}"
 EOF
 chmod 0755 "${OM_SIM}/bin/mock-phosh-session"
-cat <<'EOF' > "${OM_SIM}/omnipha/bin/phosh-session"
+cat <<'EOF' > "${OM_SIM}/omnipha/bin/deck-session"
 #!/bin/sh
 printf 'EXEC=omnipha\nLD_LIBRARY_PATH=%s\nXDG_DATA_DIRS=%s\nWLR_RENDERER=%s\n' \
     "${LD_LIBRARY_PATH:-}" "${XDG_DATA_DIRS:-}" "${WLR_RENDERER:-}" > "${P3S_TEST_ENV_OUT}"
 EOF
-chmod 0755 "${OM_SIM}/omnipha/bin/phosh-session"
-: > "${OM_SIM}/omnipha/lib/systemd/user/mobi.phosh.Shell.service"
-: > "${OM_SIM}/omnipha/lib/systemd/user/gnome-session@phosh.target.d/session.conf"
+chmod 0755 "${OM_SIM}/omnipha/bin/deck-session"
+: > "${OM_SIM}/omnipha/libexec/deck"
+chmod 0755 "${OM_SIM}/omnipha/libexec/deck"
+: > "${OM_SIM}/omnipha/lib/systemd/user/deck.service"
+: > "${OM_SIM}/omnipha/lib/systemd/user/gnome-session@deck.target.d/session.conf"
 : > "${OM_SIM}/use-omnipha"
 if P3S_DRM_DIR="${OM_SIM}/dri" \
    P3S_OMNIPHA_FLAG="${OM_SIM}/use-omnipha" P3S_OMNIPHA_ROOT="${OM_SIM}/omnipha" P3S_SYSTEMD_USER_DIR="${OM_SIM}/sysd" \
@@ -98,7 +100,8 @@ if P3S_DRM_DIR="${OM_SIM}/dri" \
    && grep -q '^EXEC=omnipha$' "${OM_SIM}/omnipha.out" \
    && grep -q "^LD_LIBRARY_PATH=${OM_SIM}/omnipha/lib/aarch64-linux-gnu$" "${OM_SIM}/omnipha.out" \
    && grep -q '^WLR_RENDERER=pixman$' "${OM_SIM}/omnipha.out" \
-   && [ -L "${OM_SIM}/sysd/mobi.phosh.Shell.service" ] \
+   && [ -L "${OM_SIM}/sysd/deck.service" ] \
+   && [ -L "${OM_SIM}/sysd/gnome-session@deck.target.d/session.conf" ] \
    && rm -f "${OM_SIM}/use-omnipha" \
    && P3S_DRM_DIR="${OM_SIM}/dri" P3S_PHOSH_SESSION_CMD="${OM_SIM}/bin/mock-phosh-session" \
       P3S_OMNIPHA_FLAG="${OM_SIM}/use-omnipha" P3S_OMNIPHA_ROOT="${OM_SIM}/omnipha" P3S_SYSTEMD_USER_DIR="${OM_SIM}/sysd" \
@@ -107,7 +110,8 @@ if P3S_DRM_DIR="${OM_SIM}/dri" \
       P3S_TEST_ENV_OUT="${OM_SIM}/rollback.out" \
       sh "${RESCUE_DIR}/scripts/p3s-phosh-session" >/dev/null 2>&1 \
    && grep -q '^EXEC=debian$' "${OM_SIM}/rollback.out" \
-   && [ ! -e "${OM_SIM}/sysd/mobi.phosh.Shell.service" ]; then
+   && [ ! -e "${OM_SIM}/sysd/deck.service" ] \
+   && [ ! -e "${OM_SIM}/sysd/gnome-session@deck.target.d/session.conf" ]; then
     ok "p3s-phosh-session switches cleanly to /opt/omnipha when flag set and rolls back when removed"
 else
     bad "p3s-phosh-session /opt/omnipha flag switch or rollback failed"
@@ -339,10 +343,10 @@ if [ -f "${MNT}/opt/mesa-g78/lib/aarch64-linux-gnu/libgallium-25.0.7.so" ]; then
     fi
 fi
 if [ -n "${P3S_OMNIPHA_TREE:-}" ]; then
-    if [ -x "${MNT}/opt/omnipha/bin/phoc" ] \
-       && [ -x "${MNT}/opt/omnipha/libexec/phosh" ] \
-       && [ -x "${MNT}/opt/omnipha/bin/phosh-osk-stevia" ] \
-       && [ -x "${MNT}/opt/omnipha/bin/phosh-session" ] \
+    if [ -x "${MNT}/opt/omnipha/bin/keel" ] \
+       && [ -x "${MNT}/opt/omnipha/libexec/deck" ] \
+       && [ -x "${MNT}/opt/omnipha/bin/rudder" ] \
+       && [ -x "${MNT}/opt/omnipha/bin/deck-session" ] \
        && [ -f "${MNT}/opt/omnipha/share/glib-2.0/schemas/gschemas.compiled" ] \
        && find "${MNT}/opt/omnipha/share/glib-2.0/schemas/gschemas.compiled" -perm -0004 | grep -q . \
        && [ -e "${MNT}/usr/lib/aarch64-linux-gnu/libgstreamer-1.0.so.0" ] \

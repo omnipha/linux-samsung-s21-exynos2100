@@ -42,15 +42,15 @@ make_valid_tree() {
         "${t}/libexec" \
         "${t}/lib/aarch64-linux-gnu" \
         "${t}/share/glib-2.0/schemas"
-    : > "${t}/bin/phoc"
-    : > "${t}/bin/phosh-osk-stevia"
-    : > "${t}/bin/phosh-session"
-    : > "${t}/libexec/phosh"
+    : > "${t}/bin/keel"
+    : > "${t}/bin/rudder"
+    : > "${t}/bin/deck-session"
+    : > "${t}/libexec/deck"
     : > "${t}/lib/aarch64-linux-gnu/libwayland-server.so.0"
     : > "${t}/share/glib-2.0/schemas/gschemas.compiled"
     chmod 0755 "${t}" "${t}/bin" "${t}/libexec" "${t}/lib" "${t}/lib/aarch64-linux-gnu" \
                "${t}/share" "${t}/share/glib-2.0" "${t}/share/glib-2.0/schemas"
-    chmod 0755 "${t}/bin/phoc" "${t}/bin/phosh-osk-stevia" "${t}/bin/phosh-session" "${t}/libexec/phosh"
+    chmod 0755 "${t}/bin/keel" "${t}/bin/rudder" "${t}/bin/deck-session" "${t}/libexec/deck"
     chmod 0644 "${t}/lib/aarch64-linux-gnu/libwayland-server.so.0" "${t}/share/glib-2.0/schemas/gschemas.compiled"
 }
 
@@ -173,15 +173,15 @@ setup_case() {
     mkdir -p "${d}/proc/101" "${d}/proc/102" "${d}/proc/103" \
              "${d}/fakeopt/opt/omnipha/bin" "${d}/fakeopt/opt/omnipha/libexec" \
              "${d}/remote_stage"
-    : > "${d}/fakeopt/opt/omnipha/bin/phoc"
-    : > "${d}/fakeopt/opt/omnipha/libexec/phosh"
-    : > "${d}/fakeopt/opt/omnipha/bin/phosh-osk-stevia"
-    printf 'phoc\n' > "${d}/proc/101/comm"
-    printf 'phosh\n' > "${d}/proc/102/comm"
-    printf 'phosh-osk-stevi\n' > "${d}/proc/103/comm"
-    ln -s "${d}/fakeopt/opt/omnipha/bin/phoc" "${d}/proc/101/exe"
-    ln -s "${d}/fakeopt/opt/omnipha/libexec/phosh" "${d}/proc/102/exe"
-    ln -s "${d}/fakeopt/opt/omnipha/bin/phosh-osk-stevia" "${d}/proc/103/exe"
+    : > "${d}/fakeopt/opt/omnipha/bin/keel"
+    : > "${d}/fakeopt/opt/omnipha/libexec/deck"
+    : > "${d}/fakeopt/opt/omnipha/bin/rudder"
+    printf 'keel\n' > "${d}/proc/101/comm"
+    printf 'deck\n' > "${d}/proc/102/comm"
+    printf 'rudder\n' > "${d}/proc/103/comm"
+    ln -s "${d}/fakeopt/opt/omnipha/bin/keel" "${d}/proc/101/exe"
+    ln -s "${d}/fakeopt/opt/omnipha/libexec/deck" "${d}/proc/102/exe"
+    ln -s "${d}/fakeopt/opt/omnipha/bin/rudder" "${d}/proc/103/exe"
     : > "${d}/ssh_opts.log"
     : > "${d}/ssh_cmd.log"
     : > "${d}/rsync.log"
@@ -258,7 +258,7 @@ else
     bad "test 1b failed (rc=${RC1B})"
 fi
 
-echo "### test 2: target missing rsync falls back to tar-over-SSH, verifies 15-char truncated phosh-osk-stevia, preserves known_hosts"
+echo "### test 2: target missing rsync falls back to tar-over-SSH, verifies /proc/*/exe for keel/deck/rudder, preserves known_hosts"
 C2="${TMP}/c2"
 setup_case "${C2}"
 KH_FILE="${C2}/known_hosts"
@@ -290,7 +290,7 @@ OUT2=$(
 RC2=$?
 if [ "${RC2}" -eq 0 ] \
    && echo "${OUT2}" | grep -q 'lacks rsync; falling back to tar-over-SSH' \
-   && echo "${OUT2}" | grep -q 'phosh-osk-stevia:103:/opt/omnipha/bin/phosh-osk-stevia' \
+   && echo "${OUT2}" | grep -q 'rudder:103:/opt/omnipha/bin/rudder' \
    && echo "${OUT2}" | grep -q 'PASS: /opt/omnipha active' \
    && [ ! -s "${C2}/rsync.log" ] \
    && [ -s "${C2}/tar.log" ] \
