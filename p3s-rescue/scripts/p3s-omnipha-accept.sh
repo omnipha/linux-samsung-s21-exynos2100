@@ -4,17 +4,22 @@
 # p3s-omnipha-accept.sh — Single-command host-driven post-deploy acceptance for
 # Omnipha /usr stack (keel/deck/rudder) on mb011 over SSH (#70).
 #
-# Measurements collected in one SSH invocation (read-only except transient
-# sm.puri.OSK0 SetVisible true->false toggle and /tmp grim PNG cleaned up):
+# Measurements collected in one SSH invocation (read-only except optional
+# display wake, launching gnome-text-editor to focus a text field, transient
+# sm.puri.OSK0 SetVisible true->false toggle, and /tmp grim PNGs cleaned up):
 #   1. /proc/<pid>/exe for keel (/usr/bin/keel), deck (/usr/libexec/deck --unlocked),
 #      and rudder (/usr/bin/rudder)
 #   2. dpkg versions for keel, deck, deck-common, deck-mobile-tweaks,
 #      deck-plugins, rudder, rudder-common
-#   3. wlr-randr output name (Unknown-1 or connector e.g. DSI-1), Physical size
-#      (71x158 mm), and Enabled state + /sys/class/backlight/* state
+#   3. Display wake if idle-blanked (wlr-randr --on + synthetic /dev/uinput tap),
+#      followed by post-wake wlr-randr output name, Physical size (71x158 mm),
+#      Enabled state, and /sys/class/backlight/* state (bl_power == 0)
 #   4. p3s-touch-accept.sh result
-#   5. OSK SetVisible via busctl (sm.puri.OSK0) -> grim screenshot copied to
-#      --out-dir -> SetVisible reset back to false
+#   5. Baseline grim screenshot before opening gnome-text-editor -> launch
+#      /usr/bin/gnome-text-editor for text focus -> SetVisible true if OSK not
+#      already visible -> grim screenshot -> kill editor & SetVisible false;
+#      host stdlib PNG check verifies bottom ~35% pixels differ from baseline
+#      with structured keyboard contrast (OSK_VISIBLE_PIXELS=yes/no)
 #   6. greetd restart count from systemd journal
 #   7. Single-line PASS/FAIL summary with non-zero exit on FAIL
 #
@@ -27,7 +32,7 @@
 #   --port PORT            SSH port (default: 22)
 #   --identity KEY         SSH private key path
 #   --known-hosts PATH     Custom known_hosts file for SSH verification
-#   --out-dir DIR          Output directory for report.txt and osk-visible.png
+#   --out-dir DIR          Output directory for report.txt, baseline.png, osk-visible.png
 #   --max-greetd-restarts N  Maximum allowed greetd restarts in boot journal (default: 0)
 #   --touch-skip-uinput    Pass --skip-uinput to device p3s-touch-accept
 #   -h, --help             Show this help
@@ -45,7 +50,7 @@ TOUCH_SKIP_UINPUT=0
 SSH_CMD="${P3S_SSH_CMD:-ssh}"
 
 usage() {
-	sed -n '2,35p' "$0"
+	sed -n '2,39p' "$0"
 }
 
 require_arg() {
@@ -111,6 +116,7 @@ fi
 mkdir -p "${OUT_DIR}"
 RAW_REPORT="${OUT_DIR}/raw-capture.txt"
 FINAL_REPORT="${OUT_DIR}/report.txt"
+BASE_SHOT_PATH="${OUT_DIR}/baseline.png"
 SHOT_PATH="${OUT_DIR}/osk-visible.png"
 
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=yes -p "${SSH_PORT}")
@@ -124,8 +130,13 @@ fi
 REMOTE_ENV="P3S_PROC_DIR='${P3S_PROC_DIR:-/proc}'"
 REMOTE_ENV="${REMOTE_ENV} P3S_SYS_BACKLIGHT_DIR='${P3S_SYS_BACKLIGHT_DIR:-/sys/class/backlight}'"
 REMOTE_ENV="${REMOTE_ENV} P3S_RUNTIME_DIR='${P3S_RUNTIME_DIR:-}'"
+REMOTE_ENV="${REMOTE_ENV} P3S_UINPUT_DEV='${P3S_UINPUT_DEV:-/dev/uinput}'"
+REMOTE_ENV="${REMOTE_ENV} P3S_WAKE_CMD='${P3S_WAKE_CMD:-}'"
+REMOTE_ENV="${REMOTE_ENV} P3S_DISPLAY_WAKE_WAIT='${P3S_DISPLAY_WAKE_WAIT:-1}'"
+REMOTE_ENV="${REMOTE_ENV} P3S_EDITOR_CMD='${P3S_EDITOR_CMD:-/usr/bin/gnome-text-editor}'"
+REMOTE_ENV="${REMOTE_ENV} P3S_EDITOR_WAIT='${P3S_EDITOR_WAIT:-2}'"
 REMOTE_ENV="${REMOTE_ENV} P3S_TOUCH_SKIP_UINPUT='${TOUCH_SKIP_UINPUT}' P3S_TOUCH_ACCEPT_CMD='${P3S_TOUCH_ACCEPT_CMD:-}'"
-REMOTE_ENV="${REMOTE_ENV} P3S_OSK_GRIM_WAIT='${P3S_OSK_GRIM_WAIT:-0.5}'"
+REMOTE_ENV="${REMOTE_ENV} P3S_OSK_GRIM_WAIT='${P3S_OSK_GRIM_WAIT:-1}'"
 REMOTE_ENV="${REMOTE_ENV} P3S_EXPECTED_KEEL_EXE='${P3S_EXPECTED_KEEL_EXE:-/usr/bin/keel}'"
 REMOTE_ENV="${REMOTE_ENV} P3S_EXPECTED_DECK_EXE='${P3S_EXPECTED_DECK_EXE:-/usr/libexec/deck}'"
 REMOTE_ENV="${REMOTE_ENV} P3S_EXPECTED_RUDDER_EXE='${P3S_EXPECTED_RUDDER_EXE:-/usr/bin/rudder}'"
@@ -136,10 +147,15 @@ set -u
 
 PROC_DIR="${P3S_PROC_DIR:-/proc}"
 BL_DIR="${P3S_SYS_BACKLIGHT_DIR:-/sys/class/backlight}"
+UINPUT_DEV="${P3S_UINPUT_DEV:-/dev/uinput}"
+WAKE_CMD="${P3S_WAKE_CMD:-}"
+WAKE_WAIT="${P3S_DISPLAY_WAKE_WAIT:-1}"
+EDITOR_BIN="${P3S_EDITOR_CMD:-/usr/bin/gnome-text-editor}"
+EDITOR_WAIT="${P3S_EDITOR_WAIT:-2}"
 EXPECTED_KEEL="${P3S_EXPECTED_KEEL_EXE:-/usr/bin/keel}"
 EXPECTED_DECK="${P3S_EXPECTED_DECK_EXE:-/usr/libexec/deck}"
 EXPECTED_RUDDER="${P3S_EXPECTED_RUDDER_EXE:-/usr/bin/rudder}"
-OSK_WAIT="${P3S_OSK_GRIM_WAIT:-0.5}"
+OSK_WAIT="${P3S_OSK_GRIM_WAIT:-1}"
 
 uid_num=$(id -u 2>/dev/null || echo 1000)
 rt_dir="${P3S_RUNTIME_DIR:-/run/user/${uid_num}}"
@@ -153,16 +169,134 @@ fi
 wl_disp=""
 [ -n "${wl_sock}" ] && wl_disp=$(basename "${wl_sock}")
 
+TMP_BASE_SHOT="/tmp/p3s-omnipha-accept-base-$$.png"
 TMP_SHOT="/tmp/p3s-omnipha-accept-$$.png"
-OSK_TOGGLED=0
+TMP_PROBE_TXT="/tmp/p3s-osk-probe-$$.txt"
+OSK_NEEDS_RESET=0
+EDITOR_PID=""
+PRE_EDITOR_PIDS=""
+
+list_exe_pids() {
+	local target_exe="$1" proc_exe exe pid
+	for proc_exe in "${PROC_DIR}"/[0-9]*/exe; do
+		[ -e "${proc_exe}" ] || continue
+		exe=$(readlink -f "${proc_exe}" 2>/dev/null || sudo -n readlink -f "${proc_exe}" 2>/dev/null || true)
+		if [ "${exe}" = "${target_exe}" ]; then
+			pid=${proc_exe#"${PROC_DIR}/"}
+			printf '%s\n' "${pid%/exe}"
+		fi
+	done
+}
+
+kill_spawned_editor() {
+	local pid
+	if [ -n "${EDITOR_PID}" ] && kill -0 "${EDITOR_PID}" 2>/dev/null; then
+		kill -TERM "${EDITOR_PID}" 2>/dev/null || true
+		sleep 0.3
+		kill -KILL "${EDITOR_PID}" 2>/dev/null || true
+		wait "${EDITOR_PID}" 2>/dev/null || true
+	fi
+	if [ -n "${EDITOR_BIN}" ]; then
+		for pid in $(list_exe_pids "${EDITOR_BIN}" || true); do
+			case " ${PRE_EDITOR_PIDS} " in
+				*" ${pid} "*) continue ;;
+			esac
+			kill -TERM "${pid}" 2>/dev/null || true
+			sleep 0.2
+			kill -KILL "${pid}" 2>/dev/null || true
+		done
+	fi
+	EDITOR_PID=""
+}
+
 cleanup() {
-	if [ "${OSK_TOGGLED}" -eq 1 ] && [ -n "${rt_dir}" ] && command -v busctl >/dev/null 2>&1; then
+	kill_spawned_editor
+	if [ "${OSK_NEEDS_RESET}" -eq 1 ] && [ -n "${rt_dir}" ] && command -v busctl >/dev/null 2>&1; then
 		XDG_RUNTIME_DIR="${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=${rt_dir}/bus" \
 			busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false >/dev/null 2>&1 || true
 	fi
-	rm -f "${TMP_SHOT}"
+	rm -f "${TMP_BASE_SHOT}" "${TMP_SHOT}" "${TMP_PROBE_TXT}"
 }
 trap cleanup EXIT
+
+inject_uinput_wake_tap() {
+	local py_bin
+	py_bin=$(command -v python3 2>/dev/null || true)
+	[ -n "${py_bin}" ] || return 1
+	run_priv() {
+		if [ "$(id -u 2>/dev/null || echo 1000)" = "0" ]; then
+			"$@"
+		elif sudo -n true 2>/dev/null; then
+			sudo -n "$@"
+		else
+			"$@"
+		fi
+	}
+	run_priv "${py_bin}" - "${UINPUT_DEV}" <<'PYEOF'
+import fcntl, os, struct, sys, time
+
+dev = sys.argv[1]
+def _IOC(d, t, nr, sz): return (d << 30) | (sz << 16) | (ord(t) << 8) | nr
+def _IOW(t, nr, sz): return _IOC(1, t, nr, sz)
+
+UI_DEV_CREATE = _IOC(0, 'U', 1, 0)
+UI_DEV_DESTROY = _IOC(0, 'U', 2, 0)
+UI_DEV_SETUP = _IOW('U', 3, 92)
+UI_ABS_SETUP = _IOW('U', 4, 28)
+UI_SET_EVBIT = _IOW('U', 100, 4)
+UI_SET_KEYBIT = _IOW('U', 101, 4)
+UI_SET_ABSBIT = _IOW('U', 103, 4)
+UI_SET_PROPBIT = _IOW('U', 110, 4)
+
+fd = os.open(dev, os.O_WRONLY | os.O_NONBLOCK)
+try:
+    for ev in (0x00, 0x01, 0x03):
+        fcntl.ioctl(fd, UI_SET_EVBIT, ev)
+    fcntl.ioctl(fd, UI_SET_KEYBIT, 0x14a)
+    fcntl.ioctl(fd, UI_SET_PROPBIT, 0x01)
+    for code, mx in ((0x00, 4095), (0x01, 4095), (0x2f, 9), (0x39, 65535), (0x35, 4095), (0x36, 4095)):
+        fcntl.ioctl(fd, UI_SET_ABSBIT, code)
+        fcntl.ioctl(fd, UI_ABS_SETUP, struct.pack("<Hxxiiiiii", code, 0, 0, mx, 0, 0, 0))
+    fcntl.ioctl(fd, UI_DEV_SETUP, struct.pack("<HHHH80sI", 0x06, 0x1234, 0x5679, 1, b"p3s-wake-tap", 0))
+    fcntl.ioctl(fd, UI_DEV_CREATE)
+    time.sleep(0.15)
+    def emit(t, c, v): os.write(fd, struct.pack("<qqHHi", 0, 0, t, c, v))
+    for seq in (
+        ((0x03, 0x2f, 0), (0x03, 0x39, 1), (0x03, 0x35, 2048), (0x03, 0x36, 2048), (0x01, 0x14a, 1), (0x03, 0x00, 2048), (0x03, 0x01, 2048), (0x00, 0, 0)),
+        ((0x03, 0x39, -1), (0x01, 0x14a, 0), (0x00, 0, 0)),
+    ):
+        for t, c, v in seq:
+            emit(t, c, v)
+        time.sleep(0.05)
+finally:
+    try:
+        fcntl.ioctl(fd, UI_DEV_DESTROY)
+    finally:
+        os.close(fd)
+PYEOF
+}
+
+read_wlr_out_name() {
+	awk '!/^[[:space:]]/ && NF && $0 !~ /WLR_RANDR_UNAVAILABLE/ {print $1; exit}' <<< "$1"
+}
+
+read_wlr_enabled() {
+	awk '/Enabled:/ {print tolower($2); exit}' <<< "$1"
+}
+
+read_bl_power() {
+	local dev pwr=""
+	if [ -d "${BL_DIR}" ]; then
+		for dev in "${BL_DIR}"/*; do
+			[ -e "${dev}" ] || continue
+			if [ -r "${dev}/bl_power" ]; then
+				pwr=$(tr -d '\r\n ' < "${dev}/bl_power" 2>/dev/null || true)
+				printf '%s' "${pwr}"
+				return 0
+			fi
+		done
+	fi
+}
 
 echo "===PROC_EXES==="
 scan_exe() {
@@ -203,6 +337,35 @@ done | sort -u
 echo "===DPKG_VERSIONS==="
 dpkg-query -W -f='${Package}\t${Version}\t${db:Status-Abbrev}\n' \
 	keel deck deck-common deck-mobile-tweaks deck-plugins rudder rudder-common 2>&1 || true
+
+echo "===DISPLAY_WAKE==="
+init_wlr=""
+if [ -n "${wl_disp}" ] && command -v wlr-randr >/dev/null 2>&1; then
+	init_wlr=$(XDG_RUNTIME_DIR="${rt_dir}" WAYLAND_DISPLAY="${wl_disp}" wlr-randr 2>&1 || true)
+fi
+init_out=$(read_wlr_out_name "${init_wlr}")
+init_enabled=$(read_wlr_enabled "${init_wlr}")
+init_bl=$(read_bl_power)
+wake_ran=0
+wlr_on_rc="n/a"
+uinput_wake_rc="n/a"
+if [ "${init_enabled}" != "yes" ] || { [ -n "${init_bl}" ] && [ "${init_bl}" != "0" ]; }; then
+	wake_ran=1
+	if [ -n "${WAKE_CMD}" ]; then
+		uinput_wake_rc=0
+		"${WAKE_CMD}" "${init_out}" >/dev/null 2>&1 || uinput_wake_rc=$?
+	else
+		if [ -n "${wl_disp}" ] && [ -n "${init_out}" ] && command -v wlr-randr >/dev/null 2>&1; then
+			wlr_on_rc=0
+			XDG_RUNTIME_DIR="${rt_dir}" WAYLAND_DISPLAY="${wl_disp}" wlr-randr --output "${init_out}" --on >/dev/null 2>&1 || wlr_on_rc=$?
+		fi
+		uinput_wake_rc=0
+		inject_uinput_wake_tap >/dev/null 2>&1 || uinput_wake_rc=$?
+	fi
+	sleep "${WAKE_WAIT}"
+fi
+printf 'WAKE init_output=%s init_enabled=%s init_bl_power=%s wake_ran=%s wlr_on_rc=%s uinput_wake_rc=%s\n' \
+	"${init_out:-none}" "${init_enabled:-none}" "${init_bl:-none}" "${wake_ran}" "${wlr_on_rc}" "${uinput_wake_rc}"
 
 echo "===WLR_RANDR==="
 if [ -n "${wl_disp}" ] && command -v wlr-randr >/dev/null 2>&1; then
@@ -254,9 +417,12 @@ fi
 
 echo "===OSK_SCREENSHOT==="
 osk_owner=""
+base_grim_rc=1
+editor_launch_rc=1
 set_true_rc=1
 set_false_rc=1
 grim_rc=1
+osk_auto_shown=0
 if [ -n "${wl_disp}" ] && command -v busctl >/dev/null 2>&1; then
 	owner_raw=$(XDG_RUNTIME_DIR="${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=${rt_dir}/bus" \
 		busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s sm.puri.OSK0 2>&1 || true)
@@ -265,29 +431,68 @@ if [ -n "${wl_disp}" ] && command -v busctl >/dev/null 2>&1; then
 		osk_owner="${BASH_REMATCH[1]}"
 	fi
 	if [ -n "${osk_owner}" ]; then
-		set_true_rc=0
+		# Ensure OSK starts hidden before capturing the clean baseline PNG.
 		XDG_RUNTIME_DIR="${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=${rt_dir}/bus" \
-			busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b true 2>&1 || set_true_rc=$?
-		if [ "${set_true_rc}" -eq 0 ]; then
-			OSK_TOGGLED=1
+			busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false >/dev/null 2>&1 || true
+		sleep "${OSK_WAIT}"
+		if command -v grim >/dev/null 2>&1; then
+			base_grim_rc=0
+			XDG_RUNTIME_DIR="${rt_dir}" WAYLAND_DISPLAY="${wl_disp}" grim "${TMP_BASE_SHOT}" 2>&1 || base_grim_rc=$?
+		else
+			base_grim_rc=127
+			echo "GRIM_MISSING_BASELINE"
+		fi
+
+		if [ -x "${EDITOR_BIN}" ]; then
+			PRE_EDITOR_PIDS=$(list_exe_pids "${EDITOR_BIN}" | tr '\n' ' ' || true)
+			: > "${TMP_PROBE_TXT}"
+			XDG_RUNTIME_DIR="${rt_dir}" WAYLAND_DISPLAY="${wl_disp}" DBUS_SESSION_BUS_ADDRESS="unix:path=${rt_dir}/bus" \
+				"${EDITOR_BIN}" "${TMP_PROBE_TXT}" >/dev/null 2>&1 &
+			EDITOR_PID=$!
+			editor_launch_rc=0
+			OSK_NEEDS_RESET=1
+			sleep "${EDITOR_WAIT}"
+
+			vis_raw=$(XDG_RUNTIME_DIR="${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=${rt_dir}/bus" \
+				busctl --user get-property sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 Visible 2>&1 || true)
+			printf 'OSK_VISIBLE_AFTER_FOCUS=%s\n' "${vis_raw}"
+			if [[ "${vis_raw}" == "b true" ]]; then
+				osk_auto_shown=1
+				set_true_rc=0
+			else
+				set_true_rc=0
+				XDG_RUNTIME_DIR="${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=${rt_dir}/bus" \
+					busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b true 2>&1 || set_true_rc=$?
+			fi
 			sleep "${OSK_WAIT}"
-			if command -v grim >/dev/null 2>&1; then
+			if [ "${set_true_rc}" -eq 0 ] && command -v grim >/dev/null 2>&1; then
 				grim_rc=0
 				XDG_RUNTIME_DIR="${rt_dir}" WAYLAND_DISPLAY="${wl_disp}" grim "${TMP_SHOT}" 2>&1 || grim_rc=$?
-			else
+			elif [ ! -x "$(command -v grim 2>/dev/null || echo /missing)" ]; then
 				grim_rc=127
 				echo "GRIM_MISSING"
 			fi
+
+			kill_spawned_editor
 			set_false_rc=0
 			XDG_RUNTIME_DIR="${rt_dir}" DBUS_SESSION_BUS_ADDRESS="unix:path=${rt_dir}/bus" \
 				busctl --user call sm.puri.OSK0 /sm/puri/OSK0 sm.puri.OSK0 SetVisible b false 2>&1 || set_false_rc=$?
-			OSK_TOGGLED=0
+			OSK_NEEDS_RESET=0
+		else
+			editor_launch_rc=127
+			echo "EDITOR_MISSING=${EDITOR_BIN}"
 		fi
 	fi
 else
 	echo "OSK_WAYLAND_OR_BUSCTL_UNAVAILABLE wl_disp=${wl_disp:-none}"
 fi
-printf 'OSK_TOGGLE true_rc=%s grim_rc=%s false_rc=%s\n' "${set_true_rc}" "${grim_rc}" "${set_false_rc}"
+printf 'OSK_TOGGLE base_grim_rc=%s editor_rc=%s auto_shown=%s true_rc=%s grim_rc=%s false_rc=%s\n' \
+	"${base_grim_rc}" "${editor_launch_rc}" "${osk_auto_shown}" "${set_true_rc}" "${grim_rc}" "${set_false_rc}"
+if [ "${base_grim_rc}" -eq 0 ] && [ -s "${TMP_BASE_SHOT}" ]; then
+	echo "===BASELINE_SCREENSHOT_B64_START==="
+	base64 "${TMP_BASE_SHOT}"
+	echo "===BASELINE_SCREENSHOT_B64_END==="
+fi
 if [ "${grim_rc}" -eq 0 ] && [ -s "${TMP_SHOT}" ]; then
 	echo "===SCREENSHOT_B64_START==="
 	base64 "${TMP_SHOT}"
@@ -307,20 +512,23 @@ if [ "${SSH_RC}" -ne 0 ]; then
 	exit 1
 fi
 
-python3 - "${RAW_REPORT}" "${SHOT_PATH}" "${FINAL_REPORT}" "${SSH_TARGET}" "${MAX_GREETD_RESTARTS}" \
+python3 - "${RAW_REPORT}" "${BASE_SHOT_PATH}" "${SHOT_PATH}" "${FINAL_REPORT}" "${SSH_TARGET}" "${MAX_GREETD_RESTARTS}" \
     "${P3S_EXPECTED_KEEL_EXE:-/usr/bin/keel}" "${P3S_EXPECTED_DECK_EXE:-/usr/libexec/deck}" "${P3S_EXPECTED_RUDDER_EXE:-/usr/bin/rudder}" <<'PYEOF'
 import base64
 import hashlib
 import pathlib
 import re
+import struct
 import sys
+import zlib
 
 raw_path = pathlib.Path(sys.argv[1])
-shot_path = pathlib.Path(sys.argv[2])
-report_path = pathlib.Path(sys.argv[3])
-target = sys.argv[4]
-max_restarts = int(sys.argv[5])
-exp_keel, exp_deck, exp_rudder = sys.argv[6:9]
+base_shot_path = pathlib.Path(sys.argv[2])
+shot_path = pathlib.Path(sys.argv[3])
+report_path = pathlib.Path(sys.argv[4])
+target = sys.argv[5]
+max_restarts = int(sys.argv[6])
+exp_keel, exp_deck, exp_rudder = sys.argv[7:10]
 
 text = raw_path.read_text(errors="replace")
 sections = {}
@@ -346,6 +554,103 @@ def rec_pass(k, detail):
 def rec_fail(k, detail):
     fails.append((k, detail))
     notes.append(f"FAIL: [{k}] {detail}")
+
+def decode_png_rgb(png_bytes):
+    if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("invalid PNG signature")
+    pos = 8
+    idat = bytearray()
+    w = h = bd = ct = comp = filt = inter = 0
+    while pos + 8 <= len(png_bytes):
+        ln, ctype = struct.unpack(">I4s", png_bytes[pos:pos + 8])
+        chunk = png_bytes[pos + 8:pos + 8 + ln]
+        pos += 12 + ln
+        if ctype == b"IHDR":
+            w, h, bd, ct, comp, filt, inter = struct.unpack(">IIBBBBB", chunk)
+        elif ctype == b"IDAT":
+            idat.extend(chunk)
+        elif ctype == b"IEND":
+            break
+    if w <= 0 or h <= 0 or bd != 8 or comp != 0 or filt != 0 or inter != 0 or ct not in (0, 2, 4, 6):
+        raise ValueError(f"unsupported PNG IHDR w={w} h={h} bd={bd} ct={ct} inter={inter}")
+    bpp = {0: 1, 2: 3, 4: 2, 6: 4}[ct]
+    stride = w * bpp
+    raw = zlib.decompress(bytes(idat))
+    if len(raw) < h * (1 + stride):
+        raise ValueError("truncated PNG IDAT payload")
+    rows = []
+    prev = bytes(stride)
+    idx = 0
+    for _ in range(h):
+        ftype = raw[idx]
+        idx += 1
+        scan = bytearray(raw[idx:idx + stride])
+        idx += stride
+        if ftype == 1:
+            for i in range(bpp, stride):
+                scan[i] = (scan[i] + scan[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                scan[i] = (scan[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                a = scan[i - bpp] if i >= bpp else 0
+                scan[i] = (scan[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                a = scan[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa = abs(p - a)
+                pb = abs(p - b)
+                pc = abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                scan[i] = (scan[i] + pr) & 0xFF
+        elif ftype != 0:
+            raise ValueError(f"unsupported PNG filter type {ftype}")
+        row_bytes = bytes(scan)
+        rows.append(row_bytes)
+        prev = row_bytes
+    return w, h, bpp, ct, rows
+
+def compare_bottom_osk_pixels(base_bytes, osk_bytes):
+    bw, bh, bbpp, bct, brows = decode_png_rgb(base_bytes)
+    ow, oh, obpp, oct_, orows = decode_png_rgb(osk_bytes)
+    if (bw, bh) != (ow, oh):
+        return False, f"dimension_mismatch base={bw}x{bh} osk={ow}x{oh}"
+    y_start = int(oh * 0.65)
+    step_y = 2 if oh >= 200 else 1
+    step_x = 2 if ow >= 200 else 1
+    changed = 0
+    edges = 0
+    total = 0
+    for y in range(y_start, oh, step_y):
+        br = brows[y]
+        orr = orows[y]
+        for x in range(0, ow - 1, step_x):
+            bi = x * bbpp
+            oi = x * obpp
+            nj = (x + 1) * obpp
+            if bbpp >= 3 and obpp >= 3:
+                d = max(abs(br[bi] - orr[oi]), abs(br[bi + 1] - orr[oi + 1]), abs(br[bi + 2] - orr[oi + 2]))
+            else:
+                d = abs(br[bi] - orr[oi])
+            if d > 16:
+                changed += 1
+            if obpp >= 3:
+                e = max(abs(orr[oi] - orr[nj]), abs(orr[oi + 1] - orr[nj + 1]), abs(orr[oi + 2] - orr[nj + 2]))
+            else:
+                e = abs(orr[oi] - orr[nj])
+            if e > 20:
+                edges += 1
+            total += 1
+    if total == 0:
+        return False, "empty_bottom_region"
+    diff_pct = (100.0 * changed) / total
+    edge_pct = (100.0 * edges) / total
+    ok = (diff_pct >= 5.0) and (edge_pct >= 0.3)
+    return ok, f"w={ow} h={oh} bottom_y={y_start}..{oh} diff_pct={diff_pct:.2f}% edge_pct={edge_pct:.2f}%"
 
 # 1. /proc/<pid>/exe of keel/deck/rudder under /usr (+ --unlocked on deck)
 proc_lines = sections.get("PROC_EXES", [])
@@ -381,7 +686,8 @@ if not missing_pkgs:
 else:
     rec_fail("dpkg_versions", f"missing or non-ii packages: {', '.join(missing_pkgs)}")
 
-# 3. wlr-randr physical size, output name, and Enabled state + backlight
+# 3. wlr-randr physical size, output name, and post-wake Enabled + backlight state
+wake_info = "; ".join(l.strip() for l in sections.get("DISPLAY_WAKE", []) if l.strip()) or "none"
 wlr_lines = sections.get("WLR_RANDR", [])
 output_name = ""
 enabled_val = ""
@@ -410,10 +716,12 @@ else:
 
 bl_lines = [l.strip() for l in sections.get("BACKLIGHT", []) if l.strip()]
 bl_desc = "; ".join(bl_lines) if bl_lines else "none"
-if enabled_val == "yes":
-    rec_pass("display_enabled_backlight", f"Enabled={enabled_val}; backlight={bl_desc}")
+bl_powers = [int(m.group(1)) for l in bl_lines for m in [re.search(r"\bbl_power=(\d+)\b", l)] if m]
+bl_off = any(p != 0 for p in bl_powers)
+if enabled_val == "yes" and not bl_off:
+    rec_pass("display_enabled_backlight", f"Enabled={enabled_val}; {bl_desc}; {wake_info}")
 else:
-    rec_fail("display_enabled_backlight", f"Enabled={enabled_val or 'missing'}; backlight={bl_desc}")
+    rec_fail("display_enabled_backlight", f"Enabled={enabled_val or 'missing'} (remained off/blanked after wake); {bl_desc}; {wake_info}")
 
 # 4. p3s-touch-accept.sh result
 touch_lines = sections.get("TOUCH_ACCEPT", [])
@@ -429,31 +737,43 @@ if touch_rc == 0 and "RESULT=PASS" in "\n".join(touch_lines):
 else:
     rec_fail("touch_accept", f"rc={touch_rc} {touch_summary or '; '.join(touch_lines[:3])}")
 
-# 5. OSK SetVisible true->grim->false + PNG copied to output dir
-osk_lines = sections.get("OSK_SCREENSHOT", [])
-osk_toggle_line = next((l.strip() for l in osk_lines if l.startswith("OSK_TOGGLE ")), "")
-m_tog = re.match(r"^OSK_TOGGLE true_rc=(\d+) grim_rc=(\d+) false_rc=(\d+)$", osk_toggle_line)
-b64_lines = sections.get("SCREENSHOT_B64_START", [])
-# Everything between SCREENSHOT_B64_START and SCREENSHOT_B64_END was split as sections; check cleanly:
-png_ok = False
-png_info = "missing"
-if b64_lines:
+# 5. Focused editor OSK baseline vs visible PNG comparison (bottom ~35% pixel check)
+def save_b64_png(sec_name, dst_path):
+    b64_lines = sections.get(sec_name, [])
+    if not b64_lines:
+        return None, "missing"
     try:
         raw_png = base64.b64decode("".join(l.strip() for l in b64_lines), validate=True)
-        if raw_png.startswith(b"\x89PNG\r\n\x1a\n"):
-            shot_path.write_bytes(raw_png)
-            sha = hashlib.sha256(raw_png).hexdigest()[:12]
-            png_ok = True
-            png_info = f"{shot_path} ({len(raw_png)}B, sha256={sha})"
-        else:
-            png_info = "decoded bytes lack PNG header"
+        if not raw_png.startswith(b"\x89PNG\r\n\x1a\n"):
+            return None, "decoded bytes lack PNG header"
+        dst_path.write_bytes(raw_png)
+        sha = hashlib.sha256(raw_png).hexdigest()[:12]
+        return raw_png, f"{dst_path} ({len(raw_png)}B, sha256={sha})"
     except Exception as exc:
-        png_info = f"base64 decode error: {exc}"
+        return None, f"base64 decode error: {exc}"
 
-if m_tog and m_tog.groups() == ("0", "0", "0") and png_ok:
-    rec_pass("osk_screenshot", f"SetVisible(true->false) OK; {png_info}")
+osk_lines = sections.get("OSK_SCREENSHOT", [])
+osk_toggle_line = next((l.strip() for l in osk_lines if l.startswith("OSK_TOGGLE ")), "")
+m_tog = re.match(
+    r"^OSK_TOGGLE base_grim_rc=(\d+) editor_rc=(\d+) auto_shown=(\d+) true_rc=(\d+) grim_rc=(\d+) false_rc=(\d+)$",
+    osk_toggle_line,
+)
+base_bytes, base_info = save_b64_png("BASELINE_SCREENSHOT_B64_START", base_shot_path)
+osk_bytes, osk_info = save_b64_png("SCREENSHOT_B64_START", shot_path)
+osk_visible_pixels = "no"
+pix_detail = "uncompared"
+if base_bytes and osk_bytes:
+    try:
+        pix_ok, pix_detail = compare_bottom_osk_pixels(base_bytes, osk_bytes)
+        osk_visible_pixels = "yes" if pix_ok else "no"
+    except Exception as exc:
+        pix_detail = f"png_decode_error: {exc}"
+
+if m_tog and m_tog.group(1) == "0" and m_tog.group(2) == "0" and m_tog.group(4) == "0" and m_tog.group(5) == "0" and m_tog.group(6) == "0" and osk_visible_pixels == "yes":
+    rec_pass("osk_screenshot", f"OSK_VISIBLE_PIXELS=yes ({pix_detail}); baseline={base_info}; shot={osk_info}")
 else:
-    rec_fail("osk_screenshot", f"{osk_toggle_line or 'missing'}; screenshot={png_info}")
+    reason = f"OSK_VISIBLE_PIXELS={osk_visible_pixels} ({pix_detail}); {osk_toggle_line or 'missing'}; baseline={base_info}; shot={osk_info}"
+    rec_fail("osk_screenshot", reason)
 
 # 6. greetd restart count in journal (count automatic Scheduled restart job crash-loop restarts)
 j_lines = [l for l in sections.get("GREETD_JOURNAL", []) if l.strip()]
@@ -472,8 +792,9 @@ ver_short = f"keel={pkg_versions.get('keel', '?')} deck={pkg_versions.get('deck'
 summary_line = (
     f"OMNIPHA_ACCEPT_{status} target={target} passed={len(passes)} failed={len(fails)} "
     f"output={output_name or '?'} phys='{phys_val or '?'}' enabled={enabled_val or '?'} "
-    f"{ver_short} greetd_restarts={restarts if 'restarts' in locals() else '?'} "
-    f"screenshot={shot_path if png_ok else 'none'} report={report_path}"
+    f"OSK_VISIBLE_PIXELS={osk_visible_pixels} {ver_short} "
+    f"greetd_restarts={restarts if 'restarts' in locals() else '?'} "
+    f"baseline={base_shot_path if base_bytes else 'none'} screenshot={shot_path if osk_bytes else 'none'} report={report_path}"
 )
 report_body = "\n".join(notes) + "\n" + summary_line + "\n"
 report_path.write_text(report_body)
