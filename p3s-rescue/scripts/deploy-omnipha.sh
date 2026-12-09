@@ -150,7 +150,9 @@ validate_staged_tree() {
         bin/deck-session \
         libexec/deck \
         lib/aarch64-linux-gnu/libwayland-server.so.0 \
-        share/glib-2.0/schemas/gschemas.compiled; do
+        share/glib-2.0/schemas/gschemas.compiled \
+        share/applications/mobi.phosh.Shell.desktop \
+        lib/systemd/user/deck.service; do
         if [ ! -e "${TREE}/${req}" ]; then
             echo "ERROR: staged tree ${TREE} missing required file: ${req}" >&2
             return 1
@@ -161,6 +163,15 @@ validate_staged_tree() {
             return 1
         fi
     done
+
+    if ! grep -Eq '^Exec=.*/libexec/deck[[:space:]].*--unlocked([[:space:]]|$)' "${TREE}/share/applications/mobi.phosh.Shell.desktop"; then
+        echo "ERROR: staged ${TREE}/share/applications/mobi.phosh.Shell.desktop missing --unlocked" >&2
+        return 1
+    fi
+    if ! grep -Eq '^ExecStart=.*/libexec/deck[[:space:]].*--unlocked([[:space:]]|$)' "${TREE}/lib/systemd/user/deck.service"; then
+        echo "ERROR: staged ${TREE}/lib/systemd/user/deck.service missing --unlocked" >&2
+        return 1
+    fi
 
     local bad_entries find_rc=0
     bad_entries=$(find "${TREE}" \( \
@@ -186,7 +197,7 @@ if [ "${DRY_RUN}" = "1" ]; then
     echo "[DRY-RUN] Would stage ${TREE}/ -> /opt/omnipha on ${SSH_USER}@${HOST} via tar-over-SSH or rsync"
     echo "[DRY-RUN] Would install ${SESSION_SRC} -> /usr/local/bin/p3s-phosh-session"
     echo "[DRY-RUN] Would arm rollback, create /etc/p3s-use-omnipha, and run: sudo -n systemctl restart greetd"
-    echo "[DRY-RUN] Would verify /proc/<pid>/exe under /opt/omnipha/ for keel, deck, rudder and soak ${SOAK_SECS}s"
+    echo "[DRY-RUN] Would verify /proc/<pid>/exe under /opt/omnipha/ for keel, deck (--unlocked), rudder and soak ${SOAK_SECS}s"
     echo "[DRY-RUN] On failure, would roll back: rm -f /etc/p3s-use-omnipha && systemctl restart greetd"
     exit 0
 fi
@@ -296,13 +307,20 @@ verify_procs() {
 set -euo pipefail
 PROC_DIR="${P3S_PROC_DIR:-/proc}"
 check_exe() {
-    local name="$1" expected="$2" proc_exe pid exe
+    local name="$1" expected="$2" require_arg="${3:-}" proc_exe pid exe
     for proc_exe in "${PROC_DIR}"/[0-9]*/exe; do
         [ -e "${proc_exe}" ] || continue
         exe=$(readlink -f "${proc_exe}" 2>/dev/null || true)
         if [ "${exe}" = "${expected}" ]; then
             pid=${proc_exe#"${PROC_DIR}/"}
             pid=${pid%/exe}
+            if [ -n "${require_arg}" ]; then
+                if [ ! -r "${PROC_DIR}/${pid}/cmdline" ] \
+                   || ! tr '\0' '\n' < "${PROC_DIR}/${pid}/cmdline" | grep -qxF -- "${require_arg}"; then
+                    echo "ERROR: ${name} pid=${pid} (${exe}) missing required arg '${require_arg}' in ${PROC_DIR}/${pid}/cmdline" >&2
+                    return 1
+                fi
+            fi
             echo "${name}:${pid}:${exe}"
             return 0
         fi
@@ -310,7 +328,7 @@ check_exe() {
     return 1
 }
 check_exe keel /opt/omnipha/bin/keel
-check_exe deck /opt/omnipha/libexec/deck
+check_exe deck /opt/omnipha/libexec/deck --unlocked
 # rudder can be started on-demand via D-Bus or immediately by systemd; trigger/verify D-Bus activation if not already up
 if ! check_exe rudder /opt/omnipha/bin/rudder >/dev/null 2>&1; then
     USER_UID=$(id -u rescue)
