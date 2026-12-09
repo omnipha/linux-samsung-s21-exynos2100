@@ -227,7 +227,7 @@ sudo -n chmod 0755 "${MNT}/usr/local/bin/p3s-phosh-session"
 sudo -n chown 0:0 "${MNT}/usr/local/bin/p3s-phosh-session"
 
 if [ -n "${P3S_OMNIPHA_TREE:-}" ]; then
-    if [ ! -d "${P3S_OMNIPHA_TREE}" ] || [ ! -x "${P3S_OMNIPHA_TREE}/bin/phoc" ]; then
+    if [ ! -d "${P3S_OMNIPHA_TREE}" ] || [ ! -x "${P3S_OMNIPHA_TREE}/bin/keel" ]; then
         echo "ERROR: P3S_OMNIPHA_TREE is invalid: ${P3S_OMNIPHA_TREE}" >&2
         exit 1
     fi

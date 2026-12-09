@@ -26,27 +26,45 @@ USE_OMNIPHA=0
 
 sync_omnipha_units() {
     unit_src="${OMNIPHA_ROOT}/lib/systemd/user"
-    mkdir -p "${RUNTIME_SYSTEMD_DIR}/gnome-session@phosh.target.d" 2>/dev/null || return 0
+    mkdir -p \
+        "${RUNTIME_SYSTEMD_DIR}/gnome-session@deck.target.d" \
+        "${RUNTIME_SYSTEMD_DIR}/gnome-session@phosh.target.d" 2>/dev/null || return 0
     for rel in \
+        deck.service \
+        deck.target \
+        rudder.service \
         mobi.phosh.Shell.service \
         mobi.phosh.Shell.target \
         mobi.phosh.OSK.service \
         mobi.phosh.OSK.target \
+        gnome-session@deck.target.d/session.conf \
         gnome-session@phosh.target.d/session.conf; do
-        if [ -f "${unit_src}/${rel}" ]; then
+        if [ -e "${unit_src}/${rel}" ] || [ -L "${unit_src}/${rel}" ]; then
             ln -sf "${unit_src}/${rel}" "${RUNTIME_SYSTEMD_DIR}/${rel}" 2>/dev/null || true
         fi
     done
+    if [ -f /etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf ] && [ -x "${OMNIPHA_ROOT}/libexec/deck" ]; then
+        mkdir -p "${RUNTIME_SYSTEMD_DIR}/deck.service.d" 2>/dev/null || true
+        cat > "${RUNTIME_SYSTEMD_DIR}/deck.service.d/10-p3s-unlocked.conf" <<EOF
+[Service]
+ExecStart=
+ExecStart=${OMNIPHA_ROOT}/libexec/deck --unlocked
+EOF
+    fi
     "${SYSTEMCTL_CMD}" --user daemon-reload 2>/dev/null || true
 }
 
 cleanup_omnipha_units() {
     removed=0
     for rel in \
+        deck.service \
+        deck.target \
+        rudder.service \
         mobi.phosh.Shell.service \
         mobi.phosh.Shell.target \
         mobi.phosh.OSK.service \
         mobi.phosh.OSK.target \
+        gnome-session@deck.target.d/session.conf \
         gnome-session@phosh.target.d/session.conf; do
         dst="${RUNTIME_SYSTEMD_DIR}/${rel}"
         if [ -L "${dst}" ]; then
@@ -59,25 +77,38 @@ cleanup_omnipha_units() {
             esac
         fi
     done
+    if [ -f "${RUNTIME_SYSTEMD_DIR}/deck.service.d/10-p3s-unlocked.conf" ]; then
+        rm -f "${RUNTIME_SYSTEMD_DIR}/deck.service.d/10-p3s-unlocked.conf" 2>/dev/null || true
+        removed=1
+    fi
+    rmdir "${RUNTIME_SYSTEMD_DIR}/deck.service.d" 2>/dev/null || true
+    rmdir "${RUNTIME_SYSTEMD_DIR}/gnome-session@deck.target.d" 2>/dev/null || true
     rmdir "${RUNTIME_SYSTEMD_DIR}/gnome-session@phosh.target.d" 2>/dev/null || true
     if [ "${removed}" = "1" ]; then
         "${SYSTEMCTL_CMD}" --user daemon-reload 2>/dev/null || true
     fi
 }
 
-if [ -e "${OMNIPHA_FLAG}" ] && [ -x "${OMNIPHA_ROOT}/bin/phosh-session" ]; then
+OMNIPHA_SESSION_BIN=""
+if [ -x "${OMNIPHA_ROOT}/bin/deck-session" ]; then
+    OMNIPHA_SESSION_BIN="${OMNIPHA_ROOT}/bin/deck-session"
+elif [ -x "${OMNIPHA_ROOT}/bin/phosh-session" ]; then
+    OMNIPHA_SESSION_BIN="${OMNIPHA_ROOT}/bin/phosh-session"
+fi
+
+if [ -e "${OMNIPHA_FLAG}" ] && [ -n "${OMNIPHA_SESSION_BIN}" ]; then
     USE_OMNIPHA=1
     export PATH="${OMNIPHA_ROOT}/bin:${PATH}"
     export LD_LIBRARY_PATH="${OMNIPHA_LIBDIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
     export XDG_DATA_DIRS="${OMNIPHA_ROOT}/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     if [ -z "${P3S_PHOSH_SESSION_CMD:-}" ]; then
-        PHOSH_CMD="${OMNIPHA_ROOT}/bin/phosh-session"
+        PHOSH_CMD="${OMNIPHA_SESSION_BIN}"
     fi
     sync_omnipha_units
-    "${LOGGER_CMD}" -t p3s-phosh-session "Omnipha mode enabled via ${OMNIPHA_FLAG} (${OMNIPHA_ROOT})" 2>/dev/null || true
+    "${LOGGER_CMD}" -t p3s-phosh-session "Omnipha mode enabled via ${OMNIPHA_FLAG} (${OMNIPHA_ROOT}, session=${OMNIPHA_SESSION_BIN})" 2>/dev/null || true
 elif [ -e "${OMNIPHA_FLAG}" ]; then
-    echo "p3s-phosh-session: warning: ${OMNIPHA_FLAG} set but ${OMNIPHA_ROOT}/bin/phosh-session missing; using Debian path" >&2
-    "${LOGGER_CMD}" -t p3s-phosh-session "warning: ${OMNIPHA_FLAG} set but ${OMNIPHA_ROOT}/bin/phosh-session missing; falling back to Debian" 2>/dev/null || true
+    echo "p3s-phosh-session: warning: ${OMNIPHA_FLAG} set but neither ${OMNIPHA_ROOT}/bin/deck-session nor phosh-session exists; using Debian path" >&2
+    "${LOGGER_CMD}" -t p3s-phosh-session "warning: ${OMNIPHA_FLAG} set but Omnipha session launcher missing; falling back to Debian" 2>/dev/null || true
     cleanup_omnipha_units
 else
     cleanup_omnipha_units
