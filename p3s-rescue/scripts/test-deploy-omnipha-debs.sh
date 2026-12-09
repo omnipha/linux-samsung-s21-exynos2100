@@ -22,7 +22,9 @@ if grep -Eq '^[^#]*\bpgrep\b' "${TARGET}"; then
 fi
 grep -q 'Conflicts/Provides/Replaces resolution to apt' "${TARGET}" \
     || fail "missing explicit apt resolution comment"
-ok "static syntax, no pgrep, and apt resolution comment passed"
+grep -q 'keel- rudder- rudder-common- deck- deck-common- deck-mobile-tweaks- deck-plugins-' "${TARGET}" \
+    || fail "missing explicit omnipha package removals in rollback apt transaction"
+ok "static syntax, no pgrep, apt resolution comment, and rollback removal list passed"
 
 # Setup fake debs & mock dpkg-deb
 DEBS_DIR="${TMPDIR_ROOT}/debs"
@@ -342,5 +344,130 @@ if [[ "${RB_ORDER}" != *"VERIFY_OMNIPHA,RB_APT_FAIL" ]]; then
     fail "rollback did not abort immediately at RB_APT_FAIL (events=${RB_ORDER})"
 fi
 ok "automatic rollback preserves errexit, stops at failed apt reinstall, and never prints ROLLBACK_OK/PASS"
+
+if [ -n "${P3S_REAL_TX_ROOT:-}" ]; then
+    REAL_ROOT="${P3S_REAL_TX_ROOT}"
+    REAL_DEBS="${P3S_REAL_TX_DEBS:-/home/gregor/phone-second-life-data/mb011/build/omnipha-debs}"
+    [ -d "${REAL_ROOT}" ] || fail "P3S_REAL_TX_ROOT not found: ${REAL_ROOT}"
+    [ "$(id -u)" -eq 0 ] || fail "P3S_REAL_TX_ROOT requires root (run with sudo -n env P3S_REAL_TX_ROOT=...)"
+
+    tx_cleanup() {
+        rm -f "${REAL_ROOT}/etc/apt/apt.conf.d/99offline" "${REAL_ROOT}/usr/local/bin/systemctl"
+        umount -R "${REAL_ROOT}/dev" 2>/dev/null || true
+        umount "${REAL_ROOT}/sys" 2>/dev/null || true
+        umount "${REAL_ROOT}/proc" 2>/dev/null || true
+    }
+    trap 'tx_cleanup; rm -rf "${TMPDIR_ROOT}"' EXIT
+
+    cp -L /etc/resolv.conf "${REAL_ROOT}/etc/resolv.conf"
+    mount -t proc proc "${REAL_ROOT}/proc" 2>/dev/null || true
+    mount -t sysfs sys "${REAL_ROOT}/sys" 2>/dev/null || true
+    mount --bind /dev "${REAL_ROOT}/dev" 2>/dev/null || true
+    mount -t devpts devpts "${REAL_ROOT}/dev/pts" 2>/dev/null || true
+    mkdir -p "${REAL_ROOT}/opt/tx-stubs" "${REAL_ROOT}/opt/tx-proc" "${REAL_ROOT}/run/user/1000" "${REAL_ROOT}/usr/local/bin"
+    : > "${REAL_ROOT}/run/user/1000/wayland-0"
+    : > "${REAL_ROOT}/run/user/1000/bus"
+    : > "${REAL_ROOT}/tmp/tx-systemctl.log"
+    touch "${REAL_ROOT}/etc/p3s-use-omnipha"
+
+    cat > "${REAL_ROOT}/usr/local/bin/systemctl" <<'EOF'
+#!/bin/sh
+echo "systemctl $*" >> /tmp/tx-systemctl.log
+rm -rf /opt/tx-proc/[0-9]*
+if [ -x /usr/bin/keel ] && [ -x /usr/libexec/deck ] && [ -x /usr/bin/rudder ]; then
+    mkdir -p /opt/tx-proc/101 /opt/tx-proc/102 /opt/tx-proc/103
+    ln -s /usr/bin/keel /opt/tx-proc/101/exe
+    ln -s /usr/libexec/deck /opt/tx-proc/102/exe
+    printf "/usr/libexec/deck\0--unlocked\0" > /opt/tx-proc/102/cmdline
+    ln -s /usr/bin/rudder /opt/tx-proc/103/exe
+elif [ -x /usr/bin/phoc ] && [ -x /usr/libexec/phosh ]; then
+    mkdir -p /opt/tx-proc/201 /opt/tx-proc/202
+    ln -s /usr/bin/phoc /opt/tx-proc/201/exe
+    ln -s /usr/libexec/phosh /opt/tx-proc/202/exe
+fi
+exit 0
+EOF
+    cat > "${REAL_ROOT}/opt/tx-stubs/busctl" <<'EOF'
+#!/bin/sh
+if [ "$*" = "--user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s sm.puri.OSK0" ]; then
+    [ -L /usr/share/applications/sm.puri.OSK0.desktop ] && [ -e /usr/share/applications/sm.puri.OSK0.desktop ] && { echo 's ":1.232"'; exit 0; }
+fi
+exit 1
+EOF
+    cat > "${REAL_ROOT}/opt/tx-stubs/id" <<'EOF'
+#!/bin/sh
+[ "${1:-}" = "-u" ] && [ $# -eq 1 ] && { echo 1000; exit 0; }
+exec /usr/bin/id "$@"
+EOF
+    chmod 0755 "${REAL_ROOT}/usr/local/bin/systemctl" "${REAL_ROOT}/opt/tx-stubs/busctl" "${REAL_ROOT}/opt/tx-stubs/id"
+
+    REAL_SSH="${TMPDIR_ROOT}/tx-ssh"
+    cat > "${REAL_SSH}" <<EOF
+#!/bin/bash
+set -euo pipefail
+cmd="\${@: -1}"
+exec chroot "${REAL_ROOT}" /usr/bin/env -i LC_ALL=C.UTF-8 HOME=/root \
+    PATH="/opt/tx-stubs:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    /bin/bash -c "\${cmd}"
+EOF
+    chmod 0755 "${REAL_SSH}"
+
+    # 6a. Real install transaction
+    rm -f "${REAL_ROOT}/etc/apt/apt.conf.d/99offline"
+    P3S_SSH_CMD="${REAL_SSH}" P3S_PROC_DIR=/opt/tx-proc P3S_DEPLOY_WAIT_SECS=2 \
+        "${TARGET}" --debs-dir "${REAL_DEBS}" --host tx-chroot --user root >/dev/null
+    for pkg in keel rudder rudder-common deck deck-common deck-mobile-tweaks deck-plugins; do
+        st=$(chroot "${REAL_ROOT}" dpkg-query -W -f='${db:Status-Abbrev}' "${pkg}" 2>/dev/null || true)
+        [ "${st}" = "ii " ] || fail "real-tx install: expected ${pkg} ii, got '${st}'"
+    done
+    for conflict_pkg in phoc phosh phosh-common phosh-mobile-tweaks; do
+        st=$(chroot "${REAL_ROOT}" dpkg-query -W -f='${db:Status-Abbrev}' "${conflict_pkg}" 2>/dev/null || true)
+        [ "${st}" != "ii " ] || fail "real-tx install: conflicting ${conflict_pkg} still ii"
+    done
+    grep -qxF 'ExecStart=/usr/libexec/deck --unlocked' "${REAL_ROOT}/etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf" \
+        || fail "real-tx install: unlocked drop-in missing deck --unlocked"
+    [ ! -e "${REAL_ROOT}/etc/p3s-use-omnipha" ] || fail "real-tx install: /etc/p3s-use-omnipha still present"
+    ok "real-tx: apt-get install replaced phoc/phosh with all 7 Omnipha packages + --unlocked drop-in"
+
+    # 6b. Real offline rollback transaction
+    printf 'Acquire::http::Proxy "http://127.0.0.1:9";\n' > "${REAL_ROOT}/etc/apt/apt.conf.d/99offline"
+    P3S_SSH_CMD="${REAL_SSH}" P3S_PROC_DIR=/opt/tx-proc P3S_DEPLOY_WAIT_SECS=2 \
+        "${TARGET}" --debs-dir "${REAL_DEBS}" --host tx-chroot --user root --rollback >/dev/null
+    for stock_pkg in phoc phosh phosh-common phosh-mobile-tweaks squeekboard; do
+        st=$(chroot "${REAL_ROOT}" dpkg-query -W -f='${db:Status-Abbrev}' "${stock_pkg}" 2>/dev/null || true)
+        [ "${st}" = "ii " ] || fail "real-tx rollback: expected ${stock_pkg} ii, got '${st}'"
+    done
+    for omni_pkg in keel rudder rudder-common deck deck-common deck-mobile-tweaks deck-plugins; do
+        if chroot "${REAL_ROOT}" dpkg-query -W "${omni_pkg}" >/dev/null 2>&1; then
+            fail "real-tx rollback: ${omni_pkg} not purged"
+        fi
+    done
+    [ ! -e "${REAL_ROOT}/etc/p3s-use-omnipha" ] || fail "real-tx rollback: flag still present"
+    [ ! -e "${REAL_ROOT}/etc/systemd/user/mobi.phosh.Shell.service.d/10-p3s-unlocked.conf" ] \
+        || fail "real-tx rollback: deck drop-in still present"
+    ok "real-tx: offline rollback restored stock Phosh stack and purged all Omnipha packages + drop-in"
+
+    # 6c. Real failed rollback (delete cached phoc*.deb while offline after installing debs) must exit non-zero without PASS/ROLLBACK_OK
+    rm -f "${REAL_ROOT}/etc/apt/apt.conf.d/99offline"
+    P3S_SSH_CMD="${REAL_SSH}" P3S_PROC_DIR=/opt/tx-proc P3S_DEPLOY_WAIT_SECS=2 \
+        "${TARGET}" --debs-dir "${REAL_DEBS}" --host tx-chroot --user root >/dev/null
+    rm -f "${REAL_ROOT}"/var/cache/apt/archives/phoc_*.deb
+    printf 'Acquire::http::Proxy "http://127.0.0.1:9";\n' > "${REAL_ROOT}/etc/apt/apt.conf.d/99offline"
+    : > "${REAL_ROOT}/tmp/tx-systemctl.log"
+    if REAL_RB_FAIL=$(P3S_SSH_CMD="${REAL_SSH}" P3S_PROC_DIR=/opt/tx-proc P3S_DEPLOY_WAIT_SECS=1 \
+        "${TARGET}" --debs-dir "${REAL_DEBS}" --host tx-chroot --user root --rollback 2>&1); then
+        fail "real-tx failed rollback unexpectedly exited 0"
+    fi
+    if grep -qE '(ROLLBACK_OK|PASS)' <<< "${REAL_RB_FAIL}"; then
+        fail "real-tx failed rollback must never print ROLLBACK_OK or PASS"
+    fi
+    [ ! -s "${REAL_ROOT}/tmp/tx-systemctl.log" ] || fail "real-tx failed rollback still called systemctl"
+    ok "real-tx: failed rollback apt step exited non-zero without systemctl restart or PASS/ROLLBACK_OK"
+
+    # Restore tx root cleanly to stock before exit
+    rm -f "${REAL_ROOT}/etc/apt/apt.conf.d/99offline"
+    P3S_SSH_CMD="${REAL_SSH}" P3S_PROC_DIR=/opt/tx-proc P3S_DEPLOY_WAIT_SECS=2 \
+        "${TARGET}" --debs-dir "${REAL_DEBS}" --host tx-chroot --user root --rollback >/dev/null
+fi
 
 echo "ALL_TESTS_PASSED (${PASS})"
