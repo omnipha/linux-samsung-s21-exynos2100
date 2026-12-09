@@ -579,8 +579,25 @@ rm -rf '${REMOTE_TMP}'"
 sync_session_wrapper
 reset_osk_user_scaling
 
+normalize_since_spec() {
+    local raw="${1:-}"
+    case "${raw}" in
+        *@*.*N*) raw="${raw%%.*N}" ;;
+    esac
+    if [[ "${raw}" =~ ^@[0-9]+(\.[0-9]+)?$ ]]; then
+        printf '%s\n' "${raw}"
+    fi
+}
+
 echo "Restarting greetd.service on ${HOST}..."
-run_ssh "sudo -n systemctl restart greetd.service"
+DEPLOY_RESTART_SINCE=""
+DEPLOY_SESSION_SINCE=""
+restart_meta=$(run_ssh "date -u '+DEPLOY_RESTART_SINCE=@%s.%6N' 2>/dev/null || date -u '+DEPLOY_RESTART_SINCE=@%s'; sudo -n systemctl restart greetd.service; date -u '+DEPLOY_SESSION_SINCE=@%s.%6N' 2>/dev/null || date -u '+DEPLOY_SESSION_SINCE=@%s'")
+if [ -n "${restart_meta}" ]; then
+    printf '%s\n' "${restart_meta}"
+    DEPLOY_RESTART_SINCE=$(normalize_since_spec "$(printf '%s\n' "${restart_meta}" | sed -n 's/^DEPLOY_RESTART_SINCE=//p' | tail -n1)")
+    DEPLOY_SESSION_SINCE=$(normalize_since_spec "$(printf '%s\n' "${restart_meta}" | sed -n 's/^DEPLOY_SESSION_SINCE=//p' | tail -n1)")
+fi
 
 # 4. Verify live /usr processes (--unlocked deck, keel, rudder) via /proc/<pid>/exe and DBus OSK owner.
 run_ssh "WAIT='${WAIT_SECS}' EXPECTED_KEEL='${EXPECTED_KEEL_EXE}' EXPECTED_DECK='${EXPECTED_DECK_EXE}' EXPECTED_RUDDER='${EXPECTED_RUDDER_EXE}' P3S_PROC_DIR='${P3S_PROC_DIR:-/proc}' bash -s" <<EOS
@@ -673,7 +690,13 @@ if [ "${RUN_ACCEPT}" -eq 1 ]; then
         exit 1
     fi
     settle_session_before_accept
-    accept_args=(--host "${HOST}" --user "${USER}" --out-dir "${ACCEPT_OUT_DIR}")
+    accept_args=(--host "${HOST}" --user "${USER}" --out-dir "${ACCEPT_OUT_DIR}" --expected-greetd-starts 1)
+    if [ -n "${DEPLOY_RESTART_SINCE}" ]; then
+        accept_args+=(--since "${DEPLOY_RESTART_SINCE}")
+    fi
+    if [ -n "${DEPLOY_SESSION_SINCE}" ]; then
+        accept_args+=(--session-since "${DEPLOY_SESSION_SINCE}")
+    fi
     if [ -n "${KNOWN_HOSTS}" ]; then
         accept_args+=(--known-hosts "${KNOWN_HOSTS}")
     fi
