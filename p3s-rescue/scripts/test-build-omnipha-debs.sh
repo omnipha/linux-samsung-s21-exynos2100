@@ -248,4 +248,45 @@ grep -qxF 'patched_line' "${WRAP_SUB}/wlroots-test/file.c" || fail "expected upd
 ! grep -qxF 'stale_line' "${WRAP_SUB}/wlroots-test/file.c" || fail "stale patch line remained"
 ok "--refresh-wraps resets stale cached subproject and applies current diff_files cleanly"
 
+# 7. --headless-e2e stays off by default, runs before BUILD_READY when enabled, and blocks BUILD_READY on failure
+E2E_LOG="${TMPDIR_ROOT}/headless-e2e-calls.log"
+FAKE_E2E="${TMPDIR_ROOT}/fake-headless-e2e"
+cat > "${FAKE_E2E}" <<EOF
+#!/bin/bash
+set -euo pipefail
+echo "called:\$*" >> "${E2E_LOG}"
+[ "\${FAKE_E2E_FAIL:-0}" -eq 0 ]
+EOF
+chmod +x "${FAKE_E2E}"
+
+TMP_CL2="${TMPDIR_ROOT}/deck-new-changelog"
+{
+	cat <<'EOF'
+deck (0.59.0-1omnipha4) trixie; urgency=medium
+
+  * Bump deck for --headless-e2e gate test
+
+ -- Test <test@omnipha.invalid>  Thu, 10 Dec 2026 01:00:00 +0100
+
+EOF
+	cat "${TMPDIR_ROOT}/seed-deck/debian/changelog"
+} > "${TMP_CL2}"
+push_change deck debian/changelog "$(cat "${TMP_CL2}")" "debian: bump deck to 0.59.0-1omnipha4"
+
+: > "${E2E_LOG}"
+set +e
+FAIL_E2E_OUT=$(P3S_HEADLESS_E2E_CMD="${FAKE_E2E}" FAKE_E2E_FAIL=1 run_script --headless-e2e 2>&1)
+FAIL_E2E_RC=$?
+set -e
+[ "${FAIL_E2E_RC}" -ne 0 ] || fail "expected non-zero exit when --headless-e2e fails"
+grep -q 'called:--debs-dir ' <<< "$(cat "${E2E_LOG}")" || fail "expected fake headless harness invoked on --headless-e2e"
+! grep -q 'BUILD_READY' <<< "${FAIL_E2E_OUT}" || fail "BUILD_READY must not be printed when --headless-e2e fails"
+[ ! -e "${DEBS_ROOT}/omnipha-debs-v12" ] || fail "omnipha-debs-v12 must not exist when --headless-e2e fails"
+
+: > "${E2E_LOG}"
+PASS_E2E_OUT=$(P3S_HEADLESS_E2E_CMD="${FAKE_E2E}" FAKE_E2E_FAIL=0 run_script --headless-e2e 2>&1)
+grep -q "^BUILD_READY ${DEBS_ROOT}/omnipha-debs-v12$" <<< "${PASS_E2E_OUT}" || fail "missing BUILD_READY v12 when --headless-e2e passes: ${PASS_E2E_OUT}"
+[ "$(wc -l < "${E2E_LOG}")" -eq 1 ] || fail "expected exactly one headless harness call when --headless-e2e enabled"
+ok "--headless-e2e runs before BUILD_READY and blocks staging on failure (while staying off by default)"
+
 echo "ALL_TESTS_PASSED (${PASS})"

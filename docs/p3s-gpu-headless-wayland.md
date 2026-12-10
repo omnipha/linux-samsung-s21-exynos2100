@@ -157,3 +157,31 @@ To manually opt in to hardware-accelerated `phoc` (`WLR_RENDERER=gles2` on
    rm -f /run/p3s-gpu-force-pixman
    systemctl restart greetd
    ```
+
+## 4. Packaged Omnipha (`/usr` `.deb`) Deploy, Acceptance & Headless E2E Scripts (#70)
+
+All host-side Omnipha `.deb` lifecycle helpers live under `p3s-rescue/scripts/`:
+
+- **Check/rebuild `.deb` packages (`omnipha/{deck,keel,rudder}` -> `omnipha-debs-vN`):**
+  ```sh
+  p3s-rescue/scripts/build-omnipha-debs.sh [--check-only] [--debs-root PATH] [--headless-e2e]
+  ```
+  Pass `--headless-e2e` (default off) to run the packaged headless E2E check against the staged `.deb`s before `BUILD_READY` is emitted.
+- **Packaged headless Wayland E2E harness (no device access, runs in `omnipha-chroot`):**
+  ```sh
+  p3s-rescue/scripts/test-omnipha-headless-e2e.sh --debs-dir /home/gregor/phone-second-life-data/mb011/build/omnipha-debs-v16 --cycles 7
+  ```
+  Runs Phase A (0-output `rudder` startup -> `SetVisible(true)` -> output enable -> `Visible=true`) and Phase B (`N`-cycle simultaneous 2-output off/on with `SetVisible(true)` at 0 outputs), failing non-zero on any `CRITICAL`, `Broken pipe`, `configures pending`, `error in client communication`, process death, or failed visibility toggle.
+- **Deploy `.deb`s over SSH with automatic rollback + integrated acceptance:**
+  ```sh
+  p3s-rescue/scripts/deploy-omnipha-debs.sh --debs-dir PATH --host 192.168.178.155 [--dry-run] [--no-accept]
+  ```
+- **Standalone post-deploy live device acceptance (9 checks):**
+  ```sh
+  p3s-rescue/scripts/p3s-omnipha-accept.sh [--out-dir PATH] rescue@192.168.178.155
+  ```
+- **Idempotent check -> build -> deploy -> accept wrapper & optional timer:**
+  ```sh
+  p3s-rescue/scripts/p3s-omnipha-sync.sh [--dry-run] [--target 192.168.178.155]
+  p3s-rescue/scripts/install-omnipha-sync-timer.sh [--dry-run] [--uninstall]
+  ```
