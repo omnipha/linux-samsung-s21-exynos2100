@@ -509,6 +509,35 @@ Every claim below is labeled `[MEASURED]`, `[FROM-SOURCE (file:line)]`, or `[UNK
   - Cross-built `p3s_abox_probe.ko` against `/tmp/p3s-v83-out/kbuild` (`SHA256=8a93e396c40152081d75b274db4c1a273d2e0b2f4ce7212406d6e9cd0e02dc93`, staged in `audio60-logs/abox-probe/`); `scripts/checkpatch.pl` `0 errors, 0 warnings`; `p3s-abox-probe.sh --dry-run` `DRY_RUN_OK`; `test-abox-probe.sh` `ALL_TESTS_PASSED (8)`.
   - DT nodes (`abox_uaif2`, `/sound`) stay **`disabled`**; `#60` and `#68` remain `OPEN`.
 
+## 30. Measured HARX Layout (`0xC6000020`/`0xC6000043`) & Full EL2 Log Dump Probe (Issue #60)
+
+### 30.1 Measured HARX Parameters & Boot-Time EL2 Log (`run-20261210T043858Z.log`)
+
+Supervisor read-only `insmod` on running `v83` (`p3s-abox-probe.sh --run --probe-el2-log 192.168.178.155`, log `audio60-logs/abox-probe/run-20261210T043858Z.log`, `boot_id` `6b117458-22f5-4a56-aa6d-ecbbe43f1a08` unchanged, `pstore_before=after=0`, `lsmod` clean, `#60` `issuecomment-7575236436`):
+
+- **`[MEASURED]` `HVC 0xC6000020` (`GET_HARX_INFO`):** `ver=0xe1200100` (`HARX v1.0`), `base=0xc0000000`, `sz=0x1400000` (`20 MiB`), `log_base=0xc1200000`, `log_sz=0x200000` (`2 MiB`).
+- **`[MEASURED]` Physical isolation note:** `log_base 0xc1200000 + 0x200000` (`0xc1200000..0xc1400000`) lies strictly inside the EL2 region (`harx base 0xc0000000 + 0x1400000` = `0xc0000000..0xc1400000`), and outside AP DRAM `memory` nodes (`arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:135-141` ends low bank at `0xb8a00000` and resumes at `0xc1400000`). The AP cannot directly map or read `0xc1200000`; the EL2 log is reachable only through `HVC 0xC6000043`.
+- **`[MEASURED]` `HVC 0xC6000043` (`arg2=0`, single page, `pa=0x8aa060000`):** Returned `a0=0x0` and 24 boot-time EL2 lines (`harx_log[0..23]`, `[ 2.216404..2.246665 : 0]`):
+  - Stage-2 Level-3 page table `0xc0200000` (`0x1000000`), EL2 RAM log `0xc1200000` (`0x200000`), S2MPU table `0xc1800000` (`0x800000`).
+  - `DRAM size = 0x300000000`, reserved security DRAM `0x7600000`, Secure DRAM `0xb8a00000` (`0x75ff000`).
+  - `S2MPU PD bitmap = 18e1c00079ed5`, `pd_offset_mask for vgen restore = 1000000000000`, Secure iRAM `0x2020000` (`0x16000`), Secure APM SRAM `0x2039000` (`0x4000`), Secure sysmmu page table `0xe0000000` (`0x1300000`).
+  - `H-Arx Start`, `[Plug-in]` `TEXT` `0xc1401000` (`0x12000`), `RODATA` `0xc1413000` (`0x3000`), `RWDATA` `0xc1416000` (truncated at the 24-line probe limit); `SET_S2MPU(idx=4)` still returned `a0=0x702 a1=0x4`.
+
+### 30.2 How Vendor Kernel Reads the EL2 Log (`exynos-el2.c` / `debug-snapshot.c`)
+
+- **`[FROM-SOURCE]` Single-page sysfs read (`vendor:drivers/soc/samsung/exynos-el2.c:180-224`):** `exynos_el2_log_print()` allocates one `PAGE_SIZE` (`4096` B) buffer (`kzalloc`), passes `buf_pa = virt_to_phys(buf_tmp)` and `arg2=0` to `exynos_hvc(HVC_FID_GET_EL2_LOG_BUF, buf_pa, 0, 0, 0)` (no offset or size argument), and copies it via `snprintf(buf, PAGE_SIZE, "%s", buf_tmp)`. Separate `exynos_el2_log_clear()` (`:208-224`) invokes `(0, EL2_LOG_BUFFER_CLEAR=1, 0, 0)` (`"Successfully reset EL2 log cur"`).
+- **`[FROM-SOURCE]` Whole-log ramdump registration (`vendor:drivers/soc/samsung/exynos-el2.c:391-415`, `vendor:drivers/soc/samsung/debug/debug-snapshot.c:91-121`):** `exynos_el2_crash_info_init()` queries `HARX_INFO_TYPE_RAM_LOG_BASE`/`SIZE` (`0xC6000020` types `3`/`4`) and calls `dbg_snapshot_add_bl_item_info("log_harx", log_base, log_size)`, recording the `2 MiB` physical range for offline bootloader/ramdump export rather than multi-page runtime kernel MMIO reads.
+- **`[UNKNOWN]` Repeated `0xC6000043` (`arg2=0`) cursor behavior:** Open vendor sources pass no chunk offset and only read one page at a time; whether repeated calls to `HVC 0xC6000043` (`arg2=0`) advance an internal HARX log cursor sequentially across the 2 MiB buffer or return the same head page on every call is `UNKNOWN` until measured on `mb011`.
+
+### 30.3 Opt-in Full EL2 Log Probe (`probe_el2_log_full=1`, Host-Built Only)
+
+- **Module update (`p3s-rescue/modules/p3s_abox_probe/p3s_abox_probe.c`):**
+  - Preserves default read-only behavior (`probe_el2_log=0`, `probe_el2_log_full=0`, `-ENODEV`), never passes `CLEAR=1`, and leaves single-page `probe_el2_log=1` unchanged at `24` lines (`EXYNOS_EL2_LOG_SINGLE_MAX_LINES`).
+  - Adds opt-in `probe_el2_log_full=1` (wired via `--probe-el2-log-full` in `p3s-rescue/scripts/p3s-abox-probe.sh`): zero-fills a `PAGE_SIZE` DRAM page (`wmb()` before each `HVC`) and loops `HVC 0xC6000043` (`arg2=0`) up to hard caps of `64` pages (`256 KiB`) or `4096` lines, stopping immediately on `a0 != 0`, an empty page, or an identical consecutive page (`memcmp` no-progress guard), noting `v83` `CONFIG_LOG_BUF_SHIFT=17` (`128 KiB` kernel `dmesg` ring).
+- **Host build & verification (NOT run on `mb011`):**
+  - Cross-built `p3s_abox_probe.ko` against `/tmp/p3s-v83-out/kbuild` (`build-v3.log`, `vermagic=7.3.0-p3s-rescue SMP preempt mod_unload aarch64`, `SHA256=545d2c49740551668496ce68976c86e556b5067f82699c84007c4d9324e9b908` in `audio60-logs/abox-probe/SHA256SUMS`).
+  - `scripts/checkpatch.pl`: `0 errors, 0 warnings`; `test-abox-probe.sh`: **`ALL_TESTS_PASSED (10)`**; `p3s-abox-probe.sh [--probe-el2-log-full] --dry-run`: `DRY_RUN_OK`. Next supervisor check: `./p3s-rescue/scripts/p3s-abox-probe.sh --run --probe-el2-log-full 192.168.178.155`.
+
 
 
 
