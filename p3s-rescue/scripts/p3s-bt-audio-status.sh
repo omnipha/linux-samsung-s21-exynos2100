@@ -21,12 +21,122 @@
 #   -h, --help           Show this help
 #
 # Exit codes:
-#   0 = DRY_RUN_OK, BT_AUDIO_READY (controller + bluetoothd + connected peer/sink),
-#       or BT_AUDIO_NO_HW (BT stack unblocked, no controller or no connected sink)
-#   1 = SSH error, remote stage failure, missing BT support, or rfkill blocked (BT_AUDIO_FAIL)
+#   0 = DRY_RUN_OK, BT_AUDIO_READY (connected A2DP sink peer + active
+#       PipeWire/BlueZ SPA + MAC-matched bluez output sink), or BT_AUDIO_NO_HW
+#       (BT stack unblocked, no controller or no connected A2DP audio sink)
+#   1 = SSH error, stage failure, blocked rfkill, connected A2DP sink with
+#       unavailable audio stack/mismatch, or invalid remote result marker (BT_AUDIO_FAIL)
 #   2 = invalid CLI usage
 
 set -euo pipefail
+
+# Pure helpers shared identically between the remote execution stream (via
+# `declare -f`) and host-only classifier unit tests (`P3S_BT_SOURCE_ONLY=1`).
+p3s_bt_extract_sink_mac_us() {
+	local node="${1^^}"
+	local rest=""
+	case "${node}" in
+	BLUEZ_OUTPUT.*) rest="${node#BLUEZ_OUTPUT.}" ;;
+	BLUEZ_SINK.*)   rest="${node#BLUEZ_SINK.}" ;;
+	*) return 1 ;;
+	esac
+	rest="${rest//-/_}"
+	if [[ "${rest}" =~ ^([0-9A-F]{2}_[0-9A-F]{2}_[0-9A-F]{2}_[0-9A-F]{2}_[0-9A-F]{2}_[0-9A-F]{2})(\.|$) ]]; then
+		printf '%s\n' "${BASH_REMATCH[1]}"
+		return 0
+	fi
+	return 1
+}
+
+p3s_bt_classify_facts() {
+	local bt_kernel_ok="${1:-0}"
+	local rfkill_blocked="${2:-0}"
+	local hci_list="${3:-}"
+	local bluetoothd_running="${4:-0}"
+	local connected_a2dp_macs="${5:-}"
+	local connected_nonaudio_macs="${6:-}"
+	local spa_bluez_present="${7:-0}"
+	local pipewire_active="${8:-0}"
+	local bluez_sink_nodes="${9:-}"
+
+	connected_a2dp_macs="${connected_a2dp_macs//,/ }"
+	connected_nonaudio_macs="${connected_nonaudio_macs//,/ }"
+	bluez_sink_nodes="${bluez_sink_nodes//,/ }"
+
+	# Collapse repeated whitespace while preserving single-space lists.
+	connected_a2dp_macs=$(printf '%s\n' "${connected_a2dp_macs}" | awk '{$1=$1;print}')
+	connected_nonaudio_macs=$(printf '%s\n' "${connected_nonaudio_macs}" | awk '{$1=$1;print}')
+	bluez_sink_nodes=$(printf '%s\n' "${bluez_sink_nodes}" | awk '{$1=$1;print}')
+
+	if [ "${bt_kernel_ok}" != "1" ]; then
+		echo "BT_AUDIO_RESULT=FAIL stage=bt_kernel reason=bt_kernel_unsupported hci=${hci_list:-none}"
+		return 0
+	fi
+	if [ "${rfkill_blocked}" != "0" ]; then
+		echo "BT_AUDIO_RESULT=FAIL stage=rfkill reason=rfkill_blocked hci=${hci_list:-none}"
+		return 0
+	fi
+	if [ -z "${hci_list}" ]; then
+		echo "BT_AUDIO_RESULT=NO_HW reason=no_controller hci=none"
+		return 0
+	fi
+
+	if [ -z "${connected_a2dp_macs}" ]; then
+		if [ "${bluetoothd_running}" != "1" ]; then
+			echo "BT_AUDIO_RESULT=NO_HW reason=bluetoothd_inactive hci=${hci_list}"
+			return 0
+		fi
+		if [ -n "${bluez_sink_nodes}" ]; then
+			echo "BT_AUDIO_RESULT=NO_HW reason=stale_sink_no_connected_peer hci=${hci_list} sinks=${bluez_sink_nodes// /,}"
+			return 0
+		fi
+		if [ -n "${connected_nonaudio_macs}" ]; then
+			echo "BT_AUDIO_RESULT=NO_HW reason=non_audio_peer_only hci=${hci_list} peers=${connected_nonaudio_macs// /,}"
+			return 0
+		fi
+		echo "BT_AUDIO_RESULT=NO_HW reason=no_connected_a2dp_sink hci=${hci_list}"
+		return 0
+	fi
+
+	if [ "${bluetoothd_running}" != "1" ]; then
+		echo "BT_AUDIO_RESULT=FAIL stage=bluetoothd reason=bluetoothd_inactive hci=${hci_list} peers=${connected_a2dp_macs// /,}"
+		return 0
+	fi
+	if [ "${spa_bluez_present}" != "1" ] || [ "${pipewire_active}" != "1" ]; then
+		echo "BT_AUDIO_RESULT=FAIL stage=pipewire reason=audio_stack_unavailable hci=${hci_list} peers=${connected_a2dp_macs// /,} spa=${spa_bluez_present} pipewire=${pipewire_active}"
+		return 0
+	fi
+	if [ -z "${bluez_sink_nodes}" ]; then
+		echo "BT_AUDIO_RESULT=FAIL stage=pipewire reason=no_bluez_sink hci=${hci_list} peers=${connected_a2dp_macs// /,}"
+		return 0
+	fi
+
+	local matched_pairs=""
+	local mac mac_us node sink_mac_us
+	for mac in ${connected_a2dp_macs}; do
+		mac_us="${mac^^}"
+		mac_us="${mac_us//:/_}"
+		for node in ${bluez_sink_nodes}; do
+			sink_mac_us=$(p3s_bt_extract_sink_mac_us "${node}" || true)
+			if [ -n "${sink_mac_us}" ] && [ "${sink_mac_us}" = "${mac_us}" ]; then
+				matched_pairs="${matched_pairs} ${mac^^}=${node}"
+			fi
+		done
+	done
+
+	if [ -n "${matched_pairs}" ]; then
+		matched_pairs="${matched_pairs# }"
+		echo "BT_AUDIO_RESULT=READY reason=connected_a2dp_sink_matched hci=${hci_list} matched=${matched_pairs// /,}"
+		return 0
+	fi
+
+	echo "BT_AUDIO_RESULT=FAIL stage=pipewire reason=sink_identity_mismatch hci=${hci_list} peers=${connected_a2dp_macs// /,} sinks=${bluez_sink_nodes// /,}"
+	return 0
+}
+
+if [ "${P3S_BT_SOURCE_ONLY:-0}" = "1" ]; then
+	return 0 2>/dev/null || exit 0
+fi
 
 DEFAULT_LOG_DIR="/home/gregor/phone-second-life-data/mb011/build/audio60-logs/bt-audio"
 LOG_DIR="${P3S_BT_AUDIO_LOG_DIR:-${DEFAULT_LOG_DIR}}"
@@ -41,7 +151,7 @@ MODE="dry-run"
 LOG_FILE=""
 
 usage() {
-	sed -n '2,28p' "$0"
+	sed -n '2,31p' "$0"
 }
 
 require_arg() {
@@ -103,7 +213,7 @@ if [ -z "${LOG_FILE}" ]; then
 fi
 
 if [ "${MODE}" = "dry-run" ]; then
-	echo "PLAN: read-only SSH check on ${SSH_TARGET} (CONFIG_BT/modules, rfkill, bluetoothd, bluetoothctl show/devices/info, PipeWire bluez5 module & sinks as UID 1000)"
+	echo "PLAN: read-only SSH check on ${SSH_TARGET} (CONFIG_BT/modules, rfkill, bluetoothd, bluetoothctl show/devices/info for A2DP Audio Sink UUID 0000110b, PipeWire bluez5 SPA & MAC-matched bluez sinks as UID 1000)"
 	echo "PLAN: write log to ${LOG_FILE}"
 	echo "DRY_RUN_OK target=${SSH_TARGET}"
 	exit 0
@@ -124,9 +234,11 @@ fi
 
 mkdir -p "$(dirname -- "${LOG_FILE}")"
 
-set +e
-BT_OUT=$("${SSH_CMD}" "${SSH_OPTS[@]}" "${SSH_TARGET}" "bash -s" 2>&1 <<'REMOTE_EOF'
-set -euo pipefail
+REMOTE_PAYLOAD=$(
+	printf 'set -euo pipefail\n'
+	declare -f p3s_bt_extract_sink_mac_us
+	declare -f p3s_bt_classify_facts
+	cat <<'REMOTE_EOF'
 export PATH="${PATH}:/sbin:/usr/sbin"
 STAGE="init"
 
@@ -247,7 +359,8 @@ run_btctl() {
 }
 
 PAIRED_MACS=""
-CONNECTED_MACS=""
+CONNECTED_A2DP_MACS=""
+CONNECTED_NONAUDIO_MACS=""
 echo "=== BLUETOOTHCTL_BEGIN ==="
 if command -v bluetoothctl >/dev/null 2>&1; then
 	BT_SHOW=$(run_btctl show)
@@ -257,48 +370,60 @@ if command -v bluetoothctl >/dev/null 2>&1; then
 	else
 		BT_PAIRED=$(run_btctl devices Paired)
 		BT_CONN=$(run_btctl devices Connected)
-		PAIRED_MACS=$(printf '%s\n' "${BT_PAIRED}" | awk '/^Device /{print $2}' | paste -sd, - || true)
-		CONNECTED_MACS=$(printf '%s\n' "${BT_CONN}" | awk '/^Device /{print $2}' | paste -sd, - || true)
+		PAIRED_MACS=$(printf '%s\n' "${BT_PAIRED}" | awk '/^Device /{print toupper($2)}' | paste -sd, - || true)
+		ALL_CONN_MACS=$(printf '%s\n' "${BT_CONN}" | awk '/^Device /{print toupper($2)}' | awk '!seen[$0]++')
 		echo "BTCTL_PAIRED: ${PAIRED_MACS:-none}"
-		echo "BTCTL_CONNECTED: ${CONNECTED_MACS:-none}"
-		for mac in $(printf '%s\n%s\n' "${BT_PAIRED}" "${BT_CONN}" | awk '/^Device /{print $2}' | awk '!seen[$0]++'); do
+		echo "BTCTL_CONNECTED_RAW: $(printf '%s\n' "${ALL_CONN_MACS}" | paste -sd, - || true)"
+		for mac in $(printf '%s\n%s\n' "${BT_PAIRED}" "${BT_CONN}" | awk '/^Device /{print toupper($2)}' | awk '!seen[$0]++'); do
 			echo "--- btctl info ${mac} ---"
-			run_btctl info "${mac}"
+			PEER_INFO=$(run_btctl info "${mac}")
+			printf '%s\n' "${PEER_INFO}"
+			if printf '%s\n' "${PEER_INFO}" | grep -qiE '^[[:space:]]*Connected:[[:space:]]*yes'; then
+				if printf '%s\n' "${PEER_INFO}" | grep -qiE '^[[:space:]]*UUID:[[:space:]]*(Audio Sink|0000110b)'; then
+					CONNECTED_A2DP_MACS="${CONNECTED_A2DP_MACS} ${mac}"
+				else
+					CONNECTED_NONAUDIO_MACS="${CONNECTED_NONAUDIO_MACS} ${mac}"
+				fi
+			fi
 		done
+		CONNECTED_A2DP_MACS="${CONNECTED_A2DP_MACS# }"
+		CONNECTED_NONAUDIO_MACS="${CONNECTED_NONAUDIO_MACS# }"
 	fi
 else
 	echo "(bluetoothctl_not_installed)"
 fi
+echo "BTCTL_CONNECTED_A2DP_SINKS: ${CONNECTED_A2DP_MACS// /,}"
+echo "BTCTL_CONNECTED_NON_SINK: ${CONNECTED_NONAUDIO_MACS// /,}"
 echo "=== BLUETOOTHCTL_END ==="
 
 STAGE="pipewire"
 SPA_BLUEZ="absent"
+SPA_BLUEZ_PRESENT=0
 for p in /usr/lib/aarch64-linux-gnu/spa-0.2/bluez5/libspa-bluez5.so /usr/lib/*/spa-0.2/bluez5/libspa-bluez5.so; do
 	if [ -e "${p}" ]; then
 		SPA_BLUEZ="${p}"
+		SPA_BLUEZ_PRESENT=1
 		break
 	fi
 done
 
 PW_STATUS_OUT="absent"
+PW_ACTIVE=0
 BLUEZ_SINKS=""
 PW_DEFAULT_SINK="absent"
-if [ -S /run/user/1000/pipewire-0 ] && command -v wpctl >/dev/null 2>&1; then
+if [ -S /run/user/1000/pipewire-0 ]; then
 	CUR_UID=$(id -u)
-	if [ "${CUR_UID}" -eq 1000 ]; then
-		PW_STATUS_RAW=$(XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus wpctl status 2>/dev/null || true)
-		PW_INSPECT=$(XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)
-	else
-		PW_STATUS_RAW=$(sudo -n -u rescue env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus wpctl status 2>/dev/null || true)
-		PW_INSPECT=$(sudo -n -u rescue env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)
-	fi
-	if [ -n "${PW_INSPECT}" ]; then
-		NODE_NAME=$(printf '%s\n' "${PW_INSPECT}" | sed -n 's/.*node\.name = "\([^"]*\)".*/\1/p' | awk 'f==0{print; f=1}')
-		NODE_DESC=$(printf '%s\n' "${PW_INSPECT}" | sed -n 's/.*node\.description = "\([^"]*\)".*/\1/p' | awk 'f==0{print; f=1}')
-		PW_DEFAULT_SINK="${NODE_NAME:-unknown} (${NODE_DESC:-unknown})"
-	fi
-	if [ -n "${PW_STATUS_RAW}" ]; then
-		PW_STATUS_OUT="active"
+	PW_STATUS_RAW=""
+	PW_INSPECT=""
+	PW_NODES=""
+	if command -v wpctl >/dev/null 2>&1; then
+		if [ "${CUR_UID}" -eq 1000 ]; then
+			PW_STATUS_RAW=$(XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus wpctl status 2>/dev/null || true)
+			PW_INSPECT=$(XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)
+		else
+			PW_STATUS_RAW=$(sudo -n -u rescue env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus wpctl status 2>/dev/null || true)
+			PW_INSPECT=$(sudo -n -u rescue env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null || true)
+		fi
 	fi
 	if command -v pw-cli >/dev/null 2>&1; then
 		if [ "${CUR_UID}" -eq 1000 ]; then
@@ -306,33 +431,44 @@ if [ -S /run/user/1000/pipewire-0 ] && command -v wpctl >/dev/null 2>&1; then
 		else
 			PW_NODES=$(sudo -n -u rescue env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus pw-cli ls Node 2>/dev/null || true)
 		fi
-		BLUEZ_SINKS=$(printf '%s\n' "${PW_NODES}" | sed -n 's/.*node\.name = "\(\(bluez_output\|bluez_sink\)\.[^"]*\)".*/\1/p' | paste -sd, - || true)
 	fi
-	if [ -z "${BLUEZ_SINKS}" ] && [[ "${PW_DEFAULT_SINK}" == bluez_* ]]; then
-		BLUEZ_SINKS="${PW_DEFAULT_SINK%% *}"
+	if [ -n "${PW_STATUS_RAW}" ] || [ -n "${PW_INSPECT}" ] || [ -n "${PW_NODES}" ]; then
+		PW_STATUS_OUT="active"
+		PW_ACTIVE=1
 	fi
+	if [ -n "${PW_INSPECT}" ]; then
+		NODE_NAME=$(printf '%s\n' "${PW_INSPECT}" | sed -n 's/.*node\.name = "\([^"]*\)".*/\1/p' | awk 'f==0{print; f=1}')
+		NODE_DESC=$(printf '%s\n' "${PW_INSPECT}" | sed -n 's/.*node\.description = "\([^"]*\)".*/\1/p' | awk 'f==0{print; f=1}')
+		PW_DEFAULT_SINK="${NODE_NAME:-unknown} (${NODE_DESC:-unknown})"
+	fi
+	BLUEZ_SINKS_LIST=$(
+		{
+			printf '%s\n' "${PW_NODES}" | sed -n 's/.*node\.name = "\(\(bluez_output\|bluez_sink\)\.[^"]*\)".*/\1/p'
+			if [ -n "${NODE_NAME:-}" ] && [[ "${NODE_NAME}" =~ ^(bluez_output|bluez_sink)\. ]]; then
+				printf '%s\n' "${NODE_NAME}"
+			fi
+		} | awk 'NF && !seen[$0]++' | paste -sd, - || true
+	)
+	BLUEZ_SINKS="${BLUEZ_SINKS_LIST}"
 fi
 echo "PW_BLUEZ: spa=${SPA_BLUEZ} pipewire=${PW_STATUS_OUT} default_sink=${PW_DEFAULT_SINK} bluez_sinks=${BLUEZ_SINKS:-none}"
 
-STAGE="verify"
-if [ "${BT_KERNEL_OK}" -ne 1 ]; then
-	echo "BT_AUDIO_ERR stage=${STAGE} rc=1: Bluetooth kernel support missing (CONFIG_BT=${CFG_BT})"
-	exit 1
-fi
-if [ "${RFKILL_BLOCKED}" -ne 0 ]; then
-	echo "BT_AUDIO_ERR stage=rfkill rc=1: Bluetooth rfkill soft/hard blocked"
-	exit 1
-fi
-
-if [ -z "${HCI_LIST}" ]; then
-	echo "BT_AUDIO_RESULT=NO_HW reason=no_controller hci=none"
-elif [ "${BLUETOOTHD_RUNNING}" -eq 1 ] && { [ -n "${CONNECTED_MACS}" ] || [ -n "${BLUEZ_SINKS}" ]; }; then
-	echo "BT_AUDIO_RESULT=READY hci=${HCI_LIST} connected=${CONNECTED_MACS:-none} sinks=${BLUEZ_SINKS:-none}"
-else
-	echo "BT_AUDIO_RESULT=NO_HW reason=no_connected_sink hci=${HCI_LIST} bluetoothd=${BLUETOOTHD_RUNNING}"
-fi
+STAGE="classify"
+p3s_bt_classify_facts \
+	"${BT_KERNEL_OK}" \
+	"${RFKILL_BLOCKED}" \
+	"${HCI_LIST}" \
+	"${BLUETOOTHD_RUNNING}" \
+	"${CONNECTED_A2DP_MACS}" \
+	"${CONNECTED_NONAUDIO_MACS}" \
+	"${SPA_BLUEZ_PRESENT}" \
+	"${PW_ACTIVE}" \
+	"${BLUEZ_SINKS}"
 REMOTE_EOF
 )
+
+set +e
+BT_OUT=$("${SSH_CMD}" "${SSH_OPTS[@]}" "${SSH_TARGET}" "bash -s" 2>&1 <<< "${REMOTE_PAYLOAD}")
 REMOTE_RC=$?
 set -e
 
@@ -353,11 +489,49 @@ if [ "${REMOTE_RC}" -ne 0 ]; then
 	exit 1
 fi
 
-RESULT_KIND=$(sed -n 's/^BT_AUDIO_RESULT=\([^ ]*\).*/\1/p' "${LOG_FILE}" | tail -n 1)
-if [ "${RESULT_KIND}" = "READY" ]; then
-	echo "BT_AUDIO_READY log=${LOG_FILE}"
-	exit 0
+MARKER_COUNT=$(grep -c '^BT_AUDIO_RESULT=' <<< "${BT_OUT}" || true)
+if [ "${MARKER_COUNT}" -eq 0 ]; then
+	echo "BT_AUDIO_ERR stage=result_marker reason=missing_marker" >> "${LOG_FILE}"
+	echo "BT_AUDIO_FAIL stage=result_marker reason=missing_marker log=${LOG_FILE}" >&2
+	exit 1
+fi
+if [ "${MARKER_COUNT}" -gt 1 ]; then
+	echo "BT_AUDIO_ERR stage=result_marker reason=duplicate_marker count=${MARKER_COUNT}" >> "${LOG_FILE}"
+	echo "BT_AUDIO_FAIL stage=result_marker reason=duplicate_marker count=${MARKER_COUNT} log=${LOG_FILE}" >&2
+	exit 1
 fi
 
-echo "BT_AUDIO_NO_HW log=${LOG_FILE}"
-exit 0
+RESULT_LINE=$(grep '^BT_AUDIO_RESULT=' <<< "${BT_OUT}")
+if ! [[ "${RESULT_LINE}" =~ ^BT_AUDIO_RESULT=(READY|NO_HW|FAIL)([[:space:]].*)?$ ]]; then
+	echo "BT_AUDIO_ERR stage=result_marker reason=malformed_marker line=${RESULT_LINE}" >> "${LOG_FILE}"
+	echo "BT_AUDIO_FAIL stage=result_marker reason=malformed_marker log=${LOG_FILE}" >&2
+	exit 1
+fi
+RESULT_KIND="${BASH_REMATCH[1]}"
+RESULT_STAGE=$(sed -n 's/.*[[:space:]]stage=\([^ ]*\).*/\1/p' <<< "${RESULT_LINE}" || true)
+RESULT_REASON=$(sed -n 's/.*[[:space:]]reason=\([^ ]*\).*/\1/p' <<< "${RESULT_LINE}" || true)
+
+case "${RESULT_KIND}" in
+READY)
+	if [ -z "${RESULT_REASON}" ] || ! grep -q ' matched=' <<< "${RESULT_LINE}"; then
+		echo "BT_AUDIO_ERR stage=result_marker reason=malformed_ready_marker line=${RESULT_LINE}" >> "${LOG_FILE}"
+		echo "BT_AUDIO_FAIL stage=result_marker reason=malformed_ready_marker log=${LOG_FILE}" >&2
+		exit 1
+	fi
+	echo "BT_AUDIO_READY reason=${RESULT_REASON} log=${LOG_FILE}"
+	exit 0
+	;;
+NO_HW)
+	if [ -z "${RESULT_REASON}" ]; then
+		echo "BT_AUDIO_ERR stage=result_marker reason=malformed_no_hw_marker line=${RESULT_LINE}" >> "${LOG_FILE}"
+		echo "BT_AUDIO_FAIL stage=result_marker reason=malformed_no_hw_marker log=${LOG_FILE}" >&2
+		exit 1
+	fi
+	echo "BT_AUDIO_NO_HW reason=${RESULT_REASON} log=${LOG_FILE}"
+	exit 0
+	;;
+FAIL)
+	echo "BT_AUDIO_FAIL stage=${RESULT_STAGE:-classify} reason=${RESULT_REASON:-failed} log=${LOG_FILE}" >&2
+	exit 1
+	;;
+esac
