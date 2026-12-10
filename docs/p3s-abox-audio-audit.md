@@ -786,4 +786,53 @@ Supervisor read-only `insmod` on running `v83` (`p3s-abox-probe.sh --run --probe
    - **`--do-verify` (`0xC6000110`):** **`DO-NOT-RUN`** as a standalone spike (writes `83,968` B to live SRAM, blacklists `[0x18e00000..+0x20000)`, requires signed stock `calliope_sram.bin` trailer + paired `0xC6000102` under proper ABOX reset/power sequencing).
    - **`--do-stage2` (`0xC6000102`):** **`DO-NOT-RUN`** standalone (returns `0x804` without prior `0xC6000110` verification; when armed, enables AP/master stage-2 S2MPU access for ABOX SRAM).
 
+### 32.8 CALLIOPE_SRAM payload vs `0xC6000110` verification requirements
+
+1. **HARX `0xC6000110` (`0x565c..0x5a94`) & EL3 SMCs `0xC2001027` / `0xC200101D`:**
+   - **Pre-SMC S2MPU blacklist (`0x5824 -> 0x520c`):** Checks `0x5ae4` (no overlap with any S2MPU SFR `0x10000`-byte window), calls `0x4d98` to append `(fw_base, fw_base + fw_mem_size, subsys_idx=4)` to the `30`-entry HARX blacklist table, and calls `0x4c90` (`0x3928`) to mark `[0x18e00000..0x18e20000)` `NO_ACCESS` in every other subsystem's `< 1 GiB` page table (`[sub[i]+0x30]`).
+   - **SMC #1 — Digest computation (`0x585c..0x58c0`, FID `0xC2001027` via `0x9aa4: dsb sy; smc #0; ret`):**
+     - Registers: `x0=0xc2001027`, `x1=x19` (`384`-byte `dc civac`-cleaned struct at `[sp]`), `x2=w24` (`3` when `fw_base < 1 GiB`, else `2`), `x3=0`, `x4=0`.
+     - Struct `x19` fields: `[+0x00]=3`, `[+0x04]=2`, `[+0x08]=fw_base`, **`[+0x10]=fw_bin_size - 0x200`** (hashes payload + `16`-byte header, excluding the trailing `0x200`-byte signature block), `[+0x18]=x21` (`64`-byte output buffer invalidated via `dc ivac` at `0xa3e4`), `[+0x20]=0x40` (`64` B). Non-zero SMC return aborts via `0x59b4` (`0x5324` blacklist restore).
+   - **Cached digest comparison & `64`-byte verified slot (`0x58d8..0x5900`):**
+     - Computes `x27 = *(u64*)(sub[idx]+40) + fw_id * 64` (`0xc002a3b0 + fw_id * 64` for `sub[4]="ABOX"`, zero-initialized in `harx.bin`).
+     - Calls `0xa5b8` (`memcmp(x27, x21, 64)`): if equal (`cbz w0, 0x59fc`), skips EL3 signature verification and sets `sub[idx].verified(+80) = 1`; on mismatch (`0x5904+`), invokes SMC #2.
+   - **SMC #2 — Signature verification (`0x5924..0x59ec`, FID `0xC200101D` via `0x9aa4`):**
+     - Registers: `x0=0xc200101D`, `x1=[x29,#108]` (`22` when `fw_base < 1 GiB`, else `21`), `x2=x24` (`x19 + 0x180`, `192`-byte `dc civac`-cleaned struct), `x3=0`, `x4=0`.
+     - Struct `x24` fields populated before SMC: **`[+0x38]=fw_base + fw_bin_size - 0x210`** (footer pointer), **`[+0x40]=0x210`** (`528` B), `[+0x48..+0x87]=x21` (`64` B computed digest from `0xC2001027`), `[+0x90..+0x99]="ABOX\0..."` (`10` B subsystem name from `sub[idx]`).
+     - On `0xC200101D == 0` (`0x59ec..0x5a04`): copies `x21` (`64` B) into `x27` (`0xc002a3b0 + fw_id * 64`) and sets **`sub[idx].verified(+80) = 1`**. On error (`cbnz x0`), calls `0x59b4 -> 0x5324` (`exynos_s2mpu_restore_blacklist`, clearing blacklist + returning `0xe018`/`0x706`/`0x707` on internal failure or the EL3 return code).
+
+2. **Offline inspection of `/lib/firmware/calliope*.bin` on `mb011` (read-only, no `insmod`, no SRAM writes):**
+   - **Inventory (`root`-owned `0644`, outside git):**
+     - `/lib/firmware/calliope_sram.bin`: `size=83968` (`0x14800`), `sha256=ae492b5d28f6790190d15a74824f61ec060adc23d14bce7ea4eec278e8131633`
+     - `/lib/firmware/calliope_sram_2.bin`: `size=52616` (`0xcd88`), `sha256=5190a9e15eedb4f85ea1c715a59692f1d09fbd5bb61b8cd8cd01dce26eb846f9`
+     - `/lib/firmware/calliope_dram.bin`: `size=443244` (`0x6c36c`), `sha256=0414417a1decb6305c4919cda8bdcc1ed5f86edca26bed846f594b1f764861fa`
+     - `/lib/firmware/calliope_dram_2.bin`: `size=2523768` (`0x268278`), `sha256=8cf600aea7eaab88a07a79342db667dbd7ded74d6313675b3e0d5a75d81e77ea`
+   - **`calliope_sram.bin` payload & `0x210` B trailer (`0x145f0..0x147ff`):**
+     - Body (`0x00000..0x145ef`, `83,440` B): ARM32 Calliope Cortex-A32 / Keil RTX RTOS image (`0x00..0x1f`: `0xe59ff018` vectors; entropy `4.215` bits/B; strings `"Calliope suspend"`, `"osRtxError..."`).
+     - Trailer header (`0x145f0..0x145ff`, `-0x210..-0x201`, `16` B): `<4I> = (0x13, 0x04, 0x01, 0x13bd3167)`.
+     - Signature block (`0x14600..0x147ff`, `-0x200..-0x001`, `512` B = `0x200` B): fixed-width binary structure (zero DER/PKCS#1 markers: `30 82`, `30 81`, `30 44/45/46`, `00 01 ff ff` all `NONE`) comprising `0x14600..0x14613` (`20` B `0x00`), `0x14614..0x14643` (`48` B high-entropy field, `5.418` bits/B), `0x14644..0x14657` (`20` B `0x00`), and `0x14658..0x147ff` (`424` B high-entropy signature block, `6.187` bits/B).
+     - Hash check: neither `sha256(body[:-0x210])` (`9e8f5e60edc910ba8b885d76bee521ed744bd852db90d2c824df4f737098fe9f`), `sha256(body[:-0x200])` (`b3565ab5a4f8f53e936ff9d213a10528a38bd8aa2bae0c96e8b417156e496a8f`), nor any `sha256(sram[:X])` (`X` in `0x14400..0x14800`), `sha384`, or `sha512` appears plaintext in the trailer (`NONE`); the digest is signed inside the `0x200`-byte signature block and checked by EL3 `0xC200101D`.
+     - **Classification:** `calliope_sram.bin` IS a Samsung-signed ABOX SRAM payload (matching `samsung,fw-signed` and HARX's exact `0x210`-byte trailer layout at `fw_bin_size - 0x210`); `calliope_sram_2.bin`, `calliope_dram.bin`, and `calliope_dram_2.bin` lack this trailing `0x210` footer.
+
+3. **HARX `0xC6000110` constraint matrix for `calliope_sram.bin` at `0x18e00000`:**
+
+   | Constraint / check | Required by HARX / spike | `calliope_sram.bin` value | Verdict |
+   |---|---|---|---|
+   | `fw_id` in `[0, sub[4].fw_cnt)` | `fw_id < 12` (`sub[4]+32 == 12`, `0x572c`, else `0x808`) | `fw_id = 0` (`p3s_calliope_gate.h:27`, `abox_core.c:438`) | **YES** (`0 < 12`) |
+   | ABOX granule (`< 1 GiB`) | `sub[4]+56 == 0` -> `4 KiB` (`x5 = 0xfff`, `0x5768..0x57bc`) | `fw_base = 0x18e00000` (`fw_base >> 30 == 0`) | **YES** (`4 KiB`) |
+   | `fw_base` alignment (`0x802`) | `fw_base & 0xfff == 0` (`0x57d0`) | `0x18e00000 & 0xfff == 0` (`p3s_calliope_spike` enforces `SZ_64K`) | **YES** (`0`) |
+   | `fw_mem_size` alignment (`0x803`) | `fw_mem_size & 0xfff == 0` (`0x57f8..0x5800`) | Spike passes `0x20000` (`131,072` B = `32 x 4 KiB`); raw `83968` (`0x14800`) has `+0x800` remainder | **YES** (`0x20000`; **`NO`** if unpadded `0x14800`) |
+   | `fw_bin_size` alignment | HARX checks `x3 != 0` (`0x1fd4`) only; uses `0x14800` for `-0x200`/`-0x210` | `83968 = 0x14800` (`20.5 x 4 KiB`, `4 B`-aligned, not `4 KiB`-aligned) | **YES** (`0x14800 != 0`; `4 B`-aligned for `memcpy_toio`) |
+
+4. **Which constraints STILL fail / block execution even with a signed `calliope_sram.bin`:**
+   - **If raw `83,968` (`0x14800`) B were passed as `fw_mem_size` (`x4`):** fails immediately at `0x57fc` with **`0x803`** (`0x14800 & 0xfff == 0x800 != 0`); `p3s_calliope_spike` avoids this by passing `fw_mem_size = 0x20000`.
+   - **ABOX clock/reset/MMU prerequisites missing on `v90` (`§32.3`):** `v90` only leaves `cmu_aud` `"cpu"` enabled; `PLL_AUD0`/`PLL_AUD1`, `"bus"`, `clk_audif`, `CCLK_ASB` (`0x203c`), `CCLK_CA32` (`0x2040`), `MEMPG_CON_ABOX_*` (`0x18c03004..0x3098`), `abox_silent_reset(false)`, `abox_gic_init_gic()`, and `sysmmu@18d50000` are uninitialized, and TF-A BL31 `0xC2001027`/`0xC200101D` handling of physical SRAM `0x18e00000` (`83,968` B write over the resident stub leaving `0x18e14800..0x18e20000` unzeroed) has not been verified offline.
+
+5. **Resulting `RUN` / `DO-NOT-RUN` table (`p3s_calliope_spike` on `v90`):**
+
+   | Spike step | Verdict | Reason & remaining prerequisites |
+   |---|---|---|
+   | `--do-verify` (`0xC6000110`) | **`DO-NOT-RUN`** | Even though `/lib/firmware/calliope_sram.bin` is a valid signed `83,968`-byte payload matching HARX's `0x210` footer and `0x20000` `fw_mem_size` passes `0x802`/`0x803`, `v90` lacks ABOX clocks (`bus`/`audif`/`CCLK_ASB`/`MEMPG_CON`), SRAM zeroing/staging lifecycle, and BL31 `0xC2001027`/`0xC200101D` verification. |
+   | `--do-stage2` (`0xC6000102`) | **`DO-NOT-RUN`** | Standalone fails `0x804` (`verified == 0`); if run after `0xC6000110`, opens stage-2 S2MPU (`0x18d71000`) while Calliope CA32 reset, `abox-gic`, `sysmmu_aud`, and unverified DRAM blobs remain unconfigured. |
+
 
