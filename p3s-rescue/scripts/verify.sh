@@ -28,6 +28,69 @@ bad()  { echo "FAIL: $*"; FAIL=$((FAIL+1)); }
 
 section() { echo; echo "### $*"; }
 
+# Approved sound/ baseline: full commit 6a6dd00f58fc018bb26d437c7fbfb5b4fb603947
+# includes v62 (2f5a02e60) plus merged PR #100/#101 p3s_cs35l40 scaffolding
+# (sound/soc/samsung/{Kconfig,Makefile,p3s_cs35l40.c}, tree d3e4d96f3897fd28182a50ca1d57f49455583ebd).
+SOUND_REF_COMMIT="6a6dd00f58fc018bb26d437c7fbfb5b4fb603947"
+SOUND_REF_TREE="d3e4d96f3897fd28182a50ca1d57f49455583ebd"
+
+p3s_check_sound_tree() {
+	local repo_dir="$1"
+	local ref_commit="${2:-${SOUND_REF_COMMIT}}"
+	local expected_tree="${3:-}"
+	local actual_tree untracked rc
+
+	if [ -z "${repo_dir}" ] || [ ! -d "${repo_dir}" ]; then
+		echo "missing repo directory: ${repo_dir}" >&2
+		return 1
+	fi
+
+	if ! git -C "${repo_dir}" rev-parse --verify "${ref_commit}^{commit}" >/dev/null 2>&1; then
+		echo "pinned sound reference commit unavailable: ${ref_commit}" >&2
+		return 1
+	fi
+
+	actual_tree=$(git -C "${repo_dir}" rev-parse --verify "${ref_commit}:sound" 2>/dev/null || true)
+	if [ -z "${actual_tree}" ] || [ "$(git -C "${repo_dir}" cat-file -t "${actual_tree}" 2>/dev/null || true)" != "tree" ]; then
+		echo "sound subtree missing or non-tree at reference commit: ${ref_commit}" >&2
+		return 1
+	fi
+
+	if [ -n "${expected_tree}" ] && [ "${actual_tree}" != "${expected_tree}" ]; then
+		echo "sound tree mismatch at ${ref_commit}: got ${actual_tree}, expected ${expected_tree}" >&2
+		return 1
+	fi
+
+	rc=0
+	git -C "${repo_dir}" diff --cached --quiet "${ref_commit}" -- sound/ || rc=$?
+	if [ "${rc}" -ne 0 ]; then
+		echo "staged changes in sound/ differ from ${ref_commit}" >&2
+		return 1
+	fi
+
+	rc=0
+	git -C "${repo_dir}" diff --quiet "${ref_commit}" -- sound/ || rc=$?
+	if [ "${rc}" -ne 0 ]; then
+		echo "working-tree changes in sound/ differ from ${ref_commit}" >&2
+		return 1
+	fi
+
+	if ! untracked=$(git -C "${repo_dir}" ls-files --others --exclude-standard -- sound/ 2>/dev/null); then
+		echo "git ls-files failed checking untracked files in sound/" >&2
+		return 1
+	fi
+	if [ -n "${untracked}" ]; then
+		echo "unexpected untracked file(s) in sound/: ${untracked}" >&2
+		return 1
+	fi
+
+	return 0
+}
+
+if [ "${P3S_VERIFY_SOURCE_ONLY:-0}" = "1" ]; then
+	return 0 2>/dev/null || exit 0
+fi
+
 section "artifacts exist"
 for f in "${IMAGE}" "${DTB}" "${INITRAMFS}" "${OUTDIR}/build-record.txt"; do
 	if [ -s "$f" ]; then ok "exists: ${f##*/}"; else bad "missing: $f"; fi
@@ -2048,10 +2111,16 @@ then
 else
 	bad "DTB v74 cs35l40@40/@41 or vdd_ldo2 wiring invalid"
 fi
-if git -C "${REPO_DIR}" diff --quiet 2f5a02e60 -- sound/; then
-	ok "sound/ subtree matches unmodified v62 baseline (2f5a02e60)"
+if _snd_err=$(p3s_check_sound_tree "${REPO_DIR}" "${SOUND_REF_COMMIT}" "${SOUND_REF_TREE}" 2>&1); then
+	ok "sound/ subtree matches approved #100/#101 baseline (${SOUND_REF_COMMIT:0:9}, tree ${SOUND_REF_TREE:0:12})"
 else
-	bad "sound/ subtree differs from v62 baseline (2f5a02e60)"
+	bad "sound/ subtree check failed against approved baseline (${SOUND_REF_COMMIT}): ${_snd_err}"
+fi
+if [ -x "${SCRIPT_DIR}/test-verify-sound-guard.sh" ] \
+   && "${SCRIPT_DIR}/test-verify-sound-guard.sh" >/dev/null 2>&1; then
+	ok "test-verify-sound-guard.sh passed (staged/unstaged/untracked/unavailable-ref controls)"
+else
+	bad "test-verify-sound-guard.sh failed"
 fi
 if grep -q "snd_usb_rediscover_devices" "${OUTDIR}/verify-vmlinux.syms"; then
 	ok "vmlinux includes snd-usb-audio driver (snd_usb_rediscover_devices)"
