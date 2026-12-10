@@ -390,6 +390,23 @@ While `p3s-bt-audio-status.sh` (§19) and `p3s-usb-audio-status.sh` (§18) inspe
   - Run 3-minute (`>= 180 s`) post-flash verification over SSH: `p3s-panel-accept.sh`, `p3s-amp-status.sh` (verifying `cirrus,subsystem-id` and absence of `"Subsystem ID not found"`), `p3s-acpm-audio-status.sh`, `/sys/fs/pstore` clean, `boot_id` stable.
   - Record required `RESULT.txt` fields: Git SHA, `boot.img`/`Image`/DTB/config SHA-256s, `verify.sh` counts, new `boot_id`, 3-min soak + accept outputs, and tested `v83` rollback target.
 
+## 25. Packaged `v84-audio-scaffold` Boot Bundle (`6a6dd00f5`, #60)
+
+Host-only rescue boot package generated in `/home/gregor/phone-second-life-data/mb011/images/v84-audio-scaffold/` (mode `700`/`600`) from clean `main` (`6a6dd00f58fc018bb26d437c7fbfb5b4fb603947`) via `build.sh`, `package-bootimg.sh`, and `verify.sh`:
+
+- **Package SHAs:**
+  - `boot.img` (`67108864` B): `46808948276be94f4433aa23b7777cdfec0e7dd50cab67fcd785bbf4ebdd3e7c` (`avbtool verify_image`: PASS)
+  - `Image` (`19806720` B): `3560b6b6358c36e06a8af5b389fc5340b77280a99b68b7b611eaa36a3e370d54`
+  - `exynos2100-p3s.dtb` (`33272` B, unpacked `BUILTIN_DTB` at `0xd2a300`): `595772c3123058f37e5e1df9c78861ee5f10dab7377a47c744633710dc2772a0`
+  - `.config` (`133213` B): `eb68f1eea41acf1255baf3fb2c858f7f9167e073c6bed355bf9c35572e6e4b33`
+  - `initramfs.cpio.gz` (`4541240` B): `dc3351d9d9a178241987f7c3d8a4a9a570f5e04a6d4c4084a9c3b810fb92ce3e`
+  - `verify.sh`: `373 passed, 1 failed` (`verify.log`; sole failure is legacy `verify.sh:2051` asserting `sound/` matches `v62` `2f5a02e60`, triggered by PR `#100`/`#101`). `test-simpledrm-panel.sh --outdir`: `ALL_TESTS_PASSED (5)`.
+- **Unpacked `boot.img` proof & delta `v83` (`f7fccf8235eed`) .. `main` (`6a6dd00f5`):**
+  - Extracting the Android v3 header, `Image`, ramdisk, and embedded `BUILTIN_DTB` directly from `boot.img` proves `abox_uaif2` (`0x18c50c20`) = `disabled`, `/sound` = `disabled`, `cs35l40@40`/`@41` `cirrus,subsystem-id` = `samsung-p3s`, `/panel` = `71x158 mm` (`phandle 0x4d`), and zero Cirrus/CS35 firmware blobs in the ramdisk.
+  - Across `f7fccf8235eed..6a6dd00f5`, `drivers/of/property.c` (`parse_panel()` `fw_devlink` fix) and `p3s_rescue_defconfig` are unchanged; only PRs `#98`–`#101` (DT bindings, `cirrus,subsystem-id`, disabled `abox_uaif2`/`/sound`, `p3s_cs35l40` skeleton, `p3s_audio_speaker.config`), docs, `p3s_abox_probe`, and `p3s-rescue` scripts/systemd units differ.
+- **Flash recommendation:** `FLASH-REQUEST.txt` is marked **`NOT-READY: supervisor decision pending; no functional gain for the phone until EL2 gate plan exists`** (fallback remains `v83` SHA `f5c2452b5743bc1c7891e351b815d3f5501718873c4122d4de3ed714a1d762ce`; never `v82`).
+
+
 
 
 
