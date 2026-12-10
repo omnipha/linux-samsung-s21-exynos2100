@@ -348,7 +348,7 @@ set -e
 
 if [ -n "${LOG_DIR}" ]; then
 	for lf in keel0.log rudder0.log keel.log deck.log rudder.log; do
-		if [ -f "${WORK_HOST}/run/${lf}" ]; then
+		if sudo -n test -f "${WORK_HOST}/run/${lf}"; then
 			sudo -n cp -f "${WORK_HOST}/run/${lf}" "${LOG_DIR}/${DEBS_LABEL}-${lf}"
 			sudo -n chown "$(id -u):$(id -g)" "${LOG_DIR}/${DEBS_LABEL}-${lf}"
 		fi
