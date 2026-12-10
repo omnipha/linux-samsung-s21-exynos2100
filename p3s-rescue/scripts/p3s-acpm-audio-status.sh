@@ -21,9 +21,10 @@
 #   -h, --help           Show this help
 #
 # Exit codes:
-#   0 = DRY_RUN_OK, ACPM_AUDIO_READY (ACPM FW/mailbox bound + all audio DT/driver
-#       nodes enabled), or ACPM_AUDIO_NO_HW (FW interface missing or audio DT/driver
-#       nodes disabled/absent)
+#   0 = DRY_RUN_OK, ACPM_AUDIO_READY (ACPM/mailbox bound + all audio DT/driver
+#       prerequisites enabled; does not verify playback), or ACPM_AUDIO_NO_HW
+#       (FW interface missing, kconfig unreadable with unverified build options,
+#       or audio DT/driver prerequisites disabled/absent)
 #   1 = SSH error, stage failure, or missing/truncated/malformed/duplicate remote
 #       result marker (ACPM_AUDIO_FAIL)
 #   2 = invalid CLI usage
@@ -43,29 +44,32 @@ p3s_acpm_classify_facts() {
 	local abox_uaif2_dt="${8:-absent}"
 	local sound_dt="${9:-absent}"
 	local p3s_snd_cfg="${10:-unknown}"
+	local mailbox_drv="${11:-unknown}"
 
-	if [ "${acpm_cfg}" != "y" ] && [ "${acpm_cfg}" != "m" ]; then
-		echo "ACPM_AUDIO_RESULT=NO_HW reason=fw_interface_missing fw=0 acpm_cfg=${acpm_cfg} fw_drv=${fw_iface_bound} mbox=${mailbox_bound}"
+	if [ "${fw_iface_bound}" != "yes" ] || [ "${mailbox_bound}" != "yes" ] || [ "${acpm_cfg}" = "unset" ]; then
+		echo "ACPM_AUDIO_RESULT=NO_HW reason=fw_interface_missing fw=0 acpm_cfg=${acpm_cfg} fw_drv=${fw_iface_bound} mbox=${mailbox_bound} mbox_drv=${mailbox_drv}"
 		return 0
 	fi
 
-	if [ "${fw_iface_bound}" != "yes" ] || [ "${mailbox_bound}" != "yes" ]; then
-		echo "ACPM_AUDIO_RESULT=NO_HW reason=fw_interface_missing fw=0 acpm_cfg=${acpm_cfg} fw_drv=${fw_iface_bound} mbox=${mailbox_bound}"
+	if [ "${pd_aud_dt}" != "okay" ] ||
+		[ "${cmu_aud_dt}" != "okay" ] ||
+		[ "${cs35l40_dt}" != "okay" ] ||
+		[ "${cs35l40_subsys}" != "yes" ] ||
+		[ "${abox_uaif2_dt}" != "okay" ] ||
+		[ "${sound_dt}" != "okay" ] ||
+		[ "${p3s_snd_cfg}" = "unset" ]; then
+		echo "ACPM_AUDIO_RESULT=NO_HW reason=audio_nodes_disabled fw=1 acpm_cfg=${acpm_cfg} pd_aud=${pd_aud_dt} cmu_aud=${cmu_aud_dt} cs35l40=${cs35l40_dt} subsys_id=${cs35l40_subsys} abox_uaif2=${abox_uaif2_dt} sound=${sound_dt} snd_cfg=${p3s_snd_cfg}"
 		return 0
 	fi
 
-	if [ "${pd_aud_dt}" = "okay" ] &&
-		[ "${cmu_aud_dt}" = "okay" ] &&
-		[ "${cs35l40_dt}" = "okay" ] &&
-		[ "${cs35l40_subsys}" = "yes" ] &&
-		[ "${abox_uaif2_dt}" = "okay" ] &&
-		[ "${sound_dt}" = "okay" ] &&
-		{ [ "${p3s_snd_cfg}" = "y" ] || [ "${p3s_snd_cfg}" = "m" ]; }; then
-		echo "ACPM_AUDIO_RESULT=READY reason=fw_interface_present_and_audio_nodes_enabled evidence=sysfs_acpm_driver+proc_device_tree fw=1 pd_aud=${pd_aud_dt} cmu_aud=${cmu_aud_dt} cs35l40=${cs35l40_dt} subsys_id=${cs35l40_subsys} abox_uaif2=${abox_uaif2_dt} sound=${sound_dt} snd_cfg=${p3s_snd_cfg}"
+	if [ "${acpm_cfg}" = "unknown" ] || [ "${p3s_snd_cfg}" = "unknown" ] ||
+		{ [ "${acpm_cfg}" != "y" ] && [ "${acpm_cfg}" != "m" ]; } ||
+		{ [ "${p3s_snd_cfg}" != "y" ] && [ "${p3s_snd_cfg}" != "m" ]; }; then
+		echo "ACPM_AUDIO_RESULT=NO_HW reason=kconfig_unavailable fw=1 acpm_cfg=${acpm_cfg} pd_aud=${pd_aud_dt} cmu_aud=${cmu_aud_dt} cs35l40=${cs35l40_dt} subsys_id=${cs35l40_subsys} abox_uaif2=${abox_uaif2_dt} sound=${sound_dt} snd_cfg=${p3s_snd_cfg}"
 		return 0
 	fi
 
-	echo "ACPM_AUDIO_RESULT=NO_HW reason=audio_nodes_disabled fw=1 pd_aud=${pd_aud_dt} cmu_aud=${cmu_aud_dt} cs35l40=${cs35l40_dt} subsys_id=${cs35l40_subsys} abox_uaif2=${abox_uaif2_dt} sound=${sound_dt} snd_cfg=${p3s_snd_cfg}"
+	echo "ACPM_AUDIO_RESULT=READY reason=fw_interface_present_and_audio_nodes_enabled evidence=sysfs_acpm_driver+proc_device_tree scope=prereqs_only fw=1 pd_aud=${pd_aud_dt} cmu_aud=${cmu_aud_dt} cs35l40=${cs35l40_dt} subsys_id=${cs35l40_subsys} abox_uaif2=${abox_uaif2_dt} sound=${sound_dt} snd_cfg=${p3s_snd_cfg}"
 	return 0
 }
 
@@ -197,6 +201,13 @@ read_kconfig_sym() {
 	fi
 }
 
+read_dt_str() {
+	local prop="$1"
+	if [ -r "${prop}" ]; then
+		tr -d '\0[:space:]' < "${prop}" 2>/dev/null || true
+	fi
+}
+
 read_dt_status() {
 	local node="$1"
 	if [ ! -d "${node}" ]; then
@@ -205,7 +216,7 @@ read_dt_status() {
 	fi
 	if [ -r "${node}/status" ]; then
 		local st
-		st=$({ tr -d '\0[:space:]' < "${node}/status" 2>/dev/null || true; })
+		st=$(read_dt_str "${node}/status")
 		echo "${st:-okay}"
 	else
 		echo "okay"
@@ -253,7 +264,7 @@ if [ -L /sys/bus/platform/devices/15900000.mailbox/driver ]; then
 		MBOX_DRV=$(basename "${MBOX_PATH}")
 	fi
 fi
-if [ "${MBOX_DRV}" != "unbound" ]; then
+if [ "${MBOX_DRV}" = "exynos-acpm-mbox" ]; then
 	MBOX_BOUND="yes"
 fi
 
@@ -290,8 +301,8 @@ elif [ "${CS35L40_40_DT}" = "disabled" ] || [ "${CS35L40_41_DT}" = "disabled" ];
 	CS35L40_DT="disabled"
 fi
 
-SUBSYS_40=$({ tr -d '\0' < /proc/device-tree/soc@0/usi@11f100c0/i2c@11f10000/cs35l40@40/cirrus,subsystem-id 2>/dev/null || true; } | tr -d '[:space:]')
-SUBSYS_41=$({ tr -d '\0' < /proc/device-tree/soc@0/usi@11f100c0/i2c@11f10000/cs35l40@41/cirrus,subsystem-id 2>/dev/null || true; } | tr -d '[:space:]')
+SUBSYS_40=$(read_dt_str /proc/device-tree/soc@0/usi@11f100c0/i2c@11f10000/cs35l40@40/cirrus,subsystem-id)
+SUBSYS_41=$(read_dt_str /proc/device-tree/soc@0/usi@11f100c0/i2c@11f10000/cs35l40@41/cirrus,subsystem-id)
 CS35L40_SUBSYS="no"
 if [ -n "${SUBSYS_40}" ] && [ -n "${SUBSYS_41}" ]; then
 	CS35L40_SUBSYS="yes"
@@ -327,7 +338,8 @@ p3s_acpm_classify_facts \
 	"${CS35L40_SUBSYS}" \
 	"${ABOX_UAIF2_DT}" \
 	"${SOUND_DT}" \
-	"${P3S_SND_CFG}"
+	"${P3S_SND_CFG}" \
+	"${MBOX_DRV}"
 REMOTE_EOF
 )
 
@@ -382,7 +394,7 @@ READY)
 		echo "ACPM_AUDIO_FAIL stage=result_marker reason=malformed_ready_marker log=${LOG_FILE}" >&2
 		exit 1
 	fi
-	echo "ACPM_AUDIO_READY reason=${RESULT_REASON} log=${LOG_FILE}"
+	echo "ACPM_AUDIO_READY reason=${RESULT_REASON} scope=prereqs_only log=${LOG_FILE}"
 	exit 0
 	;;
 NO_HW)
