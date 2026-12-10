@@ -48,22 +48,28 @@ ok "default --dry-run prints plan without invoking SSH"
 # 3. Direct unit tests of shared p3s_acpm_classify_facts
 P3S_ACPM_SOURCE_ONLY=1 source "${TARGET}"
 
-OUT=$(p3s_acpm_classify_facts "y" "yes" "yes" "okay" "okay" "okay" "yes" "okay" "okay" "y")
-grep -q '^ACPM_AUDIO_RESULT=READY reason=fw_interface_present_and_audio_nodes_enabled evidence=sysfs_acpm_driver+proc_device_tree fw=1 ' <<< "${OUT}" || fail "unit READY wrong: ${OUT}"
+OUT=$(p3s_acpm_classify_facts "y" "yes" "yes" "okay" "okay" "okay" "yes" "okay" "okay" "y" "exynos-acpm-mbox")
+grep -q '^ACPM_AUDIO_RESULT=READY reason=fw_interface_present_and_audio_nodes_enabled evidence=sysfs_acpm_driver+proc_device_tree scope=prereqs_only fw=1 ' <<< "${OUT}" || fail "unit READY wrong: ${OUT}"
 
-OUT=$(p3s_acpm_classify_facts "unset" "no" "yes" "okay" "okay" "okay" "yes" "okay" "okay" "y")
+OUT=$(p3s_acpm_classify_facts "unset" "no" "yes" "okay" "okay" "okay" "yes" "okay" "okay" "y" "exynos-acpm-mbox")
 grep -q '^ACPM_AUDIO_RESULT=NO_HW reason=fw_interface_missing fw=0 ' <<< "${OUT}" || fail "unit acpm_cfg unset wrong: ${OUT}"
 
-OUT=$(p3s_acpm_classify_facts "y" "no" "yes" "okay" "okay" "okay" "yes" "okay" "okay" "y")
+OUT=$(p3s_acpm_classify_facts "y" "no" "yes" "okay" "okay" "okay" "yes" "okay" "okay" "y" "exynos-acpm-mbox")
 grep -q '^ACPM_AUDIO_RESULT=NO_HW reason=fw_interface_missing fw=0 ' <<< "${OUT}" || fail "unit fw_iface missing wrong: ${OUT}"
 
-OUT=$(p3s_acpm_classify_facts "y" "yes" "no" "okay" "okay" "okay" "yes" "okay" "okay" "y")
-grep -q '^ACPM_AUDIO_RESULT=NO_HW reason=fw_interface_missing fw=0 ' <<< "${OUT}" || fail "unit mailbox missing wrong: ${OUT}"
+OUT=$(p3s_acpm_classify_facts "y" "yes" "no" "okay" "okay" "okay" "yes" "okay" "okay" "y" "wrong-mailbox-drv")
+grep -q '^ACPM_AUDIO_RESULT=NO_HW reason=fw_interface_missing fw=0 acpm_cfg=y fw_drv=yes mbox=no mbox_drv=wrong-mailbox-drv$' <<< "${OUT}" || fail "unit mailbox wrong driver wrong: ${OUT}"
 
-OUT=$(p3s_acpm_classify_facts "y" "yes" "yes" "okay" "okay" "okay" "yes" "disabled" "disabled" "unset")
+OUT=$(p3s_acpm_classify_facts "unknown" "yes" "yes" "okay" "okay" "okay" "yes" "okay" "okay" "unknown" "exynos-acpm-mbox")
+grep -q '^ACPM_AUDIO_RESULT=NO_HW reason=kconfig_unavailable fw=1 acpm_cfg=unknown ' <<< "${OUT}" || fail "unit unknown kconfig with drivers bound wrong: ${OUT}"
+
+OUT=$(p3s_acpm_classify_facts "unknown" "yes" "yes" "okay" "okay" "okay" "no" "absent" "absent" "unknown" "exynos-acpm-mbox")
+grep -q '^ACPM_AUDIO_RESULT=NO_HW reason=audio_nodes_disabled fw=1 acpm_cfg=unknown ' <<< "${OUT}" || fail "unit unknown kconfig with v83 disabled nodes wrong: ${OUT}"
+
+OUT=$(p3s_acpm_classify_facts "y" "yes" "yes" "okay" "okay" "okay" "yes" "disabled" "disabled" "unset" "exynos-acpm-mbox")
 grep -q '^ACPM_AUDIO_RESULT=NO_HW reason=audio_nodes_disabled fw=1 ' <<< "${OUT}" || fail "unit disabled audio nodes wrong: ${OUT}"
 
-OUT=$(p3s_acpm_classify_facts "y" "yes" "yes" "okay" "okay" "okay" "no" "absent" "absent" "unset")
+OUT=$(p3s_acpm_classify_facts "y" "yes" "yes" "okay" "okay" "okay" "no" "absent" "absent" "unset" "exynos-acpm-mbox")
 grep -q '^ACPM_AUDIO_RESULT=NO_HW reason=audio_nodes_disabled fw=1 ' <<< "${OUT}" || fail "unit v83 absent audio nodes wrong: ${OUT}"
 ok "direct unit tests on shared p3s_acpm_classify_facts cover all state rules"
 
@@ -81,7 +87,7 @@ setup_fake_remote() {
 		"${root}/proc/device-tree/soc@0/usi@11f100c0/i2c@11f10000/cs35l40@41" \
 		"${root}/proc/device-tree/sound" \
 		"${root}/sys/bus/platform/drivers/exynos-acpm-protocol" \
-		"${root}/sys/bus/platform/drivers/samsung-mailbox" \
+		"${root}/sys/bus/platform/drivers/exynos-acpm-mbox" \
 		"${root}/sys/bus/platform/drivers/s2mps2x-acpm-pmic" \
 		"${root}/sys/bus/platform/devices/firmware:power-management/s2mps23-pmic" \
 		"${root}/sys/bus/platform/devices/15900000.mailbox"
@@ -90,7 +96,7 @@ setup_fake_remote() {
 		"${root}/sys/bus/platform/devices/firmware:power-management/driver"
 	ln -sfn "${root}/sys/bus/platform/drivers/s2mps2x-acpm-pmic" \
 		"${root}/sys/bus/platform/devices/firmware:power-management/s2mps23-pmic/driver"
-	ln -sfn "${root}/sys/bus/platform/drivers/samsung-mailbox" \
+	ln -sfn "${root}/sys/bus/platform/drivers/exynos-acpm-mbox" \
 		"${root}/sys/bus/platform/devices/15900000.mailbox/driver"
 
 	printf 'okay\0' > "${root}/proc/device-tree/firmware/power-management/status"
@@ -188,22 +194,57 @@ KH_FILE="${TMPDIR_ROOT}/known_hosts"
 printf '10.0.0.2 ssh-ed25519 AAAATESTKEY\n' > "${KH_FILE}"
 
 OUT1=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --known-hosts "${KH_FILE}" --log "${TMPDIR_ROOT}/ready.log" rescue@10.0.0.2)
-grep -q '^ACPM_AUDIO_READY reason=fw_interface_present_and_audio_nodes_enabled ' <<< "${OUT1}" || fail "expected ACPM_AUDIO_READY: ${OUT1}"
-grep -q 'FW_INTERFACE: acpm_driver_registered=yes fw_pm_drv=exynos-acpm-protocol fw_bound=yes mailbox_drv=samsung-mailbox mailbox_bound=yes ' "${TMPDIR_ROOT}/ready.log" || fail "missing FW_INTERFACE line in log"
+grep -q '^ACPM_AUDIO_READY reason=fw_interface_present_and_audio_nodes_enabled scope=prereqs_only ' <<< "${OUT1}" || fail "expected ACPM_AUDIO_READY: ${OUT1}"
+grep -q 'FW_INTERFACE: acpm_driver_registered=yes fw_pm_drv=exynos-acpm-protocol fw_bound=yes mailbox_drv=exynos-acpm-mbox mailbox_bound=yes ' "${TMPDIR_ROOT}/ready.log" || fail "missing FW_INTERFACE line in log"
 grep -q 'StrictHostKeyChecking=accept-new' "${R1}/ssh.args" || fail "missing accept-new option"
 grep -q 'AAAATESTKEY' "${KH_FILE}" || fail "known_hosts modified"
-ok "fw interface present + audio nodes enabled returns ACPM_AUDIO_READY"
+ok "fw interface present + audio nodes enabled returns ACPM_AUDIO_READY (prereqs_only)"
 
-# 5. FW interface missing (unbound driver) -> ACPM_AUDIO_NO_HW reason=fw_interface_missing
+# 5. Unreadable/missing /proc/config.gz with both real drivers bound -> kconfig_unavailable (DT okay) or audio_nodes_disabled (v83), never fw_interface_missing or READY
+R_NOCFG=$(setup_fake_remote "nocfg-ready-dt")
+rm -f "${R_NOCFG}/proc/config.gz"
+make_rewriting_ssh "${R_NOCFG}" "${R_NOCFG}/ssh.args"
+
+OUT_NOCFG=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --log "${TMPDIR_ROOT}/nocfg.log" rescue@10.0.0.2)
+grep -q '^ACPM_AUDIO_NO_HW reason=kconfig_unavailable ' <<< "${OUT_NOCFG}" || fail "expected kconfig_unavailable when config.gz missing: ${OUT_NOCFG}"
+grep -q 'fw_bound=yes mailbox_drv=exynos-acpm-mbox mailbox_bound=yes' "${TMPDIR_ROOT}/nocfg.log" || fail "expected real drivers bound in log"
+grep -q 'ACPM_AUDIO_RESULT=NO_HW reason=kconfig_unavailable fw=1 acpm_cfg=unknown ' "${TMPDIR_ROOT}/nocfg.log" || fail "missing fw=1 acpm_cfg=unknown in log"
+
+R_NOCFG_V83=$(setup_fake_remote "nocfg-v83")
+rm -f "${R_NOCFG_V83}/proc/config.gz"
+rm -rf "${R_NOCFG_V83}/proc/device-tree/soc@0/audio-controller@18c50c20" \
+	"${R_NOCFG_V83}/proc/device-tree/sound" \
+	"${R_NOCFG_V83}/proc/device-tree/soc@0/usi@11f100c0/i2c@11f10000/cs35l40@40/cirrus,subsystem-id" \
+	"${R_NOCFG_V83}/proc/device-tree/soc@0/usi@11f100c0/i2c@11f10000/cs35l40@41/cirrus,subsystem-id"
+make_rewriting_ssh "${R_NOCFG_V83}" "${R_NOCFG_V83}/ssh.args"
+
+OUT_NOCFG_V83=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --log "${TMPDIR_ROOT}/nocfg-v83.log" rescue@10.0.0.2)
+grep -q '^ACPM_AUDIO_NO_HW reason=audio_nodes_disabled ' <<< "${OUT_NOCFG_V83}" || fail "expected audio_nodes_disabled when v83 DT + missing config.gz: ${OUT_NOCFG_V83}"
+if grep -qE 'No such file or directory|bash:' "${TMPDIR_ROOT}/nocfg-v83.log"; then
+	fail "unexpected shell error noise in nocfg-v83.log"
+fi
+ok "missing /proc/config.gz with bound drivers avoids fw_interface_missing and false READY"
+
+# 6. Wrong mailbox driver or unbound firmware power-management -> fw_interface_missing
+R_WRONG_MBOX=$(setup_fake_remote "wrong-mbox")
+mkdir -p "${R_WRONG_MBOX}/sys/bus/platform/drivers/dummy-mailbox"
+ln -sfn "${R_WRONG_MBOX}/sys/bus/platform/drivers/dummy-mailbox" \
+	"${R_WRONG_MBOX}/sys/bus/platform/devices/15900000.mailbox/driver"
+make_rewriting_ssh "${R_WRONG_MBOX}" "${R_WRONG_MBOX}/ssh.args"
+
+OUT_WRONG_MBOX=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --log "${TMPDIR_ROOT}/wrongmbox.log" rescue@10.0.0.2)
+grep -q '^ACPM_AUDIO_NO_HW reason=fw_interface_missing ' <<< "${OUT_WRONG_MBOX}" || fail "wrong mailbox driver must fail fw_interface check: ${OUT_WRONG_MBOX}"
+grep -q 'mailbox_drv=dummy-mailbox mailbox_bound=no' "${TMPDIR_ROOT}/wrongmbox.log" || fail "missing mailbox_drv=dummy-mailbox in log"
+
 R2=$(setup_fake_remote "fw-missing")
 rm -f "${R2}/sys/bus/platform/devices/firmware:power-management/driver"
 make_rewriting_ssh "${R2}" "${R2}/ssh.args"
 
 OUT2=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --log "${TMPDIR_ROOT}/fwmissing.log" rescue@10.0.0.2)
 grep -q '^ACPM_AUDIO_NO_HW reason=fw_interface_missing ' <<< "${OUT2}" || fail "expected fw_interface_missing: ${OUT2}"
-ok "unbound firmware power-management returns ACPM_AUDIO_NO_HW reason=fw_interface_missing"
+ok "wrong mailbox driver and unbound firmware power-management return fw_interface_missing"
 
-# 6. Audio nodes disabled (main DT PR#99 disabled + v83 absent) -> ACPM_AUDIO_NO_HW reason=audio_nodes_disabled
+# 7. Audio nodes disabled (main DT PR#99 disabled + v83 absent) -> ACPM_AUDIO_NO_HW reason=audio_nodes_disabled without shell errors
 R3=$(setup_fake_remote "nodes-disabled")
 printf 'disabled\0' > "${R3}/proc/device-tree/soc@0/audio-controller@18c50c20/status"
 printf 'disabled\0' > "${R3}/proc/device-tree/sound/status"
@@ -227,7 +268,10 @@ make_rewriting_ssh "${R4}" "${R4}/ssh.args"
 OUT4=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --log "${TMPDIR_ROOT}/v83.log" rescue@10.0.0.2)
 grep -q '^ACPM_AUDIO_NO_HW reason=audio_nodes_disabled ' <<< "${OUT4}" || fail "expected v83 audio_nodes_disabled: ${OUT4}"
 grep -q 'subsys_40=absent subsys_41=absent abox_uaif2=absent sound=absent' "${TMPDIR_ROOT}/v83.log" || fail "missing v83 DT facts in log"
-ok "disabled and v83-absent audio DT nodes return ACPM_AUDIO_NO_HW reason=audio_nodes_disabled"
+if grep -qE 'No such file or directory|bash:' "${TMPDIR_ROOT}/v83.log"; then
+	fail "unexpected shell error noise in v83.log when optional DT properties are absent"
+fi
+ok "disabled and v83-absent audio DT nodes return ACPM_AUDIO_NO_HW reason=audio_nodes_disabled cleanly"
 
 # 7. Denied sudo -n dmesg tolerated cleanly without aborting
 R5=$(setup_fake_remote "dmesg-denied")

@@ -302,15 +302,32 @@ Bluetooth A2DP (`hci0` BCM4389C1 + BlueZ + PipeWire `libspa-bluez5.so`) is the a
 To measure read-only on `v83` (or any running kernel) how far the Exynos ACPM firmware/mailbox interface and the speaker audio DT/driver stack are initialized without `insmod`, firmware loads, or clock/power writes:
 
 - **Wrapper checks (`p3s-rescue/scripts/p3s-acpm-audio-status.sh`, `--dry-run` default, `--run` read-only over SSH):**
-  - Reads `/proc/config.gz` for `CONFIG_EXYNOS_ACPM_PROTOCOL`, `CONFIG_MAILBOX`, `CONFIG_REGULATOR_S2MPS2X_ACPM`, `CONFIG_EXYNOS_ACPM_CLK`, `CONFIG_SND_SOC_SAMSUNG`, `CONFIG_SND_SOC_SAMSUNG_P3S_CS35L40`, and `CONFIG_SND_SOC_CS35L41_I2C`.
-  - Inspects sysfs driver binding (`/sys/bus/platform/drivers/exynos-acpm-protocol`, `firmware:power-management/driver`, `15900000.mailbox/driver`, and ACPM PMIC child bindings under `firmware:power-management/*`). Notice that on Exynos 2100 (`drivers/firmware/samsung/exynos-acpm.c`), `acpm_exynos2100` sets `.acpm_clk_dev_name = NULL` (`# CONFIG_EXYNOS_ACPM_CLK is not set`), so ACPM currently binds `firmware:power-management` and PMIC regulators rather than an ACPM clock provider.
-  - Inspects `/proc/device-tree` read-only for `/firmware/power-management`, `/soc@0/mailbox@15900000`, `pd_aud` (`power-domain@15861880`), `cmu_aud` (`clock-controller@18c00000`), `abox_uaif2` (`audio-controller@18c50c20`), `/sound`, and `cs35l40@40`/`@41` (including `cirrus,subsystem-id` from PR `#98`).
+  - Reads `/proc/config.gz` (when readable; reports `unknown` cleanly when absent/unreadable rather than confusing unavailable kconfig with proven `unset`) for `CONFIG_EXYNOS_ACPM_PROTOCOL`, `CONFIG_MAILBOX`, `CONFIG_REGULATOR_S2MPS2X_ACPM`, `CONFIG_EXYNOS_ACPM_CLK`, `CONFIG_SND_SOC_SAMSUNG`, `CONFIG_SND_SOC_SAMSUNG_P3S_CS35L40`, and `CONFIG_SND_SOC_CS35L41_I2C`.
+  - Inspects sysfs driver binding (`/sys/bus/platform/drivers/exynos-acpm-protocol`, `firmware:power-management/driver` = `exynos-acpm-protocol`, `15900000.mailbox/driver` = `exynos-acpm-mbox`, and ACPM PMIC child bindings under `firmware:power-management/*`).
+  - Inspects `/proc/device-tree` read-only for `/firmware/power-management`, `/soc@0/mailbox@15900000`, `pd_aud` (`power-domain@15861880`), `cmu_aud` (`clock-controller@18c00000`), `abox_uaif2` (`audio-controller@18c50c20`), `/sound`, and `cs35l40@40`/`@41` (including optional `cirrus,subsystem-id`, guarding `[ -r ... ]` so missing `v83` properties never emit shell errors).
   - Collects bounded `dmesg` lines matching `acpm`/`mailbox`/`pd_aud`/`cmu_aud`/`abox`/`p3s_cs35l40` via `sudo -n dmesg` (read-only; tolerates absence/permission denial without aborting).
   - Enforces single-token remote terminal marker validation (`exactly one` valid `ACPM_AUDIO_RESULT=(READY|NO_HW|FAIL)`).
-- **Status semantics:**
-  - **`ACPM_AUDIO_READY` (exit `0`):** ACPM FW/mailbox driver bound (`fw=1`) and all audio DT/driver/subsystem-id items are enabled (`pd_aud`, `cmu_aud`, `cs35l40@40`/`@41` + `cirrus,subsystem-id`, `abox_uaif2`, `/sound`, and `CONFIG_SND_SOC_SAMSUNG_P3S_CS35L40`).
-  - **`ACPM_AUDIO_NO_HW` (exit `0`):** Either the ACPM firmware/mailbox interface is missing/unbound (`reason=fw_interface_missing fw=0`), or ACPM/mailbox is bound while audio DT/driver prerequisites remain disabled/absent (`reason=audio_nodes_disabled fw=1`, expected on `v83` before a newer kernel with PRs `#98`–`#100`).
+- **Status semantics (prerequisite verification only — never claims functioning speaker audio or playback):**
+  - **`ACPM_AUDIO_READY` (exit `0`, `scope=prereqs_only`):** `exynos-acpm-protocol` + `exynos-acpm-mbox` bound (`fw=1`), readable kconfig confirms `CONFIG_EXYNOS_ACPM_PROTOCOL` & `CONFIG_SND_SOC_SAMSUNG_P3S_CS35L40`, and all audio DT nodes + `cirrus,subsystem-id` are `okay`/`yes`.
+  - **`ACPM_AUDIO_NO_HW` (exit `0`):** One or more prerequisites are absent or unverified: `fw_interface_missing` (`exynos-acpm-protocol` or `exynos-acpm-mbox` unbound/mismatched or `CONFIG_EXYNOS_ACPM_PROTOCOL` `unset`), `audio_nodes_disabled` (FW bound `fw=1`, while DT audio nodes or `CONFIG_SND_SOC_SAMSUNG_P3S_CS35L40` are disabled/absent), or `kconfig_unavailable` (FW bound `fw=1` and DT audio nodes `okay`, while unreadable `/proc/config.gz` prevents verifying build symbols — avoiding false `fw_interface_missing` and false `READY`).
   - **`ACPM_AUDIO_FAIL` (exit `1`):** SSH error, remote stage failure (`stage=<name>`), or missing/truncated/malformed/duplicate remote marker (`stage=result_marker`).
+
+## 21. Measured `v83` ACPM State, Code-Path Evidence & Next Step (#60)
+
+Supervisor execution (`p3s-rescue/scripts/p3s-acpm-audio-status.sh --run 192.168.178.155`, `2026-12-10T02:49:30Z`, log `audio60-logs/acpm-audio-status/run-20261210T024929Z.log`, `boot_id` `6b117458-22f5-4a56-aa6d-ecbbe43f1a08`, exit `0`):
+
+- **Measured outcome:** `ACPM_AUDIO_NO_HW reason=audio_nodes_disabled fw=1 pd_aud=okay cmu_aud=okay cs35l40=okay subsys_id=no abox_uaif2=absent sound=absent snd_cfg=unset`.
+- **What the bound ACPM interface actually proves (checked-in kernel evidence):**
+  - `exynos_mbox_driver` (`drivers/mailbox/exynos-mailbox.c`: `exynos_mbox_probe()`, `.name = "exynos-acpm-mbox"`) is bound to `15900000.mailbox`, and `acpm_driver` (`drivers/firmware/samsung/exynos-acpm.c`: `acpm_probe()`, `acpm_channels_init()`, `.name = "exynos-acpm-protocol"`) is bound to `firmware:power-management`.
+  - `acpm_probe()` initialized 15 polling APM channels (`chan[0..14]`) and populated `s2mps2x-acpm-regulator` PMIC regulator children plus `s2mps23-acpm-keys`. This proves the AP-to-APM mailbox/shmem transport is functional for **`exynos_acpm_driver_ops`** (`include/linux/firmware/samsung/exynos-acpm-protocol.h`: `.dvfs`, `.pmic`, `.tmu`).
+- **No audio-specific ACPM request path exists in this tree:**
+  - `acpm_exynos2100` (`drivers/firmware/samsung/exynos-acpm.c`) leaves `.acpm_clk_dev_name = NULL` (`# CONFIG_EXYNOS_ACPM_CLK is not set`, and `drivers/clk/samsung/clk-acpm.c` only registers `"gs101-acpm-clk"`).
+  - Neither `exynos_pm_domains` (`drivers/pmdomain/samsung/exynos-pm-domains.c`: `exynos_pd_probe()`, `__exynos_pd_power_locked()`, `exynos_pd_tzpc_smc()` using PMU MMIO + EL3 `SMC 0x82000410`, observed at boot with `res.a0=0x0`), nor `cmu_aud` (`drivers/clk/samsung/clk-exynos2100.c`: `exynos2100_cmu_probe()`, `aud_cmu_info`, `exynos2100_enable_qch()`), nor `sound/soc/samsung/p3s_cs35l40.c` invokes `devm_acpm_get_by_*()` or `acpm_ops`.
+- **What remains unknown on `v83`:**
+  - Binding `exynos-acpm-protocol` + `exynos-acpm-mbox` proves only PMIC/mailbox readiness; it does **not** prove whether firmware APM channels expect audio power/clock commands (e.g. from downstream ABOX/Calliope flows), nor does it test the pending `main` speaker stack (`PR #98` `cirrus,subsystem-id`, `PR #99` `abox_uaif2`/`sound`, `PR #100`/`#101` `p3s_cs35l40`) which is absent on running `v83`.
+  - Meanwhile §16 (`run-20261210T013346Z.log`) already measured that `HARX EL2` rejects AP-direct `HVC 0xC6000100` (`SET_S2MPU`, `idx=4` `"AUD"`) with `a0=0x702`, and `SYSREG_AUD` `bus_drcg_en`/`memclk` remain `0x0`.
+- **Best concrete next step & risk:** Keep BT A2DP (§19) and USB-C audio (§18) as the active zero-ABOX audio paths. For internal speakers (`#60`/`#68`), resolving the **HARX EL2 S2MPU gate (`0x702`)** (signed Calliope boot via `0xC6000110`/`0xC6000102` or EL2 bypass) must precede or accompany any next test kernel enabling `abox_uaif2`/`sound`/`p3s_cs35l40`; blindly forcing ABOX/ACPM/clock state changes without EL2/Calliope clearance risks bus hangs, SErrors, or watchdog resets.
+
 
 
 
