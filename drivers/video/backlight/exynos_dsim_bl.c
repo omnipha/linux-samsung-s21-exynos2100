@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Minimal MIPI-DSI DCS 0x51 (WRDISBV) brightness driver for Exynos 2100 DSIM0.
+ * Minimal MIPI-DSI DCS 0x51 (WRDISBV) & 0x28/0x29 (DISPOFF/DISPON) backlight
+ * driver for Exynos 2100 DSIM0.
  *
  * Assumes boot firmware and simpledrm have already initialized DSIM0, DECON0,
- * and the panel (Samsung s6e3had on p3s) in Command Mode. Only writes 11-bit
- * DBV via DCS Long Write (0x39: [0x51, MSB, LSB]) inside the inter-frame
- * blanking/StopState window with bounded waits and never modifies clocks,
- * PLL, DPHY, power domains, or panel regulators.
+ * and the panel (Samsung s6e3had on p3s) in Command Mode. Writes 11-bit DBV
+ * via DCS Long Write (0x39: [0x51, MSB, LSB]) and display-off/on via DCS Short
+ * Write (0x05: 0x28/0x29) inside the inter-frame blanking/StopState window
+ * with bounded waits and never sends DCS 0x10/0x11 sleep-in/out or modifies
+ * clocks, PLL, DPHY, power domains, or panel regulators.
  */
 
 #include <linux/backlight.h>
@@ -81,10 +83,11 @@ struct exynos_dsim_bl {
 	struct clk_bulk_data *clks;
 	int num_clks;
 	struct backlight_device *bd;
-	struct mutex lock;
+	struct mutex lock; /* serializes DSIM0 TX and blank/DBV state */
 	u32 min_dbv;
 	u32 max_dbv;
 	u32 current_dbv;
+	bool blanked;
 };
 
 static bool exynos_dsim_bl_hw_ready(struct exynos_dsim_bl *dsim_bl)
@@ -143,11 +146,11 @@ static int exynos_dsim_bl_wait_blanking(struct exynos_dsim_bl *dsim_bl)
 	return -ETIMEDOUT;
 }
 
-static int exynos_dsim_bl_send_dbv(struct exynos_dsim_bl *dsim_bl, u32 dbv)
+static int exynos_dsim_bl_send_pkt(struct exynos_dsim_bl *dsim_bl, u32 hdr,
+				   bool has_payload, u32 payload,
+				   const char *cmd_name)
 {
-	u32 esc, orig_esc, fifo, isrc, payload, hdr;
-	u8 msb = (dbv >> 8) & 0x07;
-	u8 lsb = dbv & 0xff;
+	u32 esc, orig_esc, fifo, isrc;
 	int ret;
 
 	if (!exynos_dsim_bl_hw_ready(dsim_bl))
@@ -156,7 +159,8 @@ static int exynos_dsim_bl_send_dbv(struct exynos_dsim_bl *dsim_bl, u32 dbv)
 	ret = exynos_dsim_bl_wait_blanking(dsim_bl);
 	if (ret) {
 		dev_warn_ratelimited(dsim_bl->dev,
-				     "timed out waiting for DSIM0 blanking window\n");
+				     "timed out waiting for DSIM0 blanking window (%s)\n",
+				     cmd_name);
 		return ret;
 	}
 
@@ -167,11 +171,9 @@ static int exynos_dsim_bl_send_dbv(struct exynos_dsim_bl *dsim_bl, u32 dbv)
 
 	writel(EXYNOS_DSIM_INTSRC_CMD_MASK, dsim_bl->regs + EXYNOS_DSIM_INTSRC);
 
-	payload = MIPI_DCS_SET_DISPLAY_BRIGHTNESS | ((u32)msb << 8) | ((u32)lsb << 16);
-	hdr = (3U << 8) | MIPI_DSI_DCS_LONG_WRITE;
-
 	writel(EXYNOS_DSIM_CMD_PKT_GO_EN, dsim_bl->regs + EXYNOS_DSIM_CMD_CONFIG);
-	writel(payload, dsim_bl->regs + EXYNOS_DSIM_PAYLOAD);
+	if (has_payload)
+		writel(payload, dsim_bl->regs + EXYNOS_DSIM_PAYLOAD);
 	writel(hdr, dsim_bl->regs + EXYNOS_DSIM_PKTHDR);
 	writel(0, dsim_bl->regs + EXYNOS_DSIM_CMD_CONFIG);
 
@@ -185,26 +187,49 @@ static int exynos_dsim_bl_send_dbv(struct exynos_dsim_bl *dsim_bl, u32 dbv)
 
 	if (ret) {
 		dev_warn_ratelimited(dsim_bl->dev,
-				     "DSIM0 FIFO drain timeout (FIFOCTRL=0x%08x INTSRC=0x%08x)\n",
-				     fifo, isrc);
+				     "DSIM0 FIFO drain timeout (%s, FIFOCTRL=0x%08x INTSRC=0x%08x)\n",
+				     cmd_name, fifo, isrc);
 		return ret;
 	}
 
 	if (isrc & (EXYNOS_DSIM_INTSRC_ABNORMAL_CMD | EXYNOS_DSIM_INTSRC_INVALID_SFR)) {
 		dev_warn_ratelimited(dsim_bl->dev,
-				     "DSIM0 DCS 0x51 error (INTSRC=0x%08x)\n", isrc);
+				     "DSIM0 %s error (INTSRC=0x%08x)\n",
+				     cmd_name, isrc);
 		return -EIO;
 	}
 
 	return 0;
 }
 
+static int exynos_dsim_bl_send_dbv(struct exynos_dsim_bl *dsim_bl, u32 dbv)
+{
+	u8 msb = (dbv >> 8) & 0x07;
+	u8 lsb = dbv & 0xff;
+	u32 payload = MIPI_DCS_SET_DISPLAY_BRIGHTNESS | ((u32)msb << 8) |
+		      ((u32)lsb << 16);
+	u32 hdr = (3U << 8) | MIPI_DSI_DCS_LONG_WRITE;
+
+	return exynos_dsim_bl_send_pkt(dsim_bl, hdr, true, payload, "DCS 0x51");
+}
+
+static int exynos_dsim_bl_send_dcs(struct exynos_dsim_bl *dsim_bl, u8 cmd)
+{
+	u32 hdr = ((u32)cmd << 8) | MIPI_DSI_DCS_SHORT_WRITE;
+	const char *cmd_name = cmd == MIPI_DCS_SET_DISPLAY_OFF ?
+			       "DCS 0x28" : "DCS 0x29";
+
+	return exynos_dsim_bl_send_pkt(dsim_bl, hdr, false, 0, cmd_name);
+}
+
 static int exynos_dsim_bl_update_status(struct backlight_device *bd)
 {
 	struct exynos_dsim_bl *dsim_bl = bl_get_data(bd);
 	int brightness = backlight_get_brightness(bd);
+	bool want_blank = backlight_is_blank(bd) || brightness <= 0;
 	u32 dbv;
-	int ret = 0;
+	int disp_ret = 0;
+	int dbv_ret;
 
 	mutex_lock(&dsim_bl->lock);
 
@@ -212,22 +237,33 @@ static int exynos_dsim_bl_update_status(struct backlight_device *bd)
 		goto out_unlock;
 
 	/*
-	 * Never power off the DDIC (sleep-in / display-off cannot be recovered
-	 * while simpledrm owns scanout); send DBV 0 (DCS 0x51 0x0000) on
-	 * blank/zero requests while keeping positive brightness floored at min_dbv.
+	 * Never put the DDIC into sleep-in (0x10); simpledrm scanout cannot
+	 * re-init the panel. Instead send DCS display-off (0x28) on blank entry
+	 * and display-on (0x29) on wake entry, keeping DBV (0x51) intact.
 	 */
-	if (backlight_is_blank(bd) || brightness <= 0)
+	if (want_blank && !dsim_bl->blanked) {
+		disp_ret = exynos_dsim_bl_send_dcs(dsim_bl, MIPI_DCS_SET_DISPLAY_OFF);
+		dsim_bl->blanked = true;
+	} else if (!want_blank && dsim_bl->blanked) {
+		disp_ret = exynos_dsim_bl_send_dcs(dsim_bl, MIPI_DCS_SET_DISPLAY_ON);
+		dsim_bl->blanked = false;
+	}
+
+	if (want_blank)
 		dbv = 0;
 	else
 		dbv = clamp_t(u32, brightness, dsim_bl->min_dbv, dsim_bl->max_dbv);
 
-	ret = exynos_dsim_bl_send_dbv(dsim_bl, dbv);
-	if (!ret)
+	dbv_ret = exynos_dsim_bl_send_dbv(dsim_bl, dbv);
+	if (!dbv_ret)
 		dsim_bl->current_dbv = dbv;
+
+	mutex_unlock(&dsim_bl->lock);
+	return dbv_ret ? dbv_ret : disp_ret;
 
 out_unlock:
 	mutex_unlock(&dsim_bl->lock);
-	return ret;
+	return 0;
 }
 
 static int exynos_dsim_bl_get_brightness(struct backlight_device *bd)
@@ -312,7 +348,7 @@ static int exynos_dsim_bl_probe(struct platform_device *pdev)
 		goto err_pm;
 	}
 
-	dev_info(dev, "Exynos DSIM0 DCS 0x51 backlight ready (dbv %u..%u, default %u, enable=%u)\n",
+	dev_info(dev, "Exynos DSIM0 DCS 0x51 + 0x28/0x29 backlight ready (dbv %u..%u, default %u, enable=%u)\n",
 		 dsim_bl->min_dbv, dsim_bl->max_dbv, def_level, enable);
 	return 0;
 
@@ -342,5 +378,5 @@ static struct platform_driver exynos_dsim_bl_driver = {
 };
 module_platform_driver(exynos_dsim_bl_driver);
 
-MODULE_DESCRIPTION("Minimal Exynos 2100 DSIM0 DCS 0x51 backlight driver");
+MODULE_DESCRIPTION("Minimal Exynos 2100 DSIM0 DCS 0x51/0x28/0x29 backlight driver");
 MODULE_LICENSE("GPL");
