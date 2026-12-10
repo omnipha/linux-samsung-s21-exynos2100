@@ -51,10 +51,12 @@ static int p3s_cs35l40_hw_params(struct snd_pcm_substream *substream,
 		}
 
 		if (i < ARRAY_SIZE(p3s_cs35l40_channel_map)) {
-			ret = snd_soc_dai_set_channel_map(
-				codec_dai, 0, NULL,
-				ARRAY_SIZE(p3s_cs35l40_channel_map[i]),
-				(unsigned int *)p3s_cs35l40_channel_map[i]);
+			unsigned int nslots =
+				ARRAY_SIZE(p3s_cs35l40_channel_map[i]);
+
+			ret = snd_soc_dai_set_channel_map(codec_dai, 0, NULL,
+							  nslots,
+							  p3s_cs35l40_channel_map[i]);
 			if (ret < 0) {
 				dev_err(codec_dai->dev,
 					"Failed to set channel map: %d\n", ret);
@@ -131,6 +133,13 @@ static int p3s_cs35l40_probe(struct platform_device *pdev)
 		goto err_put_cpus;
 	}
 
+	if (link->num_cpus != 1 || !link->num_codecs) {
+		dev_err(dev, "Invalid DAI link counts (cpus=%u codecs=%u)\n",
+			link->num_cpus, link->num_codecs);
+		ret = -EINVAL;
+		goto err_put_codecs;
+	}
+
 	snd_soc_dlc_use_cpu_as_platform(link->platforms, link->cpus);
 
 	link->name = "Speaker";
@@ -145,7 +154,7 @@ static int p3s_cs35l40_probe(struct platform_device *pdev)
 	cpu_np = NULL;
 	codec_np = NULL;
 
-	ret = devm_snd_soc_register_card(dev, card);
+	ret = snd_soc_register_card(card);
 	if (ret < 0) {
 		dev_err_probe(dev, ret, "Failed to register p3s ASoC card\n");
 		goto err_put_codecs;
@@ -169,6 +178,7 @@ static void p3s_cs35l40_remove(struct platform_device *pdev)
 	struct snd_soc_card *card = platform_get_drvdata(pdev);
 	struct snd_soc_dai_link *link = card->dai_link;
 
+	snd_soc_unregister_card(card);
 	snd_soc_of_put_dai_link_codecs(link);
 	snd_soc_of_put_dai_link_cpus(link);
 }

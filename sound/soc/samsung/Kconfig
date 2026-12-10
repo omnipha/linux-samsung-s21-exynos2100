@@ -154,7 +154,9 @@ config SND_SOC_SAMSUNG_P3S_CS35L40
 	select SND_SOC_CS35L41_I2C
 	help
 	  Say Y or M to build the ASoC machine driver for dual Cirrus Logic
-	  CS35L40 speaker amplifiers on Exynos 2100 (p3s). Requires a matching
-	  CPU DAI backend (ABOX UAIF2 / RDMA) to bind an ALSA card at runtime.
+	  CS35L40 speaker amplifiers on Exynos 2100 (p3s). It configures TDM
+	  channel mapping and DAI formats for the left and right amps over
+	  UAIF2 and requires a matching CPU DAI backend (ABOX UAIF2 / RDMA)
+	  to bind an ALSA card at runtime.
 
 endif #SND_SOC_SAMSUNG
