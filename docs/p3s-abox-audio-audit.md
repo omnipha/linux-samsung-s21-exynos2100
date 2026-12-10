@@ -415,6 +415,29 @@ Host-only rescue boot package generated in `/home/gregor/phone-second-life-data/
   - Overall `verify.sh` exited `1` (`374 passed, 11 failed`) strictly on the 11 BCM4389 WLAN firmware checks (`_fw_strict=1` triggered from main workspace gitignored `p3s-rescue/firmware/p3s/`, whereas `/tmp/p3s-v84-out` was built in clean throwaway `/tmp/p3s-v84-wt` without `firmware/p3s/`).
 - **Provenance & status distinction:** Updating `verify.sh` validates the current repository `sound/` tree only; it does **not** retroactively alter build provenance of the `6a6dd00f5` `v84-audio-scaffold` package. `v84-audio-scaffold` remains **`NOT-READY`** (and would also lack staged BCM4389 WLAN firmware unless built with `p3s-rescue/firmware/p3s/`), `HARX EL2` `SET_S2MPU(idx=4)` = `0x702` (§16) remains open, and `#60` / `#68` remain `OPEN`.
 
+## 27. Complete `v84b-audio-scaffold-fw` Package with Staged WLAN Firmware (Issue #60)
+
+- **Why `v84b` supersedes `v84`:** `v84-audio-scaffold` (`6a6dd00f5`) was built in a clean throwaway worktree without gitignored BCM4389 WLAN firmware, causing 11 `_fw_strict=1` failures in `verify.sh`. `v84b-audio-scaffold-fw` is built from clean `main` (`5084dccc5495648b15850ec11a7ca2c5b9383f48`) in a throwaway worktree with `P3S_WLAN_FW_DIR=/home/gregor/github_repos/linux-samsung-s21-exynos2100/p3s-rescue/firmware/p3s` (no blobs committed to Git; `v84-audio-scaffold` left untouched).
+- **Package location & verification (`/home/gregor/phone-second-life-data/mb011/images/v84b-audio-scaffold-fw/`):**
+  - `verify.sh /tmp/p3s-v84b-out`: **exit 0 (`385 passed, 0 failed`)** (`verify.log`).
+  - `test-simpledrm-panel.sh --outdir /tmp/p3s-v84b-out`: **`ALL_TESTS_PASSED (5)`** (`regression-test.log`).
+  - `avbtool verify_image`: **PASS**; `sha256sum -c SHA256SUMS`: **`boot.img: OK`**.
+- **Measured sizes & SHA-256 (`5084dccc5495648b15850ec11a7ca2c5b9383f48`):**
+  - `boot.img` (`67108864` B): `5e3dd938680774ad264a1c605187cc2d171d147acbc8f5d26389cb8e826c5931`
+  - `Image` (`24132096` B): `d8b05fc80d13adca6cc9d7c1d6beb9e29c5f9043435aafe9cd63ccd901224197`
+  - `exynos2100-p3s.dtb` (`33272` B, unpacked `BUILTIN_DTB` offset `0xd2a300`): `595772c3123058f37e5e1df9c78861ee5f10dab7377a47c744633710dc2772a0`
+  - `.config` (`133213` B): `eb68f1eea41acf1255baf3fb2c858f7f9167e073c6bed355bf9c35572e6e4b33`
+  - `initramfs.cpio.gz` (`8865277` B): `4d12126ce7ae9a0e6ea5441fab49c244be1c55c1078ef651f8591a11a6305d99`
+- **Unpacked `boot.img` DTB, firmware & `v83` delta (`dtb-unpack-proof.log`, `v83-diff.log`):**
+  - Unpacked embedded DTB: `/soc@0/audio-controller@18c50c20` (`samsung,exynos2100-abox-uaif`) = `disabled`, `/sound` (`samsung,exynos2100-p3s-audio`) = `disabled`, `cs35l40@40`/`@41` `cirrus,subsystem-id` = `samsung-p3s`, `/chosen/framebuffer panel` (`0x4d`) -> `/panel` `width-mm=71` / `height-mm=158`.
+  - Unpacked ramdisk `/lib/firmware/brcm/` matches local `p3s-rescue/firmware/p3s/`:
+    - `brcmfmac4389-pcie.bin`: `234e3abe763343689ca8026003b87c80565cca7d08be56850d723b34a60f7e71` (`MATCH=yes`)
+    - `brcmfmac4389-pcie.clm_blob`: `d52bc311084ebfbfaf45ee2d483bf9de43438f6ef89e2cb43afa7d9d2300ce4c` (`MATCH=yes`)
+    - `brcmfmac4389-pcie.txt`: `bb111969049ad8a4243cbac88d36748a645d6fea2ce813dd607cfbae1ffde071` (`MATCH=yes`)
+  - Ramdisk Cirrus/CS35 speaker blobs: `NONE`.
+  - Comparison vs unpacked `v83-panel-mm-fwdevlink/boot.img`: `262/262` ramdisk files identical (`only_in_v84b=0`, `only_in_v83=0`) and `20/20` `.ko` kernel module set identical (`same_set=True`); embedded DTB adds `cirrus,subsystem-id` and disabled `abox_uaif2`/`/sound` nodes.
+- **Status (`FLASH-REQUEST.txt`):** **`NOT-READY`** (supervisor decision pending; no functional audio gain until the EL2 `S2MPU` gate plan exists; running `v83` image SHA `f5c2452b5743bc1c7891e351b815d3f5501718873c4122d4de3ed714a1d762ce` remains fallback; `#60` and `#68` remain `OPEN`).
+
 
 
 
