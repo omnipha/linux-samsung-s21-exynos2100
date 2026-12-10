@@ -47,7 +47,12 @@ DRY_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --ko "${MOD_DIR}/p3s_abox_probe.
 [ ! -e "${TMPDIR_ROOT}/dry.log" ] || fail "dry-run should not execute or create run log"
 grep -q '^DRY_RUN_OK ' <<< "${DRY_OUT}" || fail "missing DRY_RUN_OK: ${DRY_OUT}"
 grep -q 'probe_s2mpu_rw=0' <<< "${DRY_OUT}" || fail "default must pass probe_s2mpu_rw=0"
+grep -q 'probe_el2_log=0' <<< "${DRY_OUT}" || fail "default must pass probe_el2_log=0"
 ok "default --dry-run passes SHA256SUMS without invoking SSH"
+
+DRY_EL2=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --probe-el2-log --ko "${MOD_DIR}/p3s_abox_probe.ko" rescue@10.0.0.2)
+grep -q 'probe_el2_log=1' <<< "${DRY_EL2}" || fail "--probe-el2-log dry-run must pass probe_el2_log=1"
+ok "--probe-el2-log --dry-run passes probe_el2_log=1 without invoking SSH"
 
 # 3. Fail-closed on SHA-256 mismatch before SSH
 BAD_DIR="${TMPDIR_ROOT}/bad-mod"
@@ -242,7 +247,7 @@ case "\${CMD}" in
 	cat > "${REAL_TMP}/remote/probe.ko"
 	;;
 *"bash -s -- "*)
-	PATH="${FAKEBIN}:\${PATH}" bash -s -- "${REAL_TMP}/remote/probe.ko" 0
+	PATH="${FAKEBIN}:\${PATH}" bash -s -- "${REAL_TMP}/remote/probe.ko" 0 0
 	;;
 *)
 	echo "unexpected remote command: \${CMD}" >&2

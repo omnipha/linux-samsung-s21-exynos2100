@@ -21,11 +21,18 @@
 #include <linux/pm_runtime.h>
 #include <linux/sizes.h>
 
-#define EXYNOS_HVC_SET_S2MPU		0xc6000100UL
-#define EXYNOS_HVC_GET_S2MPU_PD_BITMAP	0xc6000109UL
-#define EXYNOS_HVC_CHECK_STAGE2_ENABLE	0xc6000120UL
-#define EXYNOS_HVC_CHECK_S2MPU_ENABLE	0xc6000121UL
-#define EXYNOS_S2MPU_AUD_IDX		4UL
+#define EXYNOS_HVC_GET_HARX_INFO		0xc6000020UL
+#define EXYNOS_HVC_GET_EL2_LOG_BUF		0xc6000043UL
+#define EXYNOS_HVC_SET_S2MPU			0xc6000100UL
+#define EXYNOS_HVC_GET_S2MPU_PD_BITMAP		0xc6000109UL
+#define EXYNOS_HVC_CHECK_STAGE2_ENABLE		0xc6000120UL
+#define EXYNOS_HVC_CHECK_S2MPU_ENABLE		0xc6000121UL
+#define EXYNOS_HARX_INFO_VERSION		0UL
+#define EXYNOS_HARX_INFO_BASE			1UL
+#define EXYNOS_HARX_INFO_SIZE			2UL
+#define EXYNOS_HARX_INFO_RAM_LOG_BASE		3UL
+#define EXYNOS_HARX_INFO_RAM_LOG_SIZE		4UL
+#define EXYNOS_S2MPU_AUD_IDX			4UL
 #define EXYNOS_S2MPU_NO_ACCESS		0UL
 #define EXYNOS_S2MPU_READ_WRITE		3UL
 #define EXYNOS_S2MPU_GRANULE		SZ_32K
@@ -71,13 +78,99 @@ module_param(probe_s2mpu_rw, bool, 0444);
 MODULE_PARM_DESC(probe_s2mpu_rw,
 		 "Run reversible RW + NO_ACCESS grant check if NO_ACCESS succeeds (default 0)");
 
+static bool probe_el2_log;
+module_param(probe_el2_log, bool, 0444);
+MODULE_PARM_DESC(probe_el2_log,
+		 "Query read-only HVC 0xC6000043 EL2 log buffer into a temp page (default 0)");
+
+static bool p3s_pa_in_dram_zone(phys_addr_t pa, size_t size)
+{
+	return (pa >= 0x80000000ULL && pa + size <= 0x100000000ULL) ||
+	       (pa >= 0x880000000ULL && pa + size <= 0xc00000000ULL);
+}
+
+static void p3s_probe_harx_info(void)
+{
+	struct arm_smccc_res ver = {}, base = {}, sz = {}, lbase = {}, lsz = {};
+	struct page *log_page;
+	char *buf;
+	phys_addr_t pa;
+	unsigned int lines = 0;
+	size_t i = 0;
+
+	arm_smccc_hvc(EXYNOS_HVC_GET_HARX_INFO, EXYNOS_HARX_INFO_VERSION,
+		      0, 0, 0, 0, 0, 0, &ver);
+	arm_smccc_hvc(EXYNOS_HVC_GET_HARX_INFO, EXYNOS_HARX_INFO_BASE,
+		      0, 0, 0, 0, 0, 0, &base);
+	arm_smccc_hvc(EXYNOS_HVC_GET_HARX_INFO, EXYNOS_HARX_INFO_SIZE,
+		      0, 0, 0, 0, 0, 0, &sz);
+	arm_smccc_hvc(EXYNOS_HVC_GET_HARX_INFO, EXYNOS_HARX_INFO_RAM_LOG_BASE,
+		      0, 0, 0, 0, 0, 0, &lbase);
+	arm_smccc_hvc(EXYNOS_HVC_GET_HARX_INFO, EXYNOS_HARX_INFO_RAM_LOG_SIZE,
+		      0, 0, 0, 0, 0, 0, &lsz);
+
+	pr_info("hvc harx_info(0x%lx): ver=0x%lx base=0x%lx sz=0x%lx log_base=0x%lx log_sz=0x%lx\n",
+		EXYNOS_HVC_GET_HARX_INFO,
+		ver.a0, base.a0, sz.a0, lbase.a0, lsz.a0);
+
+	if (!probe_el2_log)
+		return;
+
+	log_page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+	if (!log_page) {
+		pr_info("hvc get_el2_log: alloc_page failed, skipped\n");
+		return;
+	}
+
+	pa = page_to_phys(log_page);
+	if (!p3s_pa_in_dram_zone(pa, PAGE_SIZE)) {
+		pr_info("hvc get_el2_log: pa=%pa outside DRAM zone, skipped\n",
+			&pa);
+		__free_page(log_page);
+		return;
+	}
+
+	arm_smccc_hvc(EXYNOS_HVC_GET_EL2_LOG_BUF, (unsigned long)pa,
+		      0, 0, 0, 0, 0, 0, &ver);
+	pr_info("hvc get_el2_log(0x%lx, pa=%pa): a0=0x%lx\n",
+		EXYNOS_HVC_GET_EL2_LOG_BUF, &pa, ver.a0);
+
+	if (ver.a0 == 0) {
+		buf = page_address(log_page);
+		buf[PAGE_SIZE - 1] = '\0';
+		while (i < PAGE_SIZE - 1 && buf[i] && lines < 24) {
+			char line[128];
+			size_t n = 0;
+
+			while (i < PAGE_SIZE - 1 && buf[i] && buf[i] != '\n') {
+				unsigned char c = buf[i++];
+
+				if (n + 1 < sizeof(line) && c >= 0x20 && c < 0x7f)
+					line[n++] = c;
+			}
+			if (buf[i] == '\n')
+				i++;
+			line[n] = '\0';
+			if (n > 0) {
+				pr_info("harx_log[%u]: %s\n", lines, line);
+				lines++;
+			}
+		}
+		if (!lines)
+			pr_info("harx_log: empty\n");
+	}
+
+	__free_page(log_page);
+}
+
 static void p3s_probe_hvc_queries(void)
 {
 	struct arm_smccc_res res = {};
 	struct page *scratch;
 	unsigned int order;
 	phys_addr_t pa = 0;
-	bool valid_dram;
+
+	p3s_probe_harx_info();
 
 	arm_smccc_hvc(EXYNOS_HVC_CHECK_STAGE2_ENABLE,
 		      0, 0, 0, 0, 0, 0, 0, &res);
@@ -110,12 +203,8 @@ static void p3s_probe_hvc_queries(void)
 	}
 
 	pa = page_to_phys(scratch);
-	valid_dram = IS_ALIGNED(pa, EXYNOS_S2MPU_GRANULE) &&
-		     ((pa >= 0x80000000ULL &&
-		       pa + EXYNOS_S2MPU_GRANULE <= 0x100000000ULL) ||
-		      (pa >= 0x880000000ULL &&
-		       pa + EXYNOS_S2MPU_GRANULE <= 0xc00000000ULL));
-	if (!valid_dram) {
+	if (!IS_ALIGNED(pa, EXYNOS_S2MPU_GRANULE) ||
+	    !p3s_pa_in_dram_zone(pa, EXYNOS_S2MPU_GRANULE)) {
 		pr_info("hvc set_s2mpu_noaccess: scratch pa=%pa outside S2MPU range, skipped\n",
 			&pa);
 		__free_pages(scratch, order);
@@ -317,8 +406,8 @@ static void p3s_probe_mmio(void)
 
 static int __init p3s_abox_probe_init(void)
 {
-	pr_info("start (probe_write=%u probe_s2mpu_rw=%u)\n",
-		probe_write, probe_s2mpu_rw);
+	pr_info("start (probe_write=%u probe_s2mpu_rw=%u probe_el2_log=%u)\n",
+		probe_write, probe_s2mpu_rw, probe_el2_log);
 
 	p3s_probe_hvc_queries();
 	p3s_probe_mmio();

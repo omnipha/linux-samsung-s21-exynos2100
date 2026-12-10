@@ -19,6 +19,7 @@
 #   --ko PATH            Path to p3s_abox_probe.ko
 #   --log FILE           Write captured execution log to FILE
 #   --probe-s2mpu-rw     Pass probe_s2mpu_rw=1 (reversible RW + NO_ACCESS grant)
+#   --probe-el2-log      Pass probe_el2_log=1 (read-only HVC 0xC6000043 EL2 log query)
 #   -h, --help           Show this help
 #
 # Exit codes:
@@ -39,6 +40,7 @@ KNOWN_HOSTS="${P3S_SSH_KNOWN_HOSTS:-}"
 SSH_CMD="${P3S_SSH_CMD:-ssh}"
 MODE="dry-run"
 PROBE_S2MPU_RW=0
+PROBE_EL2_LOG=0
 LOG_FILE=""
 
 usage() {
@@ -64,6 +66,7 @@ while [ $# -gt 0 ]; do
 	--ko)             require_arg $# "$1"; KO_PATH="$2"; shift 2 ;;
 	--log)            require_arg $# "$1"; LOG_FILE="$2"; shift 2 ;;
 	--probe-s2mpu-rw) PROBE_S2MPU_RW=1; shift ;;
+	--probe-el2-log)  PROBE_EL2_LOG=1; shift ;;
 	-h|--help)        usage; exit 0 ;;
 	--)               shift; break ;;
 	-*)               echo "ERROR: unknown argument: $1" >&2; exit 2 ;;
@@ -122,7 +125,7 @@ else
 	SSH_TARGET="${SSH_USER}@${TARGET_ARG}"
 fi
 
-INS_ARGS="probe_s2mpu_rw=${PROBE_S2MPU_RW}"
+INS_ARGS="probe_s2mpu_rw=${PROBE_S2MPU_RW} probe_el2_log=${PROBE_EL2_LOG}"
 
 if [ -z "${LOG_FILE}" ]; then
 	LOG_FILE="${KO_DIR}/run-$(date -u +%Y%m%dT%H%M%SZ).log"
@@ -173,11 +176,12 @@ if [ "${UPLOAD_RC}" -ne 0 ]; then
 fi
 
 set +e
-PROBE_OUT=$("${SSH_CMD}" "${SSH_OPTS[@]}" "${SSH_TARGET}" "bash -s -- '${REMOTE_KO}' '${PROBE_S2MPU_RW}'" 2>&1 <<'REMOTE_EOF'
+PROBE_OUT=$("${SSH_CMD}" "${SSH_OPTS[@]}" "${SSH_TARGET}" "bash -s -- '${REMOTE_KO}' '${PROBE_S2MPU_RW}' '${PROBE_EL2_LOG}'" 2>&1 <<'REMOTE_EOF'
 set -euo pipefail
 export PATH="${PATH}:/sbin:/usr/sbin"
 REMOTE_KO="$1"
 RW_PARAM="$2"
+EL2_LOG_PARAM="$3"
 STAGE="init"
 
 cleanup() {
@@ -212,11 +216,11 @@ STAGE="dmesg_before"
 DMESG_LINES_BEFORE=$(sudo -n dmesg | wc -l | tr -d '[:space:]')
 
 echo "META: kernel=${KERNEL_REL} boot_before=${BOOT_BEFORE} pstore_before=${PSTORE_BEFORE}"
-echo "CMD: sudo -n insmod ${REMOTE_KO} probe_s2mpu_rw=${RW_PARAM}"
+echo "CMD: sudo -n insmod ${REMOTE_KO} probe_s2mpu_rw=${RW_PARAM} probe_el2_log=${EL2_LOG_PARAM}"
 
 STAGE="insmod"
 set +e
-INS_MSG=$(sudo -n insmod "${REMOTE_KO}" "probe_s2mpu_rw=${RW_PARAM}" 2>&1)
+INS_MSG=$(sudo -n insmod "${REMOTE_KO}" "probe_s2mpu_rw=${RW_PARAM}" "probe_el2_log=${EL2_LOG_PARAM}" 2>&1)
 INS_RC=$?
 set -e
 

@@ -454,6 +454,61 @@ Host-only rescue boot package generated in `/home/gregor/phone-second-life-data/
   - `./p3s-rescue/scripts/test-packaged-bootimg-self.sh`: **`ALL_TESTS_PASSED (9)`** (`v84b` strict vs `v83`, `v84b` auto FDT search, `v83` `panel-only`, `v83` default strict fail at `dtb_audio_nodes`, wrong `--expected-dtb-offset` -> `dtb_offset`, tampered `boot.img` -> `sha256sums`, tampered `boot.img` + updated `SHA256SUMS` -> `avb_verify`, mismatched `dtb_sha256` -> `locate_embedded_dtb`, missing dir -> `preflight`).
   - Existing `v83` / `v84` / `v84b` package dirs remain unmodified; `v84b` remains **`NOT-READY`**, and `#60` / `#68` remain `OPEN`.
 
+## 29. EL2 Gate Analysis: `AUD` S2MPU (`0x702`) & Ranked Unblock Plan (Issue #60)
+
+Every claim below is labeled `[MEASURED]`, `[FROM-SOURCE (file:line)]`, or `[UNKNOWN]`. Repository-relative paths without a prefix refer to this tree; `vendor:` refers to local sibling `/home/gregor/github_repos/android_kernel_samsung_universal2100`.
+
+### 29.1 Semantics of `0x702`, Function ID & Caller
+
+- **Caller & HVC FID:**
+  - `[MEASURED]` `p3s_abox_probe` (`p3s-rescue/modules/p3s_abox_probe/p3s_abox_probe.c:26,192,214`, log `audio60-logs/abox-probe/run-20261210T013346Z.log:16-17`) invoked `arm_smccc_hvc(0xC6000100, idx=4, ...)` twice on `v83`:
+    - `(idx=4, pa=0x0, sz=0x0, ap=0)` -> returned `a0=0x702 a1=0x4 a2=0x0 a3=0x0`.
+    - `(idx=4, pa=0x000000090e050000, sz=0x8000, ap=0)` -> returned `a0=0x702 a1=0x4`.
+  - `[MEASURED]` Prior queries on the same `run-20261210T013346Z.log:13-15` confirmed Stage-2 is active (`0xC6000120` -> `a0=0x1`), `AUD` S2MPU hardware instance bit `26` is enabled (`0xC6000121` -> `a0=0x3bffffffffff`, `aud_bit26=1`), and S2MPU PD bitmap is `0xC6000109` -> `a0=0x18e1c00079ed5`.
+  - `[FROM-SOURCE]` `0xC6000100` is `HVC_FID_SET_S2MPU` (`HVC_FID_BASE + 0x100`, `vendor:include/soc/samsung/exynos-hvc.h:17,26`). Its wrapper `exynos_set_dev_stage2_ap(subsystem, base, size, ap)` (`vendor:drivers/soc/samsung/exynos-s2mpu.c:292-322`) maps DT `subsystem-names[4]` = `"AUD"` (`vendor:arch/arm64/boot/dts/exynos/exynos2100.dts:18442`, `instance-names[26]` = `"aud"` at `:18444`) into `x1=4`, with `x4` permissions `ATTR_NO_ACCESS=0..ATTR_RW=3` (`vendor:include/soc/samsung/exynos-s2mpu.h:62-67`).
+- **Provable vs. Unknown `0x702` Meaning:**
+  - `[UNKNOWN]` No open vendor kernel header defines `0x702`: `vendor:include/soc/samsung/exynos-s2mpu.h:24-47` defines only kernel errors `0x1..0x5`, `0xE12E0001`, S2MPUFD `0x600..0x601`, and `exynos-hvc.h:45-58` defines `0x2003` and `0xE12E0010`. The internal `HARX` symbol name for `0x702` resides solely inside closed EL2 firmware.
+  - `[MEASURED]` + `[FROM-SOURCE]` Because `(0, 0, 0)` and valid high-DRAM `32 KiB`-aligned `(0x90e050000, 0x8000, ATTR_NO_ACCESS)` (matching `drivers/net/wireless/broadcom/brcm80211/brcmfmac/s2mpu.c:32-42,84-90`) return identical `a0=0x702 a1=0x4`, `0x702` is proven **not** to be a bad-PA or granularity failure: `HARX` EL2 rejects AP-direct `HVC 0xC6000100` on `idx=4` (`"AUD"`). `[UNKNOWN]` Whether `a1=0x4` is explicitly set by HARX as the failing subsystem index or preserved from input `x1=4`.
+
+### 29.2 Ownership (`EL2` vs. `Kernel`) & Stock Samsung Kernel Differences
+
+- **Component Ownership:**
+  - `[FROM-SOURCE]` `HARX` EL2 owns the physical S2MPU Stage-2 tables and early memory (`s2mpu_table@c1800000` `8 MiB`, `el2_code@c1400000` `2 MiB`, `el2_earlymem@afe800000` `24 MiB`, all `no-map` in both `vendor:exynos2100.dts:9051-9055` and `arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:292-300,364-367`).
+  - `[FROM-SOURCE]` The kernel never writes S2MPU hardware registers directly; `vendor:drivers/soc/samsung/exynos-s2mpu.c` and `vendor:drivers/soc/samsung/exynos-el2.c` only issue `exynos_hvc()` calls and register kernel-allocated fault/crash/lv3 buffers.
+- **Two Distinct Subsystem Models in Stock Kernel:**
+  - `[FROM-SOURCE]` **AP-direct DMA subsystems (`PCIE_GEN2` `idx=7`, `"hsi2"`):** `vendor:drivers/pci/controller/dwc/pcie-exynos-host-v0.c:160,216` (mirrored by mainline `drivers/net/wireless/broadcom/brcm80211/brcmfmac/s2mpu.c:28,66-68`), `abox_pci.c:152,173`, and `modem_ctrl_s5100.c:1110` call `exynos_set_dev_stage2_ap()` (`HVC 0xC6000100`) directly per `32 KiB` granule.
+  - `[FROM-SOURCE]` **Firmware-authenticated subsystems (`AUD` `idx=4`):** Zero callers of `exynos_set_dev_stage2_ap("AUD", ...)` exist anywhere in `android_kernel_samsung_universal2100`. Stock `AUD` instead executes this ordered chain:
+    1. *Early EL2 init (`vendor:drivers/soc/samsung/exynos-el2.c:305-441`):* Registers crash buffer/callback (`0xC6000040`), dynamic 4 MiB + 256 KiB lv3 table buffers (`0xC6000041`, `0xC6000042`), `BAN_KERNEL_RO_REGION` (`0xC6000104`), `GET_S2MPU_PD_BITMAP` (`0xC6000109`), and `INIT_S2MPUFD` (`0xC6000601`). Mainline omits all of these.
+    2. *`pd_aud` S2MPU restore on power-on (`vendor:drivers/soc/samsung/cal-if/pmucal_local.c:54-60`, `vendor:drivers/soc/samsung/exynos-pd_el3.c:34-46`, `vendor:drivers/soc/samsung/exynos-s2mpu.c:522-540`):* Calls EL3 `SMC 0x82000410` (`need_smc=<0x18d10204>` in `vendor:exynos2100.dts:3003`), then passes returned `res.a1` to `exynos_pd_restore_s2mpu(res.a1)` -> **`HVC 0xC6000108`** (`HVC_FID_BACKUP_RESTORE_S2MPU`, `EXYNOS_PD_S2MPU_RESTORE=1`). Mainline `exynos_pd_tzpc_smc()` (`drivers/pmdomain/samsung/exynos-pm-domains.c:118-133`) executes `SMC 0x82000410` and saves `pd->tzpc_s2mpu_pd = res.a1`, but never calls `HVC 0xC6000108`.
+    3. *ABOX GIC, signed Calliope authentication & Stage-2 unlock (`vendor:sound/soc/samsung/abox/abox.c:3232-3254`, `abox_core.c:397-482,502-533`, `imgloader.c:167-227`):* `abox_enable()` runs `abox_gic_init_gic()` (`SMC_CMD_REG` SFR writes per `abox_gic.c:36-73`), then `imgloader_boot()` copies signed `calliope_sram.bin` (`83,968` B on local `mb011/firmware-staging/`, `samsung,fw-signed`, `samsung,fw-id=0` at `vendor:exynos2100.dts:11927-11934`) to ABOX SRAM `0x18e00000`, calls **`HVC 0xC6000110`** (`exynos_verify_subsystem_fw("AUD", 0, 0x18e00000, 83968, ALIGN(83968, SZ_64K)=0x20000)`), and then calls **`HVC 0xC6000102`** (`exynos_request_fw_stage2_ap("AUD")`). Only then does it stage `calliope_dram.bin` (`443,244` B -> `abox_rmem@88d800000` mapped via `sysmmu@18D50000`), `calliope_sram_2.bin` (`52,616` B), `calliope_dram_2.bin` (`2,523,768` B), and enable Calliope CA32.
+  - `[UNKNOWN]` From open sources alone, it is unknown whether `HARX` requires `HVC 0xC6000108` / `exynos-el2` init before `0xC6000110`/`0xC6000102` succeed, and whether `0xC6000102` opens `AUD` S2MPU only to firmware/carveout regions (`abox_rmem@88d800000`) or to arbitrary coherent DMA mapped via `sysmmu@18D50000` (`abox_dma.c:345,664`).
+
+### 29.3 Ranked Candidate Approaches (Max 3)
+
+1. **Rank 1 (Recommended prerequisite + spike): Authenticated Calliope Firmware Flow (`HVC 0xC6000110` + `0xC6000102` + `0xC6000108`) Prototyped via Ephemeral Out-of-Tree `.ko` Only**
+   - **Plan:** First run the extended read-only probe (`p3s_abox_probe` with `0xC6000020` `GET_HARX_INFO` and opt-in `probe_el2_log=1` `0xC6000043`) to confirm HARX version/log behavior without state writes. Next, in a separate explicitly approved ephemeral `.ko` (`boot.img` untouched, returning `-ENODEV`), test `pd_aud` S2MPU restore (`0xC6000108`), staging runtime `calliope_sram.bin` into guarded `0x18e00000` (never in Git), calling `0xC6000110` + `0xC6000102`, and logging any HARX log / `0xC6000100` change.
+   - **Boot/brick risk:** **Low boot-brick risk** while ephemeral `.ko` (`boot.img` untouched, reboot resets device); **Medium runtime hang/panic risk** on `insmod` if SRAM access with `sysreg_aud` `memclk=0` or missing `exynos-el2` buffers triggers an EL2 fault or bus hang; **High bootloop risk** if compiled into `boot.img` before `.ko` verification.
+   - **Host-checkable acceptance test:** Clean cross-build of `.ko` against `/tmp/p3s-v83-out/kbuild`, `checkpatch.pl` 0 errors, `aarch64-linux-gnu-objdump`/`vermagic` match (`7.3.0-p3s-rescue`), `test-abox-probe.sh` PASS, zero firmware blobs in Git (`git status` / `test-verify-sound-guard.sh`).
+
+2. **Rank 2 (Target production architecture, blocked on Rank 1): Minimal Mainline Calliope Loader + `sysmmu_aud` + Mainline ABOX CPU-DAI/RDMA**
+   - **Plan:** Add `samsung,sysmmu-v8` (`18d50000`) binding + `exynos_pd_restore_s2mpu` (`0xC6000108`) in `exynos-pm-domains.c` + minimal Calliope `request_firmware()` loader (`0xC6000110` + `0xC6000102`) + single `RDMA` + `UAIF2` DAI feeding `sound/soc/samsung/p3s_cs35l40.c`, keeping all proprietary Calliope/Cirrus blobs strictly runtime-only outside Git.
+   - **Boot/brick risk:** **Medium-High bootloop/hang risk** until Rank 1 validates every `pd_aud`/clock/`SMC`/`HVC` precondition in `.ko` runs (gated ABOX clocks or wrong Calliope IPC/SysMMU setup can stall SoC buses or trigger watchdog resets).
+   - **Host-checkable acceptance test:** `ARCH=arm64` kernel build (`Image` + `dtbs`), `dt_binding_check` / `CHECK_DTBS=y`, `verify.sh` + `test-packaged-bootimg.sh`, confirming zero firmware blobs packaged in Git or `initramfs` (`cirrus=NONE`).
+
+3. **Rank 3 (Rejected): Replace or Patch Closed `HARX` EL2 / Drop EL2 in Custom Bootloader**
+   - **Plan:** Modify/replace Samsung's signed EL2 `HARX` binary or bypass Stage-2 entirely via an alternative EL2 chain (`lk3rd` or binary-patched `sboot`/EL2).
+   - **Boot/brick risk:** **Critical / Hard-brick risk** — `HARX` has no open source, participates in Samsung bootloader/AVB trust (`stock-vbmeta-ap.img`), and touching non-`boot` partitions (`sboot`/`bl`/`vbmeta`/`recovery`/`dtbo`/`vendor_boot`) violates hard project safety rules and can break boot recovery.
+   - **Host-checkable acceptance test:** Out of scope (`N/A` — prohibited without open signed chain / explicit multi-partition recovery plan).
+
+### 29.4 Host-Built Read-Only HARX Probe Update (Not Run on Device)
+
+- Extended `p3s-rescue/modules/p3s_abox_probe/p3s_abox_probe.c` (kept strictly read-only by default, still returns `-ENODEV`, never in `boot.img`) with `p3s_probe_harx_info()`:
+  - Unconditionally issues 5 read-only register queries for `HVC 0xC6000020` (`HVC_FID_GET_HARX_INFO` types `0..4`: `version`, `harx_base`, `harx_size`, `ram_log_base`, `ram_log_size`).
+  - Adds opt-in `probe_el2_log=1` (default `0`, wired as `--probe-el2-log` in `p3s-rescue/scripts/p3s-abox-probe.sh`) to invoke read-only `HVC 0xC6000043` (`GET_EL2_LOG_BUF` with `arg2=0`, never `CLEAR=1`) into a zeroed `PAGE_SIZE` DRAM buffer.
+- **Host build & checks (NOT executed on `mb011`):**
+  - Cross-built `p3s_abox_probe.ko` against `/tmp/p3s-v83-out/kbuild` (`SHA256=8a93e396c40152081d75b274db4c1a273d2e0b2f4ce7212406d6e9cd0e02dc93`, staged in `audio60-logs/abox-probe/`); `scripts/checkpatch.pl` `0 errors, 0 warnings`; `p3s-abox-probe.sh --dry-run` `DRY_RUN_OK`; `test-abox-probe.sh` `ALL_TESTS_PASSED (8)`.
+  - DT nodes (`abox_uaif2`, `/sound`) stay **`disabled`**; `#60` and `#68` remain `OPEN`.
+
 
 
 
