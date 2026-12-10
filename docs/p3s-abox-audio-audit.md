@@ -354,6 +354,22 @@ Baseline state on `mb011` (`boot_id` `6b117458-22f5-4a56-aa6d-ecbbe43f1a08`, ker
 
 5. **`#68` status:** Issue `#68` stays open and blocked on the missing ABOX/UAIF2 CPU-DAI + DMA backend and HARX EL2 S2MPU gate (`0x702`), pending both an EL2/ABOX solution and a boot image integrating PRs `#98`–`#101`.
 
+## 23. Audio Playback Acceptance Wrapper (`p3s-audio-accept.sh`, #60)
+
+While `p3s-bt-audio-status.sh` (§19) and `p3s-usb-audio-status.sh` (§18) inspect readiness read-only, `p3s-rescue/scripts/p3s-audio-accept.sh` proves userspace playback when an external sink is connected:
+
+- **What `PASS` proves per path (not human audibility):**
+  - **Bluetooth A2DP (`--bt-test [MAC]`):** Connected A2DP Audio Sink peer (`0000110b`), active `a2dp-sink*` BlueZ PipeWire profile + `bluez_output.*` default sink, `pw-play` exit `0`, active `org.bluez.MediaTransport1` (`State == "active"`) during the 440 Hz tone, strictly positive `hci0` `TX bytes` growth, and zero TX error delta (`BT_A2DP_STATUS=PASS`).
+  - **USB-C Audio (`--usb-test`, or strict `--require-usb`):** ALSA card verified as USB audio via `/sys/class/sound/cardN/device/driver -> snd-usb-audio` or `/proc/asound/cardN/usbid` (non-USB cards never qualify), matched PipeWire `alsa_output.usb-*` default sink, `pw-play` exit `0`, open `hw_params` + `state: RUNNING`, and advancing `hw_ptr`/`appl_ptr` on `/proc/asound/cardN/pcm*p/sub0/status` during the tone (`USB_AUDIO_STATUS=PASS`).
+- **Exit codes & single-marker enforcement (`p3s_audio_accept_eval_markers`):**
+  - `0` = `PASS`, `1` = `FAIL` (playback/prereq failure, `--require-usb` with missing or non-USB card, SSH/remote error), `2` = CLI error, `3` = `MARKER_ERROR` (missing, truncated, malformed, or duplicate `BT_A2DP_STATUS=` / `USB_AUDIO_STATUS=` line), `10` = `PENDING_HARDWARE` (no connected A2DP sink or no attached USB DAC without `--require-usb`).
+- **Supervisor commands on `mb011`:**
+  - Read-only status checks (safe anytime): `./p3s-rescue/scripts/p3s-bt-audio-status.sh --run 192.168.178.155` and `./p3s-rescue/scripts/p3s-usb-audio-status.sh --run 192.168.178.155`
+  - Playback proof (run only when the corresponding sink is connected/attached; use WLAN IP when USB-C DAC occupies the port):
+    - BT A2DP: `./p3s-rescue/scripts/p3s-audio-accept.sh --host 192.168.178.155 --bt-test`
+    - USB-C DAC: `./p3s-rescue/scripts/p3s-audio-accept.sh --host 192.168.178.155 --require-usb`
+
+
 
 
 
