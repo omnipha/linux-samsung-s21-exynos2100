@@ -37,3 +37,21 @@
      1. Panel is **visibly black** (no gray glow) after idle blank and `KEY_POWER` blank, confirmed by the owner.
      2. Wake succeeds reliably across **20 blank/wake cycles after a `>10 min` blank** with `s2mps23-pwrkey` / touch IRQ counters, `dpms=On`, `bl_power=0`, `actual_brightness > 0`, `pstore` empty, and session usable.
      3. `#129` stays **OPEN** until the owner confirms.
+
+## 4. `v85-dcs2829` Boot Image Package (`BOOT-READY`)
+
+Built host-only from clean `main` `6f9293da4ccbdedf901034f4f0eda649bfc1352d` (PR `#131`) via throwaway worktree with `P3S_WLAN_FW_DIR` staged and packaged into `/home/gregor/phone-second-life-data/mb011/images/v85-dcs2829/` (Mode `700`/`600`, device untouched):
+
+- **Status (`FLASH-REQUEST.txt`):** `BOOT-READY` (boot partition only; never touch `recovery`, `vbmeta`, `dtbo`, or `vendor_boot`).
+- **Fallback:** `/home/gregor/phone-second-life-data/mb011/images/v83-panel-mm-fwdevlink/boot.img` (`sha256: f5c2452b5743bc1c7891e351b815d3f5501718873c4122d4de3ed714a1d762ce`; never use `v82` or `v63`/`v64`/`v65`/`v66`/`v69`/`v75`/`v76`/`v77`).
+- **Artifacts:**
+  - `boot.img` (`67108864` B): `20113ca3d93d4931e2ec62f92dbda0d01badcc37fd34cc57dea3c18ee24ad8bb`
+  - `Image` (`24132096` B): `f3b7f534c8777be6c899446272c714a04094108b649bbc1153c3e3ae27a63a3d`
+  - `exynos2100-p3s.dtb` (`33272` B): `595772c3123058f37e5e1df9c78861ee5f10dab7377a47c744633710dc2772a0`
+  - `initramfs.cpio.gz` (`8865122` B): `ae1b930cfdab7e3ee2124d023f99e3cbb76c2403f4fc05cc4cdf2b1b202b3097`
+  - `.config` (`133213` B): `eb68f1eea41acf1255baf3fb2c858f7f9167e073c6bed355bf9c35572e6e4b33`
+- **Host Verification & Unpacked Proof:**
+  - `p3s-rescue/scripts/verify.sh /tmp/p3s-v85-out`: **`385 passed, 0 failed`** (`exit 0`, `avbtool verify_image PASS`).
+  - `p3s-rescue/scripts/test-simpledrm-panel.sh --outdir /tmp/p3s-v85-out`: **`ALL_TESTS_PASSED (5)`**.
+  - `p3s-rescue/scripts/test-packaged-bootimg.sh --pkg-dir .../v85-dcs2829 --ref-dir .../v83-panel-mm-fwdevlink`: **`PKG_RESULT=PASS`** (`dtb_offset=0xd2a300`, `panel=71x158`, `uaif2=disabled`, `sound=disabled`, `subsys=samsung-p3s/samsung-p3s`, `BCM.samsung,p3s.hcd` + `brcmfmac4389-pcie.{bin,clm_blob,txt}` SHA-256 match local inputs, `262/262` ramdisk files and `20/20` `.ko` identical to `v83`, `cirrus=NONE`).
+  - Unpacked `Image` (`sha256: f3b7f534c8777be6c899446272c714a04094108b649bbc1153c3e3ae27a63a3d`) contains `"Exynos DSIM0 DCS 0x51 + 0x28/0x29 backlight ready (dbv %u..%u, default %u, enable=%u)"` and `vmlinux` `exynos_dsim_bl_update_status` disassembly emits `mov w1, #0x2805` and `mov w1, #0x2905` calls to `exynos_dsim_bl_send_pkt`.
