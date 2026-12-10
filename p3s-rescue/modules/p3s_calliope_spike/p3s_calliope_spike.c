@@ -48,7 +48,17 @@
 static bool do_pd_restore;
 module_param(do_pd_restore, bool, 0444);
 MODULE_PARM_DESC(do_pd_restore,
-		 "Opt-in step 1: HVC 0xC6000108 (RESTORE=1, pd, 0, 0) if post-SMC pd id is readable (default 0)");
+		 "Opt-in step 1: HVC 0xC6000108 (RESTORE=1, pd_id, 0, 0) when pd_id_set=1 (default 0)");
+
+static unsigned long pd_id;
+module_param(pd_id, ulong, 0444);
+MODULE_PARM_DESC(pd_id,
+		 "Explicit post-SMC pd id for step 1 (0xC6000108); used only with do_pd_restore=1 pd_id_set=1 (default 0)");
+
+static bool pd_id_set;
+module_param(pd_id_set, bool, 0444);
+MODULE_PARM_DESC(pd_id_set,
+		 "Opt-in gate enabling pd_id (including pd_id=0) for HVC 0xC6000108 when do_pd_restore=1 (default 0)");
 
 static bool do_sram_check;
 module_param(do_sram_check, bool, 0444);
@@ -340,6 +350,8 @@ static int __init p3s_calliope_spike_init(void)
 	struct platform_device *pdev = NULL;
 	struct p3s_spike_opts opts = {
 		.do_pd_restore = do_pd_restore,
+		.pd_id_set = pd_id_set,
+		.pd_id = pd_id,
 		.do_sram_check = do_sram_check,
 		.do_verify = do_verify,
 		.do_stage2 = do_stage2,
@@ -354,8 +366,9 @@ static int __init p3s_calliope_spike_init(void)
 	};
 	struct p3s_spike_result sres = {};
 
-	pr_info("start (do_pd_restore=%u do_sram_check=%u do_verify=%u do_stage2=%u)\n",
-		do_pd_restore, do_sram_check, do_verify, do_stage2);
+	pr_info("start (do_pd_restore=%u pd_id_set=%u pd_id=0x%lx do_sram_check=%u do_verify=%u do_stage2=%u)\n",
+		do_pd_restore, pd_id_set, pd_id, do_sram_check, do_verify,
+		do_stage2);
 	pr_info("plan: order=pd_restore(0x%lx)->sram_check(0x%lx/16B)->verify(0x%lx/%u->0x%lx)->stage2(0x%lx); returning -ENODEV\n",
 		EXYNOS_HVC_BACKUP_RESTORE_S2MPU, P3S_CALLIOPE_SRAM_BASE,
 		EXYNOS_HVC_VERIFY_SUBSYSTEM_FW, P3S_CALLIOPE_SRAM_SIZE,

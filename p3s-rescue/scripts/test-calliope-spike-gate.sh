@@ -331,6 +331,60 @@ static void test_vendor_hvc_arg_vectors(void)
 	printf("PASS: vendor HVC argument vectors and 64 KiB / 4-byte alignments verified\n");
 }
 
+static void test_pd_id_explicit_gate(void)
+{
+	struct p3s_spike_opts opts = { .do_pd_restore = true };
+	struct sim_ctx ctx = { .tzpc_rc = -2 };
+	struct p3s_spike_result res;
+
+	/* pd_id_set=0 skips with NOT_AVAILABLE and zero HVC calls */
+	p3s_spike_run(&opts, &sim_ops, &ctx, &res);
+	assert(ctx.calls_pd_restore_hvc == 0);
+	assert(res.pd_restore == P3S_STEP_SKIP_NOT_AVAILABLE);
+
+	/* pd_id_set=1, pd_id=0 invokes exactly one HVC 0xC6000108 with (1, 0, 0, 0) */
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.tzpc_rc = -2;
+	opts.pd_id_set = true;
+	opts.pd_id = 0UL;
+	{
+		struct p3s_spike_ops cap_ops = sim_ops;
+
+		cap_ops.hvc_pd_restore = rec_pd_hvc;
+		memset(capt_pd_args, 0xaa, sizeof(capt_pd_args));
+		p3s_spike_run(&opts, &cap_ops, &ctx, &res);
+		assert(res.pd_restore == P3S_STEP_OK);
+		assert(capt_pd_args[0] == 1UL);
+		assert(capt_pd_args[1] == 0UL);
+		assert(capt_pd_args[2] == 0UL);
+		assert(capt_pd_args[3] == 0UL);
+	}
+
+	/* Verify single call counter via sim_hvc_pd_restore and failure stops chain */
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.tzpc_rc = -2;
+	p3s_spike_run(&opts, &sim_ops, &ctx, &res);
+	assert(ctx.calls_pd_restore_hvc == 1);
+	assert(res.pd_restore == P3S_STEP_OK);
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.tzpc_rc = -2;
+	ctx.pd_restore_hvc_a0 = 0x2003UL;
+	opts.do_sram_check = true;
+	opts.do_verify = true;
+	opts.do_stage2 = true;
+	p3s_spike_run(&opts, &sim_ops, &ctx, &res);
+	assert(ctx.calls_pd_restore_hvc == 1);
+	assert(res.pd_restore == P3S_STEP_FAILED);
+	assert(res.sram_check == P3S_STEP_REFUSED);
+	assert(res.verify == P3S_STEP_REFUSED);
+	assert(res.stage2 == P3S_STEP_REFUSED);
+	assert(ctx.calls_sram_check == 0);
+	assert(ctx.calls_verify == 0);
+	assert(ctx.calls_stage2_hvc == 0);
+	printf("PASS: pd_id_set=0 skips; pd_id_set=1 pd_id=0 invokes (1,0,0,0) and failure stops chain\n");
+}
+
 static void test_earlier_step_failure_refuses_all_later_steps(void)
 {
 	struct p3s_spike_opts opts = {
@@ -375,6 +429,7 @@ int main(void)
 	test_full_ordered_success_and_not_available_pd();
 	test_earlier_step_failure_refuses_all_later_steps();
 	test_vendor_hvc_arg_vectors();
+	test_pd_id_explicit_gate();
 	printf("ALL_CALLIOPE_GATE_UNIT_TESTS_PASSED\n");
 	return 0;
 }
@@ -392,8 +447,9 @@ hdr = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
 code = re.sub(r"/\*.*?\*/", "", src + "\n" + hdr, flags=re.DOTALL)
 code = re.sub(r"//.*", "", code)
 
-for param in ("do_pd_restore", "do_sram_check", "do_verify", "do_stage2"):
+for param in ("do_pd_restore", "pd_id_set", "do_sram_check", "do_verify", "do_stage2"):
     assert re.search(rf"\bstatic\s+bool\s+{param}\s*;", code), f"{param} must default to false/0"
+assert re.search(r"\bstatic\s+unsigned\s+long\s+pd_id\s*;", code), "pd_id must default to 0"
 
 assert "return -ENODEV;" in code
 for forbidden in (
@@ -412,4 +468,4 @@ assert "SUBSYSTEM_FW_NUM_SHIFT" in src and "args_out[0] = EXYNOS_S2MPU_AUD_IDX;"
 print("PASS: kernel spike defaults all params to 0, matches vendor HVC arg order, returns -ENODEV, and omits SMC/SET_S2MPU/CLEAR/MMIO clock writes")
 PYEOF
 
-echo "ALL_TESTS_PASSED (8)"
+echo "ALL_TESTS_PASSED (9)"

@@ -21,7 +21,8 @@
 #   --known-hosts PATH   Custom known_hosts file for SSH verification
 #   --ko PATH            Path to p3s_calliope_spike.ko
 #   --log FILE           Write captured execution log to FILE
-#   --do-pd-restore      Pass do_pd_restore=1 (HVC 0xC6000108 if tzpc_s2mpu readable)
+#   --do-pd-restore      Pass do_pd_restore=1 (HVC 0xC6000108; skips NOT_AVAILABLE unless --pd-id N)
+#   --pd-id N            Pass pd_id_set=1 pd_id=N (numeric; requires --do-pd-restore; 0 allowed)
 #   --do-sram-check      Pass do_sram_check=1 (read-only first 16 bytes of 0x18e00000)
 #   --do-verify          Pass do_verify=1 (request_firmware calliope_sram.bin + HVC 0xC6000110)
 #   --do-stage2          Pass do_stage2=1 (HVC 0xC6000102; refused unless verify succeeds)
@@ -45,13 +46,15 @@ KNOWN_HOSTS="${P3S_SSH_KNOWN_HOSTS:-}"
 SSH_CMD="${P3S_SSH_CMD:-ssh}"
 MODE="dry-run"
 DO_PD_RESTORE=0
+PD_ID_SET=0
+PD_ID_VAL=""
 DO_SRAM_CHECK=0
 DO_VERIFY=0
 DO_STAGE2=0
 LOG_FILE=""
 
 usage() {
-	sed -n '2,32p' "$0"
+	sed -n '2,33p' "$0"
 }
 
 require_arg() {
@@ -73,6 +76,7 @@ while [ $# -gt 0 ]; do
 	--ko)             require_arg $# "$1"; KO_PATH="$2"; shift 2 ;;
 	--log)            require_arg $# "$1"; LOG_FILE="$2"; shift 2 ;;
 	--do-pd-restore)  DO_PD_RESTORE=1; shift ;;
+	--pd-id)          require_arg $# "$1"; PD_ID_SET=1; PD_ID_VAL="$2"; shift 2 ;;
 	--do-sram-check)  DO_SRAM_CHECK=1; shift ;;
 	--do-verify)      DO_VERIFY=1; shift ;;
 	--do-stage2)      DO_STAGE2=1; shift ;;
@@ -107,6 +111,17 @@ case "${SSH_PORT}" in
 	;;
 esac
 
+if [ "${PD_ID_SET}" -eq 1 ]; then
+	if [ "${DO_PD_RESTORE}" -ne 1 ]; then
+		echo "ERROR: --pd-id requires --do-pd-restore" >&2
+		exit 2
+	fi
+	if [[ ! "${PD_ID_VAL}" =~ ^([0-9]+|0[xX][0-9a-fA-F]+)$ ]]; then
+		echo "ERROR: invalid numeric --pd-id: ${PD_ID_VAL}" >&2
+		exit 2
+	fi
+fi
+
 if [ ! -f "${KO_PATH}" ] || [ ! -r "${KO_PATH}" ] || [ ! -s "${KO_PATH}" ]; then
 	echo "ERROR: unreadable or missing kernel module: ${KO_PATH}" >&2
 	exit 1
@@ -137,6 +152,9 @@ fi
 INS_PARAM_LIST=()
 if [ "${DO_PD_RESTORE}" -eq 1 ]; then
 	INS_PARAM_LIST+=("do_pd_restore=1")
+	if [ "${PD_ID_SET}" -eq 1 ]; then
+		INS_PARAM_LIST+=("pd_id_set=1" "pd_id=${PD_ID_VAL}")
+	fi
 fi
 if [ "${DO_SRAM_CHECK}" -eq 1 ]; then
 	INS_PARAM_LIST+=("do_sram_check=1")

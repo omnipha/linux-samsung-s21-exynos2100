@@ -62,6 +62,8 @@ ok "default --dry-run passes SHA256SUMS with 0 module params and zero SSH"
 # 2. --dry-run arg matrix verifies option -> param mapping cleanly
 for spec in \
 	"--do-pd-restore|do_pd_restore=1|params=1" \
+	"--do-pd-restore --pd-id 0|do_pd_restore=1 pd_id_set=1 pd_id=0|params=3" \
+	"--do-pd-restore --pd-id 42|do_pd_restore=1 pd_id_set=1 pd_id=42|params=3" \
 	"--do-sram-check|do_sram_check=1|params=1" \
 	"--do-verify|do_verify=1|params=1" \
 	"--do-stage2|do_stage2=1|params=1" \
@@ -72,7 +74,20 @@ for spec in \
 	grep -q "${exp_args}" <<< "${OUT}" || fail "missing '${exp_args}' for flags '${flags}': ${OUT}"
 	grep -q "${exp_cnt}" <<< "${OUT}" || fail "missing '${exp_cnt}' for flags '${flags}': ${OUT}"
 done
-ok "--dry-run arg matrix covers individual and combined --do-* options"
+ok "--dry-run arg matrix covers individual, --pd-id N, and combined --do-* options"
+
+# 2b. Reject invalid --pd-id flag combinations and non-numeric values
+for bad_args in \
+	"--pd-id 0" \
+	"--do-pd-restore --pd-id abc" \
+	"--do-pd-restore --pd-id -1" \
+	"--do-pd-restore --pd-id"; do
+	BAD_PD_RC=0
+	# shellcheck disable=SC2086
+	P3S_SSH_CMD="${NO_SSH}" "${TARGET}" ${bad_args} --ko "${MOD_DIR}/p3s_calliope_spike.ko" 2>/dev/null || BAD_PD_RC=$?
+	[ "${BAD_PD_RC}" -eq 2 ] || fail "expected exit 2 for invalid pd-id args '${bad_args}', got ${BAD_PD_RC}"
+done
+ok "invalid --pd-id usage (missing --do-pd-restore, non-numeric, negative, missing arg) rejected with exit 2"
 
 # 3. SHA256SUMS mismatch fails closed before SSH
 printf 'corrupted\n' > "${MOD_DIR}/bad.ko"
@@ -142,6 +157,10 @@ insmod)
 	stage2_alone)
 		echo "[  200.000011] p3s_calliope_spike: step stage2: REFUSED (verify did not succeed in this insmod)" >> "${REAL_TMP}/dmesg.buf"
 		echo "[  200.000012] p3s_calliope_spike: summary pd_restore=not_requested sram_check=not_requested verify=not_requested stage2=refused failed_step=none" >> "${REAL_TMP}/dmesg.buf"
+		;;
+	pd_id_zero)
+		echo "[  200.000010] p3s_calliope_spike: step pd_restore: fid=0xc6000108 arg1=0x1 arg2=0x0 arg3=0x0 arg4=0x0 a0=0x0 a1=0x0 a2=0x0 a3=0x0" >> "${REAL_TMP}/dmesg.buf"
+		echo "[  200.000012] p3s_calliope_spike: summary pd_restore=ok sram_check=not_requested verify=not_requested stage2=not_requested failed_step=none" >> "${REAL_TMP}/dmesg.buf"
 		;;
 	earlier_fail)
 		echo "[  200.000010] p3s_calliope_spike: step sram_check: FAILED guard check at 0x18e00000" >> "${REAL_TMP}/dmesg.buf"
@@ -244,6 +263,16 @@ EF_LOG="${TMPDIR_ROOT}/logs/earlier-fail.log"
 EF_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" MOCK_CASE=earlier_fail "${TARGET}" --run --do-pd-restore --do-sram-check --do-verify --ko "${MOD_DIR}/p3s_calliope_spike.ko" --log "${EF_LOG}" rescue@10.0.0.2)
 grep -q 'SPIKE_SUMMARY: .*sram_check=failed verify=refused stage2=refused failed_step=sram_check' <<< "${EF_OUT}" || fail "expected earlier failure refusal summary: ${EF_OUT}"
 ok "earlier step failure refuses later steps in wrapper summary"
+
+# 7b. --run --do-pd-restore --pd-id 0 forwards pd_id_set=1 pd_id=0 and records pd_restore=ok
+: > "${REAL_TMP}/insmod_args.log"
+PD_LOG="${TMPDIR_ROOT}/logs/pd-id-zero.log"
+PD_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" MOCK_CASE=pd_id_zero "${TARGET}" --run --do-pd-restore --pd-id 0 --ko "${MOD_DIR}/p3s_calliope_spike.ko" --log "${PD_LOG}" rescue@10.0.0.2)
+grep -q '^SPIKE_PASS ' <<< "${PD_OUT}" || fail "expected SPIKE_PASS for --pd-id 0: ${PD_OUT}"
+grep -qx 'INSMOD_ARGS:do_pd_restore=1 pd_id_set=1 pd_id=0' "${REAL_TMP}/insmod_args.log" || fail "unexpected insmod args for --pd-id 0: $(cat "${REAL_TMP}/insmod_args.log")"
+grep -q 'fid=0xc6000108 arg1=0x1 arg2=0x0 arg3=0x0 arg4=0x0' "${PD_LOG}" || fail "missing 0xC6000108 (1,0,0,0) log"
+grep -q 'SPIKE_SUMMARY: .*pd_restore=ok ' <<< "${PD_OUT}" || fail "expected pd_restore=ok: ${PD_OUT}"
+ok "--run --do-pd-restore --pd-id 0 forwards pd_id_set=1 pd_id=0 to insmod"
 
 # 8. Fail-closed negative controls: missing summary, rc=0 insmod, ring wrap, boot_id drift
 for neg in \

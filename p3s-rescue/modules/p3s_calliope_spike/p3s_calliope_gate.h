@@ -41,6 +41,8 @@ enum p3s_spike_step_status {
 
 struct p3s_spike_opts {
 	bool do_pd_restore;
+	bool pd_id_set;
+	unsigned long pd_id;
 	bool do_sram_check;
 	bool do_verify;
 	bool do_stage2;
@@ -114,12 +116,20 @@ static inline void p3s_spike_run(const struct p3s_spike_opts *opts,
 
 	if (opts->do_pd_restore) {
 		unsigned long tzpc = 0;
+		int pd_rc = -1;
 
-		if (!ops->read_pd_tzpc || ops->read_pd_tzpc(ctx, &tzpc) != 0) {
+		if (opts->pd_id_set) {
+			tzpc = opts->pd_id;
+			pd_rc = 0;
+		} else if (ops->read_pd_tzpc) {
+			pd_rc = ops->read_pd_tzpc(ctx, &tzpc);
+		}
+
+		if (pd_rc != 0) {
 			res->pd_restore = P3S_STEP_SKIP_NOT_AVAILABLE;
 			if (ops->log_line)
 				ops->log_line(ctx, "pd_restore",
-					      "NOT_AVAILABLE (no readable pd_aud tzpc_s2mpu; skip HVC 0xC6000108, no SMC)");
+					      "NOT_AVAILABLE (pd_id_set=0 and no readable pd_aud post-SMC pd; skip HVC 0xC6000108, no SMC)");
 		} else {
 			args[0] = EXYNOS_PD_S2MPU_RESTORE;
 			args[1] = tzpc;
