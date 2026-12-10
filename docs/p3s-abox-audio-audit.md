@@ -406,6 +406,16 @@ Host-only rescue boot package generated in `/home/gregor/phone-second-life-data/
   - Across `f7fccf8235eed..6a6dd00f5`, `drivers/of/property.c` (`parse_panel()` `fw_devlink` fix) and `p3s_rescue_defconfig` are unchanged; only PRs `#98`–`#101` (DT bindings, `cirrus,subsystem-id`, disabled `abox_uaif2`/`/sound`, `p3s_cs35l40` skeleton, `p3s_audio_speaker.config`), docs, `p3s_abox_probe`, and `p3s-rescue` scripts/systemd units differ.
 - **Flash recommendation:** `FLASH-REQUEST.txt` is marked **`NOT-READY: supervisor decision pending; no functional gain for the phone until EL2 gate plan exists`** (fallback remains `v83` SHA `f5c2452b5743bc1c7891e351b815d3f5501718873c4122d4de3ed714a1d762ce`; never `v82`).
 
+## 26. Hardened `verify.sh` `sound/` Subtree Guard (`6a6dd00f5` Baseline, #60)
+
+- **Approved baseline rationale:** `git diff 2f5a02e60 6a6dd00f58fc018bb26d437c7fbfb5b4fb603947 -- sound/` differs strictly by PRs `#100`/`#101` (`sound/soc/samsung/{Kconfig,Makefile,p3s_cs35l40.c}`), and `6a6dd00f5:sound` equals current `main:sound` (Git tree SHA `d3e4d96f3897fd28182a50ca1d57f49455583ebd`). `p3s-rescue/scripts/verify.sh` replaces the stale `2f5a02e60` check with `p3s_check_sound_tree()` pinned to full commit `6a6dd00f58fc018bb26d437c7fbfb5b4fb603947` and tree `d3e4d96f3897fd28182a50ca1d57f49455583ebd`, checking missing/mismatched reference commit, `git diff --cached` (staged changes), `git diff` (working-tree edits), and `git ls-files --others --exclude-standard -- sound/` (untracked files).
+- **Guard test evidence (`audio60-logs/verify-sound-guard-scripts.log`, exit `0`):** `bash -n` rc `0`, `test-verify-sound-guard.sh` `6/6` PASS (exact approved source passes; unrelated edits outside `sound/` pass; unstaged edits, staged index-only edits, untracked files in `sound/`, and unavailable/mismatched refs all fail), alongside `test-simpledrm-panel.sh` (`3/3`), `test-panel-accept.sh` (`6/6`), `test-audio-accept.sh` (`9/9`), `test-usb-audio-status.sh` (`10/10`), `test-bt-audio-status.sh` (`12/12`), `test-amp-status.sh` (`8/8`), `test-acpm-audio-status.sh` (`10/10`), `test-abox-probe.sh` (`7/7`).
+- **Verification on existing `/tmp/p3s-v84-out` (`audio60-logs/v84-verify-post-fix.log`):**
+  - The `sound/` subtree guard and `test-verify-sound-guard.sh` both **PASS** (`sound/ subtree matches approved #100/#101 baseline (6a6dd00f5, tree d3e4d96f3897)`).
+  - Overall `verify.sh` exited `1` (`374 passed, 11 failed`) strictly on the 11 BCM4389 WLAN firmware checks (`_fw_strict=1` triggered from main workspace gitignored `p3s-rescue/firmware/p3s/`, whereas `/tmp/p3s-v84-out` was built in clean throwaway `/tmp/p3s-v84-wt` without `firmware/p3s/`).
+- **Provenance & status distinction:** Updating `verify.sh` validates the current repository `sound/` tree only; it does **not** retroactively alter build provenance of the `6a6dd00f5` `v84-audio-scaffold` package. `v84-audio-scaffold` remains **`NOT-READY`** (and would also lack staged BCM4389 WLAN firmware unless built with `p3s-rescue/firmware/p3s/`), `HARX EL2` `SET_S2MPU(idx=4)` = `0x702` (§16) remains open, and `#60` / `#68` remain `OPEN`.
+
+
 
 
 
