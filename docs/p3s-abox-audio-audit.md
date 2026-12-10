@@ -268,6 +268,7 @@ Supervisor execution (`p3s-rescue/scripts/p3s-abox-probe.sh --run 192.168.178.15
 Supervisor read-only SSH inspection on `mb011` (`v83`, uptime `8 h`, automated wrapper `p3s-rescue/scripts/p3s-amp-status.sh`):
 
 - **Measured facts:** `i2c-3` (`11f10000.i2c`, `usi@11f100c0` = `HSI2C_19`) exposes DT nodes `cs35l40@40` / `@41` (`3-0040` and `3-0041`, `name=cs35l40`), both **bound** to `/sys/bus/i2c/drivers/cs35l41`; `dmesg` logs `"Cirrus Logic CS35L41 (35a40), Revision: A0"` for both at `~0.4–0.55 s` boot alongside `"cs35l41 3-0041: Subsystem ID not found"` (PR `#98` DT `cirrus,subsystem-id` is in `main` `3b6fe0966` but not yet in running `v83`). No `i2c-tools`/`i2cdetect` is installed in the rootfs.
+- **Wrapper contract (`p3s-rescue/scripts/p3s-amp-status.sh`, `--dry-run` default, `--run` read-only):** emits `AMP_RESULT=PASS` only when the remote `verify` stage (`p3s_amp_classify_facts`) confirms both `3-0040` and `3-0041` bound to `cs35l41`; the host enforces a single valid terminal `AMP_RESULT=` marker (`AMP_PASS` exit `0`, missing/malformed/duplicate or unbound -> `AMP_FAIL` exit `1`).
 - **What this proves:** Both CS35L40 speaker amplifiers are powered, alive on `HSI2C_19`, and identified (`REVID A0`) completely independently of ABOX.
 - **What this does not prove & narrowed blocker:** `/proc/asound/cards` remains empty (no PCM/I2S playback path yet); the sole missing piece for internal speaker audio is the `ABOX`/`UAIF2` I2S backend (`HARX EL2` rejects AP-direct `SET_S2MPU` for `AUD` with `0x702` per §16, and `SYSREG_AUD`/`CMU_AUD` internal audio clocks remain gated on `v83`).
 
@@ -277,11 +278,12 @@ While internal speaker playback awaits ABOX/EL2 unblocking, USB-C audio (`CONFIG
 
 - **Wrapper checks (`p3s-rescue/scripts/p3s-usb-audio-status.sh`, `--dry-run` default, `--run` read-only over SSH):**
   - Verifies `snd-usb-audio` driver (`/sys/bus/usb/drivers/snd-usb-audio`) and `CONFIG_SND_USB_AUDIO` (`/proc/config.gz` + `dmesg`).
-  - Collects `lsusb` (tolerating absence if `usbutils` is not installed), `max77705-typec` bind + `/sys/class/typec/port0/{data_role,power_role}` + USB role switch, `/proc/asound/cards`, and UID `1000` (`rescue`) PipeWire/WirePlumber `@DEFAULT_AUDIO_SINK@` (read-only, never starting services and tolerating absence).
+  - Collects USB Audio Class (`bInterfaceClass=01`) interfaces in `/sys/bus/usb/devices/*/bInterfaceClass`, `lsusb` (tolerating absence if `usbutils` is not installed), `max77705-typec` bind + `/sys/class/typec/port0/{data_role,power_role}` + USB role switch, `/proc/asound/cards` cross-checked against `/sys/class/sound/cardN/device/driver`, and UID `1000` (`rescue`) PipeWire/WirePlumber `@DEFAULT_AUDIO_SINK@` (read-only, never starting services and tolerating absence).
+  - Enforces single-token remote terminal marker validation (`exactly one` valid `USB_AUDIO_RESULT=(READY|NO_HW|FAIL)`).
 - **Status semantics:**
-  - **`USB_AUDIO_READY` (exit `0`):** Kernel USB audio stack is present and at least one ALSA soundcard appears in `/proc/asound/cards`.
-  - **`USB_AUDIO_NO_HW` (exit `0`):** Kernel `snd-usb-audio` and Type-C reporting are healthy, but no USB-C DAC / ALSA soundcard is currently attached (`PENDING_HARDWARE`).
-  - **`USB_AUDIO_FAIL` (exit `1`):** SSH error, remote stage failure (`stage=<name>`), or `snd-usb-audio` absent in kernel.
+  - **`USB_AUDIO_READY` (exit `0`):** Kernel USB audio stack is present and at least one ALSA soundcard in `/proc/asound/cards` is verified via `/sys/class/sound/cardN/device/driver` to be backed by `snd-usb-audio` (non-USB ALSA cards never imply `READY`).
+  - **`USB_AUDIO_NO_HW` (exit `0`):** Kernel `snd-usb-audio` and Type-C reporting are healthy, and no USB audio device (`bInterfaceClass=01`) or `snd-usb-audio` ALSA card is attached (`no_usb_audio_device` or `non_usb_card_only`).
+  - **`USB_AUDIO_FAIL` (exit `1`):** SSH error, remote stage failure (`stage=<name>`), missing/malformed/duplicate remote marker (`stage=result_marker`), `snd-usb-audio` absent in kernel (`stage=snd_usb_audio`), or a USB audio class device attached on USB with no usable `snd-usb-audio` ALSA card (`stage=alsa_cards reason=usb_audio_device_without_card`).
 
 ## 19. Bluetooth A2DP Verification Wrapper (`p3s-bt-audio-status.sh`, #60)
 

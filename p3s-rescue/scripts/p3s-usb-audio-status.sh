@@ -21,12 +21,58 @@
 #   -h, --help           Show this help
 #
 # Exit codes:
-#   0 = DRY_RUN_OK, USB_AUDIO_READY (ALSA USB card present), or
-#       USB_AUDIO_NO_HW (snd-usb-audio ready, no USB DAC attached)
-#   1 = SSH error, remote stage failure, or snd-usb-audio missing (USB_AUDIO_FAIL)
+#   0 = DRY_RUN_OK, USB_AUDIO_READY (ALSA card backed by snd-usb-audio), or
+#       USB_AUDIO_NO_HW (snd-usb-audio ready, no USB audio device attached)
+#   1 = SSH error, stage failure, snd-usb-audio missing, USB audio device without
+#       usable ALSA card, or invalid remote result marker (USB_AUDIO_FAIL)
 #   2 = invalid CLI usage
 
 set -euo pipefail
+
+# Pure classifier shared identically between the remote execution stream (via
+# `declare -f`) and host-only classifier unit tests (`P3S_USB_SOURCE_ONLY=1`).
+p3s_usb_classify_facts() {
+	local drv_present="${1:-no}"
+	local cfg_val="${2:-unknown}"
+	local usb_cards="${3:-}"
+	local non_usb_cards="${4:-}"
+	local usb_audio_ifaces="${5:-}"
+	local pw_default_name="${6:-none}"
+
+	usb_cards="${usb_cards//,/ }"
+	non_usb_cards="${non_usb_cards//,/ }"
+	usb_audio_ifaces="${usb_audio_ifaces//,/ }"
+	usb_cards=$(printf '%s\n' "${usb_cards}" | awk '{$1=$1;print}')
+	non_usb_cards=$(printf '%s\n' "${non_usb_cards}" | awk '{$1=$1;print}')
+	usb_audio_ifaces=$(printf '%s\n' "${usb_audio_ifaces}" | awk '{$1=$1;print}')
+
+	if [ "${drv_present}" != "yes" ] && [ "${cfg_val}" != "y" ]; then
+		echo "USB_AUDIO_RESULT=FAIL stage=snd_usb_audio reason=snd_usb_audio_unsupported driver=${drv_present} config=${cfg_val}"
+		return 0
+	fi
+
+	if [ -n "${usb_cards}" ]; then
+		echo "USB_AUDIO_RESULT=READY reason=usb_alsa_card_matched evidence=proc_asound_cards+sysfs_snd_usb_audio_driver usb_cards=${usb_cards// /,} sink=${pw_default_name:-none}"
+		return 0
+	fi
+
+	if [ -n "${usb_audio_ifaces}" ]; then
+		echo "USB_AUDIO_RESULT=FAIL stage=alsa_cards reason=usb_audio_device_without_card ifaces=${usb_audio_ifaces// /,} non_usb_cards=${non_usb_cards// /,} sink=${pw_default_name:-none}"
+		return 0
+	fi
+
+	if [ -n "${non_usb_cards}" ]; then
+		echo "USB_AUDIO_RESULT=NO_HW reason=non_usb_card_only non_usb_cards=${non_usb_cards// /,} sink=${pw_default_name:-none}"
+		return 0
+	fi
+
+	echo "USB_AUDIO_RESULT=NO_HW reason=no_usb_audio_device cards=none sink=${pw_default_name:-none}"
+	return 0
+}
+
+if [ "${P3S_USB_SOURCE_ONLY:-0}" = "1" ]; then
+	return 0 2>/dev/null || exit 0
+fi
 
 DEFAULT_LOG_DIR="/home/gregor/phone-second-life-data/mb011/build/audio60-logs/usb-audio"
 LOG_DIR="${P3S_USB_AUDIO_LOG_DIR:-${DEFAULT_LOG_DIR}}"
@@ -41,7 +87,7 @@ MODE="dry-run"
 LOG_FILE=""
 
 usage() {
-	sed -n '2,28p' "$0"
+	sed -n '2,29p' "$0"
 }
 
 require_arg() {
@@ -103,7 +149,7 @@ if [ -z "${LOG_FILE}" ]; then
 fi
 
 if [ "${MODE}" = "dry-run" ]; then
-	echo "PLAN: read-only SSH check on ${SSH_TARGET} (snd-usb-audio driver/config, lsusb, max77705-typec roles, /proc/asound/cards, UID 1000 PipeWire/WirePlumber default sink)"
+	echo "PLAN: read-only SSH check on ${SSH_TARGET} (snd-usb-audio driver/config, USB class 01 interfaces, lsusb, max77705-typec roles, /proc/asound/cards + /sys/class/sound/cardN/device/driver, UID 1000 PipeWire/WirePlumber default sink)"
 	echo "PLAN: write log to ${LOG_FILE}"
 	echo "DRY_RUN_OK target=${SSH_TARGET}"
 	exit 0
@@ -124,9 +170,10 @@ fi
 
 mkdir -p "$(dirname -- "${LOG_FILE}")"
 
-set +e
-USB_OUT=$("${SSH_CMD}" "${SSH_OPTS[@]}" "${SSH_TARGET}" "bash -s" 2>&1 <<'REMOTE_EOF'
-set -euo pipefail
+REMOTE_PAYLOAD=$(
+	printf 'set -euo pipefail\n'
+	declare -f p3s_usb_classify_facts
+	cat <<'REMOTE_EOF'
 export PATH="${PATH}:/sbin:/usr/sbin"
 STAGE="init"
 
@@ -182,6 +229,20 @@ else
 fi
 echo "=== LSUSB_END ==="
 
+USB_AUDIO_IFACES=""
+for cls in /sys/bus/usb/devices/*/bInterfaceClass; do
+	if [ -r "${cls}" ]; then
+		CLS_VAL=$({ cat "${cls}" 2>/dev/null || true; } | tr -d '[:space:]')
+		if [ "${CLS_VAL}" = "01" ]; then
+			IF_DIR=$(dirname "${cls}")
+			IF_NAME=$(basename "${IF_DIR}")
+			USB_AUDIO_IFACES="${USB_AUDIO_IFACES} ${IF_NAME}"
+		fi
+	fi
+done
+USB_AUDIO_IFACES="${USB_AUDIO_IFACES# }"
+echo "USB_AUDIO_BUS_IFACES: ${USB_AUDIO_IFACES:-none}"
+
 STAGE="typec"
 TYPEC_DRV="unbound"
 if [ -L /sys/bus/i2c/devices/1-0066/driver ]; then
@@ -204,7 +265,27 @@ else
 	echo "(absent)"
 fi
 echo "=== ASOUND_CARDS_END ==="
-ACTIVE_CARDS=$(printf '%s\n' "${CARDS_OUT}" | awk '/^[[:space:]]*[0-9]+[[:space:]]+\[/{print $1}' | paste -sd, - || true)
+
+ACTIVE_CARDS=$(printf '%s\n' "${CARDS_OUT}" | awk '/^[[:space:]]*[0-9]+[[:space:]]+\[/{print $1}' | awk '!seen[$0]++')
+USB_CARDS=""
+NON_USB_CARDS=""
+for cnum in ${ACTIVE_CARDS}; do
+	CARD_DRV="unknown"
+	if [ -L "/sys/class/sound/card${cnum}/device/driver" ]; then
+		CARD_DRV_PATH=$(readlink -f "/sys/class/sound/card${cnum}/device/driver" 2>/dev/null || true)
+		if [ -n "${CARD_DRV_PATH}" ]; then
+			CARD_DRV=$(basename "${CARD_DRV_PATH}")
+		fi
+	fi
+	if [ "${CARD_DRV}" = "snd-usb-audio" ]; then
+		USB_CARDS="${USB_CARDS} card${cnum}"
+	else
+		NON_USB_CARDS="${NON_USB_CARDS} card${cnum}:${CARD_DRV}"
+	fi
+done
+USB_CARDS="${USB_CARDS# }"
+NON_USB_CARDS="${NON_USB_CARDS# }"
+echo "ASOUND_USB_EVIDENCE: usb_cards=${USB_CARDS:-none} non_usb_cards=${NON_USB_CARDS:-none}"
 
 STAGE="pipewire"
 PW_SINK="absent"
@@ -230,19 +311,19 @@ if [ -S /run/user/1000/pipewire-0 ] && command -v wpctl >/dev/null 2>&1; then
 fi
 echo "PW_DEFAULT_SINK: ${PW_SINK}"
 
-STAGE="verify"
-if [ "${DRV_PRESENT}" != "yes" ] && [ "${CFG_VAL}" != "y" ]; then
-	echo "USB_AUDIO_ERR stage=${STAGE} rc=1: snd-usb-audio missing (driver=${DRV_PRESENT} config=${CFG_VAL})"
-	exit 1
-fi
-
-if [ -n "${ACTIVE_CARDS}" ]; then
-	echo "USB_AUDIO_RESULT=READY cards=${ACTIVE_CARDS} sink=${PW_DEFAULT_NAME}"
-else
-	echo "USB_AUDIO_RESULT=NO_HW cards=none sink=${PW_DEFAULT_NAME}"
-fi
+STAGE="classify"
+p3s_usb_classify_facts \
+	"${DRV_PRESENT}" \
+	"${CFG_VAL}" \
+	"${USB_CARDS}" \
+	"${NON_USB_CARDS}" \
+	"${USB_AUDIO_IFACES}" \
+	"${PW_DEFAULT_NAME}"
 REMOTE_EOF
 )
+
+set +e
+USB_OUT=$("${SSH_CMD}" "${SSH_OPTS[@]}" "${SSH_TARGET}" "bash -s" 2>&1 <<< "${REMOTE_PAYLOAD}")
 REMOTE_RC=$?
 set -e
 
@@ -263,11 +344,49 @@ if [ "${REMOTE_RC}" -ne 0 ]; then
 	exit 1
 fi
 
-RESULT_KIND=$(sed -n 's/^USB_AUDIO_RESULT=\([^ ]*\).*/\1/p' "${LOG_FILE}" | tail -n 1)
-if [ "${RESULT_KIND}" = "READY" ]; then
-	echo "USB_AUDIO_READY log=${LOG_FILE}"
-	exit 0
+MARKER_COUNT=$(grep -c '^USB_AUDIO_RESULT=' <<< "${USB_OUT}" || true)
+if [ "${MARKER_COUNT}" -eq 0 ]; then
+	echo "USB_AUDIO_ERR stage=result_marker reason=missing_marker" >> "${LOG_FILE}"
+	echo "USB_AUDIO_FAIL stage=result_marker reason=missing_marker log=${LOG_FILE}" >&2
+	exit 1
+fi
+if [ "${MARKER_COUNT}" -gt 1 ]; then
+	echo "USB_AUDIO_ERR stage=result_marker reason=duplicate_marker count=${MARKER_COUNT}" >> "${LOG_FILE}"
+	echo "USB_AUDIO_FAIL stage=result_marker reason=duplicate_marker count=${MARKER_COUNT} log=${LOG_FILE}" >&2
+	exit 1
 fi
 
-echo "USB_AUDIO_NO_HW log=${LOG_FILE}"
-exit 0
+RESULT_LINE=$(grep '^USB_AUDIO_RESULT=' <<< "${USB_OUT}")
+if ! [[ "${RESULT_LINE}" =~ ^USB_AUDIO_RESULT=(READY|NO_HW|FAIL)([[:space:]].*)?$ ]]; then
+	echo "USB_AUDIO_ERR stage=result_marker reason=malformed_marker line=${RESULT_LINE}" >> "${LOG_FILE}"
+	echo "USB_AUDIO_FAIL stage=result_marker reason=malformed_marker log=${LOG_FILE}" >&2
+	exit 1
+fi
+RESULT_KIND="${BASH_REMATCH[1]}"
+RESULT_STAGE=$(sed -n 's/.*[[:space:]]stage=\([^ ]*\).*/\1/p' <<< "${RESULT_LINE}" || true)
+RESULT_REASON=$(sed -n 's/.*[[:space:]]reason=\([^ ]*\).*/\1/p' <<< "${RESULT_LINE}" || true)
+
+case "${RESULT_KIND}" in
+READY)
+	if [ -z "${RESULT_REASON}" ] || ! grep -q ' evidence=' <<< "${RESULT_LINE}" || ! grep -q ' usb_cards=card' <<< "${RESULT_LINE}"; then
+		echo "USB_AUDIO_ERR stage=result_marker reason=malformed_ready_marker line=${RESULT_LINE}" >> "${LOG_FILE}"
+		echo "USB_AUDIO_FAIL stage=result_marker reason=malformed_ready_marker log=${LOG_FILE}" >&2
+		exit 1
+	fi
+	echo "USB_AUDIO_READY reason=${RESULT_REASON} log=${LOG_FILE}"
+	exit 0
+	;;
+NO_HW)
+	if [ -z "${RESULT_REASON}" ]; then
+		echo "USB_AUDIO_ERR stage=result_marker reason=malformed_no_hw_marker line=${RESULT_LINE}" >> "${LOG_FILE}"
+		echo "USB_AUDIO_FAIL stage=result_marker reason=malformed_no_hw_marker log=${LOG_FILE}" >&2
+		exit 1
+	fi
+	echo "USB_AUDIO_NO_HW reason=${RESULT_REASON} log=${LOG_FILE}"
+	exit 0
+	;;
+FAIL)
+	echo "USB_AUDIO_FAIL stage=${RESULT_STAGE:-classify} reason=${RESULT_REASON:-failed} log=${LOG_FILE}" >&2
+	exit 1
+	;;
+esac
