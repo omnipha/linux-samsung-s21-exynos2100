@@ -328,6 +328,33 @@ Supervisor execution (`p3s-rescue/scripts/p3s-acpm-audio-status.sh --run 192.168
   - Meanwhile §16 (`run-20261210T013346Z.log`) already measured that `HARX EL2` rejects AP-direct `HVC 0xC6000100` (`SET_S2MPU`, `idx=4` `"AUD"`) with `a0=0x702`, and `SYSREG_AUD` `bus_drcg_en`/`memclk` remain `0x0`.
 - **Best concrete next step & risk:** Keep BT A2DP (§19) and USB-C audio (§18) as the active zero-ABOX audio paths. For internal speakers (`#60`/`#68`), resolving the **HARX EL2 S2MPU gate (`0x702`)** (signed Calliope boot via `0xC6000110`/`0xC6000102` or EL2 bypass) must precede or accompany any next test kernel enabling `abox_uaif2`/`sound`/`p3s_cs35l40`; blindly forcing ABOX/ACPM/clock state changes without EL2/Calliope clearance risks bus hangs, SErrors, or watchdog resets.
 
+## 22. Speaker-Path Decision Record (`v83` Measured Baseline, #60 / #68)
+
+Baseline state on `mb011` (`boot_id` `6b117458-22f5-4a56-aa6d-ecbbe43f1a08`, kernel `7.3.0-p3s-rescue` `v83`, rootfs `omnipha-debs-v16`, uptime `~9h22`):
+
+1. **What is already proven on running `v83` (read-only logs):**
+   - **Speaker amps (§17, `audio60-logs/amp-status/run-20261210T023837Z.log`):** Both `cs35l40@40` (`3-0040`) and `cs35l40@41` (`3-0041`) are bound to `cs35l41` (`cs35l41_i2c_probe()`, `cs35l41_component_probe()`), with readable regmap (`0x00035a40`, `0x000000a0` / `REVID A0`) and expected `"Subsystem ID not found"` (`device_property_read_string(cs35l41->dev, "cirrus,subsystem-id", ...)` in `sound/soc/codecs/cs35l41.c`); `/proc/asound/cards` reports `--- no soundcards ---`.
+   - **ACPM mailbox & protocol (§20–§21, `audio60-logs/acpm-audio-status/run-20261210T025834Z.log`):** Single valid marker `ACPM_AUDIO_NO_HW reason=audio_nodes_disabled fw=1 acpm_cfg=y pd_aud=okay cmu_aud=okay cs35l40=okay subsys_id=no abox_uaif2=absent sound=absent snd_cfg=unset`. `exynos_mbox_probe()` (`drivers/mailbox/exynos-mailbox.c`) binds `15900000.mailbox` (`exynos-acpm-mbox`) and `acpm_probe()`/`acpm_channels_init()` (`drivers/firmware/samsung/exynos-acpm.c`) bind `firmware:power-management` (`exynos-acpm-protocol`) with `s2mps2x-acpm-regulator` children (`exynos_acpm_driver_ops`: `.dvfs`, `.pmic`, `.tmu`). No audio-specific ACPM request path exists in-tree (`acpm_exynos2100.acpm_clk_dev_name == NULL`; `exynos_pd_tzpc_smc()` handles `pd_aud` via EL3 SMC; `exynos2100_cmu_probe()`/`exynos2100_enable_qch()` handle `cmu_aud`; `sound/soc/samsung/p3s_cs35l40.c` does not call ACPM).
+   - **EL2 S2MPU rejection & ABOX/UAIF2 clock state (§16, `audio60-logs/abox-probe/run-20261210T013346Z.log`):** `p3s_probe_hvc_queries()` (`p3s-rescue/modules/p3s_abox_probe/p3s_abox_probe.c`) proved Stage-2 ON (`0xC6000120=0x1`), AUD S2MPU enabled (`0xC6000121` `aud_bit26=1`), and `HVC 0xC6000100` (`SET_S2MPU`, `idx=4`) rejected with `a0=0x702 a1=0x4`. Under `p3s_check_aud_power_guards()` (`pd_aud` `cfg=sts=0x1`), `p3s_probe_mmio()` observed `cmu_aud` SFR gates `0x00300000` (`mux_uaif2=0x0`, `div_uaif2=0x7`, `qch_aclk/bclk2=0x003f0002`), `sysreg_aud` `bus_drcg_en=0x0`/`memclk=0x0`, and static `abox[0x18c50000]=0x41424f58`, `uaif2[0x18c50c20]=0x01880010` readouts with zero PCM/DMA activity.
+   - **USB-C audio & BT A2DP (§18–§19, `audio60-logs/usb-audio/run-20261210T023836Z.log`, `audio60-logs/bt-audio/run-20261210T022848Z.log`):** Both host-ready stacks report `NO_HW` cleanly with no attached sink (`USB_AUDIO_NO_HW reason=no_usb_audio_device` with `snd-usb-audio` + `max77705-typec`; `BT_AUDIO_NO_HW reason=no_connected_a2dp_sink` with `hci0` + `bluetoothd` + `rfkill` unblocked + PipeWire `libspa-bluez5.so`).
+
+2. **What merged `main` (PRs `#98`–`#101`) adds over `v83` — and why it still cannot play speaker audio:**
+   - Merged `main` adds `cirrus,subsystem-id = "samsung-p3s";` (`arch/arm64/boot/dts/exynos/exynos2100-p3s.dts`, `#98`), DT schemas plus `abox_uaif2` (`0x18c50c20` in `exynos2100.dtsi`) and `/sound` (`exynos2100-p3s.dts`) both marked **`status = "disabled"`** (`#99`), the machine driver `p3s_cs35l40_probe()`/`p3s_cs35l40_hw_params()`/`p3s_cs35l40_remove()` (`sound/soc/samsung/p3s_cs35l40.c`, `#100`/`#101`), and `arch/arm64/configs/p3s_audio_speaker.config`.
+   - Even if compiled and booted, `main` cannot produce speaker sound: `abox_uaif2` and `/sound` stay disabled, no mainline ABOX CPU-DAI/RDMA PCM driver exists in-tree, `/lib/firmware/cirrus/` DSP tuning files are absent from rootfs, and **HARX EL2 still rejects `SET_S2MPU(idx=4)` with `0x702`**, preventing `AUD` DMA into DRAM.
+
+3. **Ordered blockers before any speaker playback attempt:**
+   1. **HARX EL2 S2MPU gate (`0x702`) / Calliope authentication (`0xC6000110`/`0xC6000102` or EL2 bypass):** *Risk:* un-permitted `AUD`/`sysmmu_aud` DMA or unauthenticated firmware/EL2 calls can trigger bus hangs, SErrors, or watchdog resets. *Needs new boot image / EL2 plan:* **Yes.**
+   2. **Mainline ABOX CPU-DAI + RDMA PCM DMA + `SYSREG_AUD`/`CMU_AUD` clock-rate enablement (`0x18c50c20`, `0x18c51000+`, `0x18c10000`, `0x18c00000`):** *Risk:* unguarded MMIO reads/writes with `pd_aud` off or un-ungated clocks cause bus hangs and watchdog resets. *Needs new boot image:* **Yes.**
+   3. **Kernel/DT rollout of PRs `#98`–`#101` + enabling `abox_uaif2` and `/sound` (`p3s_audio_speaker.config`):** *Risk:* incomplete DAI dependencies defer/fail card probe; touching amp reset/regulator rails (`gpb1`/`vdd_ldo2`) risks hardware regressions. *Needs new boot image:* **Yes.**
+   4. **Runtime CS35L41/40 DSP firmware & tuning in `/lib/firmware/cirrus/` (`cs35l41-dsp1-spk-prot-samsung-p3s-cs35l40-{bot,rcv}.{wmfw,bin}` via `wm_adsp_request_firmware_files()`):** *Risk:* missing/invalid tuning disables speaker protection (thermal/excursion distortion risk). *Needs new boot image:* **No** (userspace staging outside Git).
+
+4. **Decision:**
+   - Halt further host-side probes, loadable modules, register/clock/power/mailbox writes, or kernel changes for internal speakers on `v83` until both (a) a reviewed plan clears the **HARX EL2 / S2MPU gate (`0x702`)** (with ABOX CPU-DAI/DMA), and (b) a new boot image is built carrying **PRs `#98`–`#101`**.
+   - **Usable audio paths today:** **Bluetooth A2DP** (`p3s-rescue/scripts/p3s-bt-audio-status.sh`) and **USB-C audio** (`p3s-rescue/scripts/p3s-usb-audio-status.sh`) remain the safe, active audio paths requiring zero ABOX/EL2 support.
+
+5. **`#68` status:** Issue `#68` stays open and blocked on the missing ABOX/UAIF2 CPU-DAI + DMA backend and HARX EL2 S2MPU gate (`0x702`), pending both an EL2/ABOX solution and a boot image integrating PRs `#98`–`#101`.
+
+
 
 
 
