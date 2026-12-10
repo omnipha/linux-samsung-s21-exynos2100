@@ -31,13 +31,18 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 typedef int32_t s32;
 typedef int64_t s64;
+typedef uint64_t phys_addr_t;
+typedef long ssize_t;
+typedef long long loff_t;
 EOF
 
 cat > "${INC_DIR}/linux/kernel.h" <<'EOF'
 #pragma once
 #include <linux/types.h>
+#include <string.h>
 #define BIT(nr) (1UL << (nr))
 #define GENMASK(h, l) (((~0UL) - (1UL << (l)) + 1) & (~0UL >> (64 - 1 - (h))))
+#define ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
 #define clamp_t(type, val, lo, hi) \
 	((type)(val) < (type)(lo) ? (type)(lo) : \
 	 ((type)(val) > (type)(hi) ? (type)(hi) : (type)(val)))
@@ -48,6 +53,28 @@ cat > "${INC_DIR}/linux/kernel.h" <<'EOF'
 #ifndef __init
 #define __init
 #endif
+#ifndef __user
+#define __user
+#endif
+static inline u64 div_u64(u64 dividend, u32 divisor)
+{
+	return dividend / divisor;
+}
+static inline unsigned int hweight32(u32 w)
+{
+	return (unsigned int)__builtin_popcount(w);
+}
+static inline size_t strscpy(char *dst, const char *src, size_t size)
+{
+	size_t i;
+
+	if (!size)
+		return 0;
+	for (i = 0; i + 1 < size && src[i]; i++)
+		dst[i] = src[i];
+	dst[i] = '\0';
+	return i;
+}
 EOF
 
 cat > "${INC_DIR}/linux/err.h" <<'EOF'
@@ -72,6 +99,7 @@ cat > "${INC_DIR}/linux/ktime.h" <<'EOF'
 typedef s64 ktime_t;
 ktime_t mock_ktime_get(void);
 #define ktime_get() mock_ktime_get()
+static inline s64 ktime_to_ns(ktime_t kt) { return kt; }
 static inline ktime_t ktime_add_ms(ktime_t kt, u64 msec) { return kt + (s64)msec * 1000000LL; }
 static inline bool ktime_before(ktime_t a, ktime_t b) { return a < b; }
 EOF
@@ -83,6 +111,10 @@ static inline void usleep_range(unsigned long min, unsigned long max)
 {
 	(void)max;
 	mock_advance_ns((long)min * 1000L);
+}
+static inline void msleep(unsigned int msecs)
+{
+	mock_advance_ns((long)msecs * 1000000L);
 }
 EOF
 
@@ -148,6 +180,114 @@ static inline int of_property_read_u32(const struct device_node *np, const char 
 	(void)np; (void)p; (void)out;
 	return -1;
 }
+static inline int of_property_read_u32_array(const struct device_node *np, const char *p, u32 *out, size_t sz)
+{
+	(void)np; (void)p; (void)out; (void)sz;
+	return -1;
+}
+static inline struct device_node *of_find_compatible_node(struct device_node *from, const char *type, const char *compat)
+{
+	(void)from; (void)type; (void)compat;
+	return NULL;
+}
+static inline void of_node_put(struct device_node *np) { (void)np; }
+EOF
+
+cat > "${INC_DIR}/linux/of_address.h" <<'EOF'
+#pragma once
+#include <linux/of.h>
+EOF
+
+cat > "${INC_DIR}/linux/kstrtox.h" <<'EOF'
+#pragma once
+EOF
+
+cat > "${INC_DIR}/linux/seq_file.h" <<'EOF'
+#pragma once
+#include <linux/types.h>
+struct seq_file { void *private; };
+struct inode { void *i_private; };
+struct file { struct inode f_inode; };
+static inline void seq_printf(struct seq_file *m, const char *fmt, ...)
+{
+	(void)m; (void)fmt;
+}
+static inline void seq_puts(struct seq_file *m, const char *s)
+{
+	(void)m; (void)s;
+}
+static inline void seq_putc(struct seq_file *m, char c)
+{
+	(void)m; (void)c;
+}
+static inline struct inode *file_inode(struct file *f) { return &f->f_inode; }
+static inline int single_open(struct file *f, int (*show)(struct seq_file *, void *), void *data)
+{
+	(void)f; (void)show; (void)data;
+	return 0;
+}
+static inline ssize_t seq_read(struct file *f, char *b, size_t c, loff_t *p)
+{
+	(void)f; (void)b; (void)c; (void)p;
+	return 0;
+}
+static inline loff_t seq_lseek(struct file *f, loff_t o, int w)
+{
+	(void)f; (void)o; (void)w;
+	return 0;
+}
+static inline int single_release(struct inode *i, struct file *f)
+{
+	(void)i; (void)f;
+	return 0;
+}
+EOF
+
+cat > "${INC_DIR}/linux/debugfs.h" <<'EOF'
+#pragma once
+#include <linux/seq_file.h>
+struct dentry { int dummy; };
+struct file_operations {
+	void *owner;
+	int (*open)(struct inode *, struct file *);
+	ssize_t (*read)(struct file *, char *, size_t, loff_t *);
+	ssize_t (*write)(struct file *, const char *, size_t, loff_t *);
+	loff_t (*llseek)(struct file *, loff_t, int);
+	int (*release)(struct inode *, struct file *);
+};
+#define THIS_MODULE NULL
+#define DEFINE_SHOW_ATTRIBUTE(name) \
+	static int name##_open(struct inode *inode, struct file *file) \
+	{ \
+		return single_open(file, name##_show, inode->i_private); \
+	} \
+	static const struct file_operations name##_fops = { \
+		.open = name##_open, \
+		.read = seq_read, \
+	}
+static inline struct dentry *debugfs_create_dir(const char *name, struct dentry *parent)
+{
+	(void)name; (void)parent;
+	return NULL;
+}
+static inline struct dentry *debugfs_create_file(const char *name, unsigned short mode,
+						 struct dentry *parent, void *data,
+						 const struct file_operations *fops)
+{
+	(void)name; (void)mode; (void)parent; (void)data; (void)fops;
+	return NULL;
+}
+static inline void debugfs_remove_recursive(struct dentry *d) { (void)d; }
+EOF
+
+cat > "${INC_DIR}/linux/uaccess.h" <<'EOF'
+#pragma once
+#include <string.h>
+static inline unsigned long copy_from_user(void *to, const void *from, unsigned long n)
+{
+	memcpy(to, from, n);
+	return 0;
+}
 EOF
 
 cat > "${INC_DIR}/linux/clk.h" <<'EOF'
@@ -182,8 +322,10 @@ struct platform_driver {
 #define module_platform_driver(drv) \
 	static const void *const __attribute__((unused)) _used_##drv = &(drv)
 static inline void platform_set_drvdata(struct platform_device *pdev, void *data) { pdev->dev.drvdata = data; }
+static inline void *platform_get_drvdata(const struct platform_device *pdev) { return pdev->dev.drvdata; }
 static inline void *devm_kzalloc(struct device *dev, size_t size, int gfp) { (void)dev; (void)size; (void)gfp; return NULL; }
 static inline void *devm_platform_ioremap_resource(struct platform_device *pdev, unsigned int idx) { (void)pdev; (void)idx; return NULL; }
+static inline void *devm_ioremap(struct device *dev, phys_addr_t offset, unsigned long size) { (void)dev; (void)offset; (void)size; return NULL; }
 static inline int dev_err_probe(struct device *dev, int err, const char *fmt, ...) { (void)dev; (void)fmt; return err; }
 #define GFP_KERNEL 0
 void mock_dev_warn(struct device *dev, const char *fmt, ...);
@@ -251,14 +393,32 @@ cat > "${INC_DIR}/video/mipi_display.h" <<'EOF'
 #pragma once
 enum {
 	MIPI_DSI_DCS_SHORT_WRITE = 0x05,
+	MIPI_DSI_DCS_READ = 0x06,
+	MIPI_DSI_SET_MAXIMUM_RETURN_PACKET_SIZE = 0x37,
 	MIPI_DSI_DCS_LONG_WRITE = 0x39,
 };
 enum {
+	MIPI_DSI_RX_ACKNOWLEDGE_AND_ERROR_REPORT = 0x02,
+	MIPI_DSI_RX_GENERIC_SHORT_READ_RESPONSE_1BYTE = 0x11,
+	MIPI_DSI_RX_GENERIC_SHORT_READ_RESPONSE_2BYTE = 0x12,
+	MIPI_DSI_RX_GENERIC_LONG_READ_RESPONSE = 0x1a,
+	MIPI_DSI_RX_DCS_LONG_READ_RESPONSE = 0x1c,
+	MIPI_DSI_RX_DCS_SHORT_READ_RESPONSE_1BYTE = 0x21,
+	MIPI_DSI_RX_DCS_SHORT_READ_RESPONSE_2BYTE = 0x22,
+};
+enum {
+	MIPI_DCS_GET_DISPLAY_ID = 0x04,
+	MIPI_DCS_GET_ERROR_COUNT_ON_DSI = 0x05,
+	MIPI_DCS_GET_POWER_MODE = 0x0a,
+	MIPI_DCS_GET_DISPLAY_MODE = 0x0d,
+	MIPI_DCS_GET_SIGNAL_MODE = 0x0e,
 	MIPI_DCS_ENTER_SLEEP_MODE = 0x10,
 	MIPI_DCS_EXIT_SLEEP_MODE = 0x11,
 	MIPI_DCS_SET_DISPLAY_OFF = 0x28,
 	MIPI_DCS_SET_DISPLAY_ON = 0x29,
 	MIPI_DCS_SET_DISPLAY_BRIGHTNESS = 0x51,
+	MIPI_DCS_GET_DISPLAY_BRIGHTNESS = 0x52,
+	MIPI_DCS_GET_CONTROL_DISPLAY = 0x54,
 };
 EOF
 
@@ -304,6 +464,11 @@ static struct {
 	int wait_blank_calls;
 	int fifo_reads_in_tx;
 	bool in_fifo_wait;
+	bool allow_sleep_cmds;
+	u32 mock_rxfifo[16];
+	int mock_rxfifo_len;
+	int mock_rxfifo_pos;
+	u32 mock_decon_mmio[0x40];
 	u32 initial_escmode;
 } g_hw;
 
@@ -314,10 +479,12 @@ static void reset_hw(void)
 	*(u32 *)(g_hw.mmio + EXYNOS_DSIM_VERSION) = EXYNOS_DSIM_VERSION_2100;
 	*(u32 *)(g_hw.mmio + EXYNOS_DSIM_CONFIG) = 0x0f; /* command mode, 4 lanes */
 	*(u32 *)(g_hw.mmio + EXYNOS_DSIM_CLK_CTRL) =
-		EXYNOS_DSIM_CLK_WORDCLK_EN | EXYNOS_DSIM_CLK_ESCCLK_EN;
+		EXYNOS_DSIM_CLK_WORDCLK_EN | EXYNOS_DSIM_CLK_ESCCLK_EN | 0x05;
 	*(u32 *)(g_hw.mmio + EXYNOS_DSIM_DPHY_STATUS) = EXYNOS_DSIM_DPHY_STOPSTATE_ALL;
-	*(u32 *)(g_hw.mmio + EXYNOS_DSIM_FIFOCTRL) = EXYNOS_DSIM_FIFO_TX_EMPTY;
+	*(u32 *)(g_hw.mmio + EXYNOS_DSIM_FIFOCTRL) =
+		EXYNOS_DSIM_FIFO_TX_EMPTY | EXYNOS_DSIM_FIFO_EMPTY_RX;
 	*(u32 *)(g_hw.mmio + EXYNOS_DSIM_ESCMODE) = g_hw.initial_escmode;
+	g_hw.mock_decon_mmio[0x30 / 4] = 0x00003061;
 }
 
 ktime_t mock_ktime_get(void)
@@ -353,6 +520,12 @@ void mock_mutex_unlock(struct mutex *m)
 
 u32 mock_readl(const volatile void *addr)
 {
+	if ((const u8 *)addr >= (const u8 *)g_hw.mock_decon_mmio &&
+	    (const u8 *)addr < (const u8 *)g_hw.mock_decon_mmio + sizeof(g_hw.mock_decon_mmio)) {
+		uintptr_t doff = (const u8 *)addr - (const u8 *)g_hw.mock_decon_mmio;
+		return g_hw.mock_decon_mmio[doff / 4];
+	}
+
 	uintptr_t off = (const u8 *)addr - g_hw.mmio;
 	assert(off + 4 <= sizeof(g_hw.mmio));
 
@@ -365,17 +538,28 @@ u32 mock_readl(const volatile void *addr)
 		return 0;
 	}
 
-	if (off == EXYNOS_DSIM_FIFOCTRL && g_hw.in_fifo_wait) {
-		g_hw.fifo_reads_in_tx++;
-		if (g_hw.fail_fifo_on_tx_idx == g_hw.tx_attempts)
-			return 0; /* stay non-empty until poll timeout */
-		return EXYNOS_DSIM_FIFO_TX_EMPTY;
+	if (off == EXYNOS_DSIM_FIFOCTRL) {
+		u32 rx_empty = (g_hw.mock_rxfifo_pos < g_hw.mock_rxfifo_len) ?
+			       0 : EXYNOS_DSIM_FIFO_EMPTY_RX;
+		if (g_hw.in_fifo_wait) {
+			g_hw.fifo_reads_in_tx++;
+			if (g_hw.fail_fifo_on_tx_idx == g_hw.tx_attempts)
+				return rx_empty; /* stay TX non-empty until poll timeout */
+		}
+		return EXYNOS_DSIM_FIFO_TX_EMPTY | rx_empty;
+	}
+
+	if (off == EXYNOS_DSIM_RXFIFO) {
+		if (g_hw.mock_rxfifo_pos < g_hw.mock_rxfifo_len)
+			return g_hw.mock_rxfifo[g_hw.mock_rxfifo_pos++];
+		return EXYNOS_DSIM_RXFIFO_EMPTY_VAL;
 	}
 
 	if (off == EXYNOS_DSIM_INTSRC) {
 		if (g_hw.fail_intsrc_on_tx_idx == g_hw.tx_attempts)
 			return EXYNOS_DSIM_INTSRC_ABNORMAL_CMD;
-		return EXYNOS_DSIM_INTSRC_PL_EMPTY | EXYNOS_DSIM_INTSRC_PH_EMPTY;
+		return EXYNOS_DSIM_INTSRC_PL_EMPTY | EXYNOS_DSIM_INTSRC_PH_EMPTY |
+		       (g_hw.mock_rxfifo_len ? EXYNOS_DSIM_INTSRC_RX_DONE : 0);
 	}
 
 	return *(u32 *)(g_hw.mmio + off);
@@ -383,6 +567,13 @@ u32 mock_readl(const volatile void *addr)
 
 void mock_writel(u32 val, volatile void *addr)
 {
+	if ((u8 *)addr >= (u8 *)g_hw.mock_decon_mmio &&
+	    (u8 *)addr < (u8 *)g_hw.mock_decon_mmio + sizeof(g_hw.mock_decon_mmio)) {
+		uintptr_t doff = (u8 *)addr - (u8 *)g_hw.mock_decon_mmio;
+		g_hw.mock_decon_mmio[doff / 4] = val;
+		return;
+	}
+
 	uintptr_t off = (const u8 *)addr - g_hw.mmio;
 	assert(off + 4 <= sizeof(g_hw.mmio));
 	*(u32 *)(g_hw.mmio + off) = val;
@@ -423,11 +614,15 @@ void mock_writel(u32 val, volatile void *addr)
 			assert(p.wrote_payload);
 			p.kind = PKT_DCS_LONG_DBV;
 			p.dcs_cmd = p.payload & 0xff;
+		} else if (p.dtype == MIPI_DSI_DCS_READ) {
+			p.kind = PKT_OTHER;
+			g_hw.mock_rxfifo_pos = 0;
 		} else {
 			p.kind = PKT_OTHER;
 		}
-		assert(p.dcs_cmd != MIPI_DCS_ENTER_SLEEP_MODE &&
-		       p.dcs_cmd != MIPI_DCS_EXIT_SLEEP_MODE);
+		assert(g_hw.allow_sleep_cmds ||
+		       (p.dcs_cmd != MIPI_DCS_ENTER_SLEEP_MODE &&
+			p.dcs_cmd != MIPI_DCS_EXIT_SLEEP_MODE));
 		assert(g_hw.num_pkts < (int)(sizeof(g_hw.pkts) / sizeof(g_hw.pkts[0])));
 		g_hw.pkts[g_hw.num_pkts++] = p;
 		return;
@@ -450,6 +645,9 @@ static void init_bl_dev(struct exynos_dsim_bl *priv, struct backlight_device *bd
 	priv->max_dbv = EXYNOS_DSIM_BL_DEFAULT_MAX;
 	priv->current_dbv = EXYNOS_DSIM_BL_DEFAULT_LEVEL;
 	priv->blanked = false;
+	priv->blank_mode = DSIM_BL_OFF_28_ONLY;
+	off_mode = DSIM_BL_OFF_28_ONLY;
+	mask_decon = false;
 	bd->ops = &exynos_dsim_bl_ops;
 	bd->data = priv;
 	bd->props.brightness = 466;
@@ -471,6 +669,11 @@ int main(void)
 	struct backlight_device bd;
 	struct device dev;
 	int i, rc;
+
+	/* 0. Verify compiled-in production defaults */
+	assert(off_mode == DSIM_BL_OFF_KEY_28_10);
+	assert(mask_decon == true);
+	printf("PASS: compiled-in defaults off_mode=3 (KEY1+0x28+0x10) mask_decon=true\n");
 
 	/* 1. Blank transition: exactly one 0x28 then DBV 0 */
 	reset_hw();
@@ -634,10 +837,99 @@ int main(void)
 	assert(g_hw.mutex_depth == 0);
 	printf("PASS: module enable=0 skips DSIM0 writes cleanly\n");
 
-	printf("ALL_TESTS_PASSED (11)\n");
+	/* 9. off_mode=3 sends KEY1 + 0x28 + 0x10 on blank and KEY1 + 0x11 + 0x29 on wake, with journal & DECON mask */
+	reset_hw();
+	init_bl_dev(&priv, &bd, &dev);
+	priv.decon_regs = g_hw.mock_decon_mmio;
+	priv.decon_trig_off = 0x30;
+	enable = true;
+	off_mode = DSIM_BL_OFF_KEY_28_10;
+	mask_decon = true;
+	g_hw.allow_sleep_cmds = true;
+	bd.props.power = FB_BLANK_POWERDOWN;
+	assert(exynos_dsim_bl_update_status(&bd) == 0);
+	assert(priv.blanked == true);
+	assert(priv.decon_held_masked == true);
+	assert((g_hw.mock_decon_mmio[0x30 / 4] & EXYNOS_DECON_TRIG_MASK) != 0);
+	assert(g_hw.num_pkts == 6); /* DBV0, KEY1 ON, 0x28, 0x10, KEY1 OFF, DBV0 */
+	assert(g_hw.pkts[1].dcs_cmd == 0x9f);
+	assert(g_hw.pkts[2].dcs_cmd == MIPI_DCS_SET_DISPLAY_OFF);
+	assert(g_hw.pkts[3].dcs_cmd == MIPI_DCS_ENTER_SLEEP_MODE);
+	assert(g_hw.pkts[4].dcs_cmd == 0x9f);
+	assert(priv.journal_seq == 6);
+	g_hw.num_pkts = 0;
+	bd.props.power = FB_BLANK_UNBLANK;
+	bd.props.brightness = 466;
+	assert(exynos_dsim_bl_update_status(&bd) == 0);
+	assert(priv.blanked == false);
+	assert(priv.decon_held_masked == false);
+	assert((g_hw.mock_decon_mmio[0x30 / 4] & EXYNOS_DECON_TRIG_MASK) == 0);
+	assert(g_hw.num_pkts == 5); /* KEY1 ON, 0x11, 0x29, KEY1 OFF, DBV 466 */
+	assert(g_hw.pkts[1].dcs_cmd == MIPI_DCS_EXIT_SLEEP_MODE);
+	assert(g_hw.pkts[2].dcs_cmd == MIPI_DCS_SET_DISPLAY_ON);
+	assert(g_hw.pkts[4].payload == expected_dbv_payload(466));
+	printf("PASS: off_mode=3 sleep-in/out + KEY1 + mask_decon + tx_journal\n");
+
+	/* 10. LP DCS readback sets 0x37 + 0x06 BTA, parses 1-byte/2-byte/long/error, verifies ECC, restores CLK_CTRL/DECON */
+	{
+		struct exynos_dsim_bl_read_res res;
+
+		reset_hw();
+		init_bl_dev(&priv, &bd, &dev);
+		priv.decon_regs = g_hw.mock_decon_mmio;
+		priv.decon_trig_off = 0x30;
+		off_mode = DSIM_BL_OFF_28_ONLY;
+		mask_decon = false;
+		read_prescaler = 0x20;
+		g_hw.mock_rxfifo[0] = 0x02009121U; /* DI=0x21, D0=0x91, ECC=0x02 */
+		g_hw.mock_rxfifo_len = 1;
+		exynos_dsim_bl_read_dcs_locked(&priv, MIPI_DCS_GET_POWER_MODE, 1, &res);
+		assert(res.ret == 0);
+		assert(res.ecc_ok == true);
+		assert(res.data_len == 1 && res.data[0] == 0x91);
+		assert((*(u32 *)(g_hw.mmio + EXYNOS_DSIM_CLK_CTRL) & 0xff) == 0x05);
+		assert((g_hw.mock_decon_mmio[0x30 / 4] & EXYNOS_DECON_TRIG_MASK) == 0);
+		assert(g_hw.num_pkts == 2);
+		assert(g_hw.pkts[0].hdr == ((1U << 8) | MIPI_DSI_SET_MAXIMUM_RETURN_PACKET_SIZE));
+		assert(g_hw.pkts[1].hdr == (EXYNOS_DSIM_PKTHDR_BTA | ((u32)MIPI_DCS_GET_POWER_MODE << 8) | MIPI_DSI_DCS_READ));
+
+		/* Long read 3 bytes (e.g. 0x04 RDDID): DI=0x1c, len=3, payload=0x112233 */
+		g_hw.num_pkts = 0;
+		g_hw.mock_rxfifo_pos = 0;
+		g_hw.mock_rxfifo_len = 2;
+		g_hw.mock_rxfifo[0] = ((u32)exynos_dsim_bl_calc_ecc(0x1c, 3, 0) << 24) | (3U << 8) | 0x1cU;
+		g_hw.mock_rxfifo[1] = 0x00332211U;
+		exynos_dsim_bl_read_dcs_locked(&priv, MIPI_DCS_GET_DISPLAY_ID, 3, &res);
+		assert(res.ret == 0 && res.ecc_ok == true);
+		assert(res.data_len == 3 && res.data[0] == 0x11 && res.data[1] == 0x22 && res.data[2] == 0x33);
+		read_prescaler = 0;
+		printf("PASS: LP DCS readback 0x37 + 0x06 BTA, ECC, short/long framing, CLK/DECON restore\n");
+	}
+
+	/* 11. Changing off_mode while blanked still wakes using blank_mode */
+	reset_hw();
+	init_bl_dev(&priv, &bd, &dev);
+	off_mode = DSIM_BL_OFF_KEY_28_10;
+	mask_decon = true;
+	g_hw.allow_sleep_cmds = true;
+	bd.props.power = FB_BLANK_POWERDOWN;
+	assert(exynos_dsim_bl_update_status(&bd) == 0);
+	assert(priv.blanked == true && priv.blank_mode == DSIM_BL_OFF_KEY_28_10);
+	off_mode = DSIM_BL_OFF_28_ONLY;
+	g_hw.num_pkts = 0;
+	bd.props.power = FB_BLANK_UNBLANK;
+	bd.props.brightness = 466;
+	assert(exynos_dsim_bl_update_status(&bd) == 0);
+	assert(priv.blanked == false);
+	assert(g_hw.num_pkts == 5);
+	assert(g_hw.pkts[1].dcs_cmd == MIPI_DCS_EXIT_SLEEP_MODE);
+	assert(g_hw.pkts[2].dcs_cmd == MIPI_DCS_SET_DISPLAY_ON);
+	printf("PASS: wake preserves blank_mode even when off_mode changes mid-blank\n");
+
+	printf("ALL_TESTS_PASSED (15)\n");
 	return 0;
 }
 EOF
 
-cc -Wall -Wextra -Werror -O2 -I"${INC_DIR}" -I"${REPO_ROOT}" "${TEST_C}" -o "${TMPDIR_HOST}/test_runner"
+cc -Wall -Wextra -Wno-unused-parameter -Werror -O2 -I"${INC_DIR}" -I"${REPO_ROOT}" "${TEST_C}" -o "${TMPDIR_HOST}/test_runner"
 "${TMPDIR_HOST}/test_runner"
