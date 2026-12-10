@@ -263,3 +263,12 @@ Supervisor execution (`p3s-rescue/scripts/p3s-abox-probe.sh --run 192.168.178.15
 - **CMU_AUD & `SYSREG_AUD` clock gating:** With `pd_aud` ON (`cfg=0x1 sts=0x1`), `cmu_aud` reported `opt=0xf1000000`, `mux_uaif2=0x0`, `div_uaif2=0x7`, gates `aclk/irq/lhm_axi_p/xclk` = `0x00300000`, `uaif2 bclk/rstnsync` = `0x00300000`, `qch_aclk/bclk2` = `0x003f0002`, while `sysreg_aud` reported `bus_drcg_en=0x0` and `memclk=0x0` (internal clocks not ungated on running `v83`).
 - **Guarded ABOX & UAIF2 reads:** `abox[0x18c50000..+0x1c]` read cleanly (`0x41424f58`, `0x03010100`, followed by six zeros; no UAIF identity reported) and `uaif2[0x18c50c20..+0x0c]` read `0x01880010` followed by three zeros.
 
+## 17. Read-Only CS35L40 Amplifier Verification on `v83` (`2026-12-10`, #60)
+
+Supervisor read-only SSH inspection on `mb011` (`v83`, uptime `8 h`, automated wrapper `p3s-rescue/scripts/p3s-amp-status.sh`):
+
+- **Measured facts:** `i2c-3` (`11f10000.i2c`, `usi@11f100c0` = `HSI2C_19`) exposes DT nodes `cs35l40@40` / `@41` (`3-0040` and `3-0041`, `name=cs35l40`), both **bound** to `/sys/bus/i2c/drivers/cs35l41`; `dmesg` logs `"Cirrus Logic CS35L41 (35a40), Revision: A0"` for both at `~0.4–0.55 s` boot alongside `"cs35l41 3-0041: Subsystem ID not found"` (PR `#98` DT `cirrus,subsystem-id` is in `main` `3b6fe0966` but not yet in running `v83`). No `i2c-tools`/`i2cdetect` is installed in the rootfs.
+- **What this proves:** Both CS35L40 speaker amplifiers are powered, alive on `HSI2C_19`, and identified (`REVID A0`) completely independently of ABOX.
+- **What this does not prove & narrowed blocker:** `/proc/asound/cards` remains empty (no PCM/I2S playback path yet); the sole missing piece for internal speaker audio is the `ABOX`/`UAIF2` I2S backend (`HARX EL2` rejects AP-direct `SET_S2MPU` for `AUD` with `0x702` per §16, and `SYSREG_AUD`/`CMU_AUD` internal audio clocks remain gated on `v83`).
+
+
