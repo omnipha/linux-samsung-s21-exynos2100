@@ -632,6 +632,18 @@ Supervisor read-only `insmod` on running `v83` (`p3s-abox-probe.sh --run --probe
      - In addition, `[UNKNOWN]` remains whether writing `83,968` bytes over the resident `0x18e00000` bootloader stub (`§12`) or calling `0xC6000110` on `v83` without `0xC6000108` / `exynos-el2` init triggers a bus hang or EL2 panic.
      - **Policy:** **Mark `--do-verify` (and therefore `--do-stage2`) as NOT TO BE RUN on `v83`** without explicit clock/ABOX/EL2 enablement and Download Mode recovery staging. Read-only `do_sram_check=1` alone is safe on `v83`.
 
+### 32.4 Opt-In `pd_id` / `pd_id_set` Override for Step 1 (`0xC6000108`, Supervisor Decision Only)
+
+- **Parameter & wrapper addition (`p3s-rescue/modules/p3s_calliope_spike/{p3s_calliope_gate.h,p3s_calliope_spike.c}`, `p3s-rescue/scripts/p3s-calliope-spike.sh`):**
+  - Adds two separate parameters defaulting to `0`: `pd_id` (`ulong`, default `0`) and `pd_id_set` (`bool`, default `0`), wired in `p3s-calliope-spike.sh` via `--pd-id N` (requires `--do-pd-restore`, validates numeric `N`, forwards `pd_id_set=1 pd_id=N`).
+  - Only when `do_pd_restore=1` **and** `pd_id_set=1` does step 1 invoke `HVC 0xC6000108` with `(EXYNOS_PD_S2MPU_RESTORE=1, pd_id, 0, 0)`; `pd_id_set=1 pd_id=0` executes `(1, 0, 0, 0)` cleanly with zero `0`-means-skip collision, and any `a0 != 0` failure still refuses all later requested steps.
+  - Without `pd_id_set=1`, step 1 remains `NOT_AVAILABLE` and skips with zero HVC calls; default bare `insmod` passes no params and returns `-ENODEV`; no SMC is ever issued by the module.
+- **Evidence classification & safety boundaries:**
+  - `[MEASURED]` Once on `v83` (`audio60-logs/acpm-audio-status/run-20261210T024929Z.log:13`), `exynos-pd 15861880.power-domain` logged `SMC 0x82000410` returning `initial_on=1 res.a0=0x0 res.a1=0x0` at boot on this exact boot chain.
+  - `[FROM-SOURCE]` Because `res.a1=0x0` comes from a single runtime boot observation rather than a two-source compile-time constant (§32.3), supplying it remains strictly opt-in (`pd_id_set=1`) at explicit supervisor discretion.
+  - `[UNKNOWN]` Whether `HVC 0xC6000108(1, 0, 0, 0)` returns `a0=0` or mutates EL2 state on running `v83`.
+  - **`v83` execution hold unchanged:** `--do-verify` and `--do-stage2` remain **NOT TO BE RUN on `v83`** (§32.3); only host cross-build and offline tests were executed (`p3s_calliope_spike.ko` `SHA256=55d617376583bd7a89a49119db164026fc539550955a1c365551cf2195b04b82`, `checkpatch.pl --strict` `0 errors, 0 warnings, 0 checks`, `test-calliope-spike-gate.sh` **`ALL_TESTS_PASSED (9)`**, `test-calliope-spike.sh` **`ALL_TESTS_PASSED (11)`**).
+
 
 
 
