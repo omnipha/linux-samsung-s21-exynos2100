@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/samsung,exynos2100-p3s-audio.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung Galaxy S21 Ultra (p3s) audio complex with dual CS35L40 amplifiers
+
+maintainers:
+  - Gregor Sprint <gregor@sprintcx.de>
+
+allOf:
+  - $ref: sound-card-common.yaml#
+
+properties:
+  compatible:
+    const: samsung,exynos2100-p3s-audio
+
+  cpu:
+    type: object
+    additionalProperties: false
+    properties:
+      sound-dai:
+        maxItems: 1
+        description: Phandle to the Exynos 2100 ABOX UAIF2 CPU DAI node.
+    required:
+      - sound-dai
+
+  codec:
+    type: object
+    additionalProperties: false
+    properties:
+      sound-dai:
+        minItems: 1
+        maxItems: 2
+        description: Phandles and DAI specifiers for the dual CS35L40 amplifiers.
+    required:
+      - sound-dai
+
+required:
+  - compatible
+  - model
+  - cpu
+  - codec
+  - audio-routing
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    sound {
+        compatible = "samsung,exynos2100-p3s-audio";
+        model = "Samsung Galaxy S21 Ultra";
+        audio-routing = "SPK", "cs35l40-bot SPK",
+                        "RCV", "cs35l40-rcv SPK";
+
+        cpu {
+            sound-dai = <&abox_uaif2>;
+        };
+
+        codec {
+            sound-dai = <&cs35l40_bot 0>, <&cs35l40_rcv 0>;
+        };
+    };

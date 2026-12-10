@@ -1392,6 +1392,24 @@
 			status = "disabled";
 		};
 
+		/* Kept disabled until ABOX UAIF2/RDMA & S2MPU backend is verified (#60/#68) */
+		abox_uaif2: audio-controller@18c50c20 {
+			compatible = "samsung,exynos2100-abox-uaif";
+			reg = <0x18c50c20 0x10>;
+			reg-names = "sfr";
+			clocks = <&cmu_aud CLK_GOUT_AUD_ABOX_BCLK_UAIF2>,
+				 <&cmu_aud CLK_DOUT_AUD_UAIF2>,
+				 <&cmu_aud CLK_GOUT_AUD_RSTNSYNC_UAIF2>;
+			clock-names = "bclk_gate", "bclk", "rstnsync";
+			pinctrl-names = "active", "idle";
+			pinctrl-0 = <&aud_i2s2_bus>;
+			pinctrl-1 = <&aud_i2s2_idle>;
+			power-domains = <&pd_aud>;
+			#sound-dai-cells = <0>;
+			sound-name-prefix = "ABOX UAIF2";
+			status = "disabled";
+		};
+
 		cmu_dpuf0: clock-controller@19c00000 {
 			compatible = "samsung,exynos2100-cmu-dpuf0";
 			reg = <0x19c00000 0x8000>;
