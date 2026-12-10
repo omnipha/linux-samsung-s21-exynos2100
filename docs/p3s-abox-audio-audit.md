@@ -283,5 +283,17 @@ While internal speaker playback awaits ABOX/EL2 unblocking, USB-C audio (`CONFIG
   - **`USB_AUDIO_NO_HW` (exit `0`):** Kernel `snd-usb-audio` and Type-C reporting are healthy, but no USB-C DAC / ALSA soundcard is currently attached (`PENDING_HARDWARE`).
   - **`USB_AUDIO_FAIL` (exit `1`):** SSH error, remote stage failure (`stage=<name>`), or `snd-usb-audio` absent in kernel.
 
+## 19. Bluetooth A2DP Verification Wrapper (`p3s-bt-audio-status.sh`, #60)
+
+Bluetooth A2DP (`hci0` BCM4389C1 + BlueZ + PipeWire `libspa-bluez5.so`) is the active wireless audio output route requiring zero ABOX/EL2 support.
+
+- **Wrapper checks (`p3s-rescue/scripts/p3s-bt-audio-status.sh`, `--dry-run` default, `--run` read-only over SSH):**
+  - Collects kernel BT support (`CONFIG_BT`/`CONFIG_BT_HCIUART*`, `/proc/modules`, `/sys/module/{bluetooth,btusb,btrtl,btintel,btbcm,hci_uart}`, `/sys/class/bluetooth/hci*`), `rfkill` soft/hard block state, read-only `bluetoothd` status (`pgrep`/`systemctl show`, never starts/enables), read-only `bluetoothctl` `show`/`devices Paired|Connected`/`info` (never pairs/connects and tolerates missing controller/agent), and UID `1000` PipeWire `libspa-bluez5.so` + `bluez_output.*` sinks (never starts services).
+- **Status semantics:**
+  - **`BT_AUDIO_READY` (exit `0`):** Kernel BT enabled, `rfkill` unblocked, `hci*` controller and `bluetoothd` active, and at least one connected BT device / `bluez_output` sink present.
+  - **`BT_AUDIO_NO_HW` (exit `0`):** Kernel BT enabled and `rfkill` unblocked, with either no `hci*` controller or no connected BT audio sink (`PENDING_HARDWARE`).
+  - **`BT_AUDIO_FAIL` (exit `1`):** SSH error, remote stage failure (`stage=<name>`), missing kernel BT support, or `rfkill` soft/hard blocked (`stage=rfkill`).
+
+
 
 
