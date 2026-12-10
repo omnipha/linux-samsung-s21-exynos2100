@@ -19,8 +19,8 @@
 #   --ko PATH            Path to p3s_abox_probe.ko
 #   --log FILE           Write captured execution log to FILE
 #   --probe-s2mpu-rw     Pass probe_s2mpu_rw=1 (reversible RW + NO_ACCESS grant)
-#   --probe-el2-log       Pass probe_el2_log=1 (read-only HVC 0xC6000043 single-page log)
-#   --probe-el2-log-full  Pass probe_el2_log_full=1 (read-only paged 0xC6000043 full log dump)
+#   --probe-el2-log       Pass probe_el2_log=1 (bounded single-page 0xC6000043 read, <=24 lines; may affect EL2 log/cursor)
+#   --probe-el2-log-full  Pass probe_el2_log_full=1 (bounded best-effort 0xC6000043 snapshot; may affect EL2 log/cursor; incomplete)
 #   -h, --help            Show this help
 #
 # Exit codes:
@@ -252,6 +252,10 @@ if [ "${INS_RC}" -eq 0 ]; then
 	echo "PROBE_ERR stage=${STAGE} rc=1: expected insmod to return -ENODEV, got rc=0"
 	exit 1
 fi
+if ! grep -q 'p3s_abox_probe: start (' <<< "${DMESG_DELTA}"; then
+	echo "PROBE_ERR stage=${STAGE} rc=1: missing start marker in dmesg delta (possible dmesg ring wrap)"
+	exit 1
+fi
 if ! grep -q 'p3s_abox_probe: done (returning -ENODEV' <<< "${DMESG_DELTA}"; then
 	echo "PROBE_ERR stage=${STAGE} rc=1: missing completion marker in dmesg delta"
 	exit 1
@@ -286,6 +290,19 @@ if [ "${REMOTE_RC}" -ne 0 ]; then
 	ERR_STAGE=$(sed -n 's/^PROBE_ERR stage=\([^ ]*\).*/\1/p' "${LOG_FILE}" | tail -n 1)
 	echo "PROBE_FAIL stage=${ERR_STAGE:-remote_exec} rc=${REMOTE_RC} log=${LOG_FILE}" >&2
 	exit 1
+fi
+
+EL2_SUMMARY_LINE=$(grep -E 'p3s_abox_probe: hvc get_el2_log_(single|full): summary ' "${LOG_FILE}" | tail -n 1 || true)
+if [ "${PROBE_EL2_LOG}" -eq 1 ] || [ "${PROBE_EL2_LOG_FULL}" -eq 1 ]; then
+	if [ -z "${EL2_SUMMARY_LINE}" ]; then
+		echo "PROBE_FAIL stage=el2_log_summary reason=missing_summary_in_dmesg log=${LOG_FILE}" >&2
+		exit 1
+	fi
+fi
+if [ -n "${EL2_SUMMARY_LINE}" ]; then
+	EL2_FIELDS="${EL2_SUMMARY_LINE#*summary }"
+	CAPTURE_STATUS="EL2_LOG_CAPTURE: status=incomplete ${EL2_FIELDS}"
+	printf '%s\n' "${CAPTURE_STATUS}" | tee -a "${LOG_FILE}"
 fi
 
 echo "PROBE_PASS log=${LOG_FILE}"

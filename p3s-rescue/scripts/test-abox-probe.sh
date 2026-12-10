@@ -217,12 +217,23 @@ dmesg)
 insmod)
 	shift
 	KO_FILE="\$1"
+	shift || true
 	[ -s "\${KO_FILE}" ]
-	cat >> "${REAL_TMP}/dmesg.buf" <<'KMSG'
-[  120.000001] p3s_abox_probe: start (probe_write=0 probe_s2mpu_rw=0)
-[  120.000010] p3s_abox_probe: hvc set_s2mpu_noaccess(idx=4): a0=0x0
-[  120.000020] p3s_abox_probe: done (returning -ENODEV so nothing stays loaded)
-KMSG
+	if [ "\${MOCK_DROP_START_MARKER:-0}" != "1" ]; then
+		echo "[  120.000001] p3s_abox_probe: start (probe_write=0 probe_s2mpu_rw=0)" >> "${REAL_TMP}/dmesg.buf"
+	fi
+	echo "[  120.000010] p3s_abox_probe: hvc set_s2mpu_noaccess(idx=4): a0=0x0" >> "${REAL_TMP}/dmesg.buf"
+	if [ "\${MOCK_OMIT_EL2_SUMMARY:-0}" != "1" ]; then
+		case " \$* " in
+		*" probe_el2_log_full=1 "*)
+			echo "[  120.000015] p3s_abox_probe: hvc get_el2_log_full: summary complete=0 pages=1 hvc_calls=2 lines=1 meaningful=0 self_notices=1 bytes=4096 dmesg_est=120 truncated=0 last_a0=0x0 stop=incomplete_self_notice_loop" >> "${REAL_TMP}/dmesg.buf"
+			;;
+		*" probe_el2_log=1 "*)
+			echo "[  120.000015] p3s_abox_probe: hvc get_el2_log_single: summary complete=0 pages=1 hvc_calls=1 lines=24 meaningful=24 self_notices=0 bytes=4096 dmesg_est=1024 truncated=1 last_a0=0x0 stop=incomplete_single_page_line_cap" >> "${REAL_TMP}/dmesg.buf"
+			;;
+		esac
+	fi
+	echo "[  120.000020] p3s_abox_probe: done (returning -ENODEV so nothing stays loaded)" >> "${REAL_TMP}/dmesg.buf"
 	echo "insmod: ERROR: could not insert module \${KO_FILE}: No such device" >&2
 	exit 1
 	;;
@@ -275,14 +286,42 @@ grep -q 'probe_el2_log_full=0' "${PSTORE_LOG}" || fail "default --run must pass 
 grep -q 'p3s_abox_probe: hvc set_s2mpu_noaccess' "${PSTORE_LOG}" || fail "expected insmod output in dmesg delta"
 ok "unreadable pstore (find rc 1) with real remote script reaches insmod and passes (default full=0)"
 
-# 6b. --run --probe-el2-log-full forwards probe_el2_log_full=1 to remote sudo insmod
+# 6b. --run --probe-el2-log-full forwards probe_el2_log_full=1 and prints honest incomplete EL2_LOG_CAPTURE
 : > "${REAL_TMP}/sudo.log"
 FULL_LOG="${TMPDIR_ROOT}/logs/el2-full.log"
 FULL_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --probe-el2-log-full --ko "${MOD_DIR}/p3s_abox_probe.ko" --log "${FULL_LOG}" rescue@10.0.0.2)
 grep -q '^PROBE_PASS ' <<< "${FULL_OUT}" || fail "expected PROBE_PASS for --probe-el2-log-full: ${FULL_OUT}"
 grep -q 'CMD: .*probe_el2_log_full=1' "${FULL_LOG}" || fail "missing probe_el2_log_full=1 in CMD log: $(cat "${FULL_LOG}")"
 grep -q 'SUDO: -n insmod .*probe_el2_log_full=1' "${REAL_TMP}/sudo.log" || fail "missing probe_el2_log_full=1 in remote sudo insmod args: $(cat "${REAL_TMP}/sudo.log")"
-ok "--run --probe-el2-log-full forwards probe_el2_log_full=1 in fake-ssh remote args"
+grep -q 'EL2_LOG_CAPTURE: status=incomplete .*stop=incomplete_self_notice_loop' <<< "${FULL_OUT}" || fail "missing EL2_LOG_CAPTURE incomplete line: ${FULL_OUT}"
+grep -q 'EL2_LOG_CAPTURE: status=incomplete .*stop=incomplete_self_notice_loop' "${FULL_LOG}" || fail "missing EL2_LOG_CAPTURE in log"
+ok "--run --probe-el2-log-full forwards probe_el2_log_full=1 and emits honest incomplete EL2_LOG_CAPTURE"
+
+# 6c. --run --probe-el2-log checks single-page summary and incomplete status
+SINGLE_LOG="${TMPDIR_ROOT}/logs/el2-single.log"
+SINGLE_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --probe-el2-log --ko "${MOD_DIR}/p3s_abox_probe.ko" --log "${SINGLE_LOG}" rescue@10.0.0.2)
+grep -q '^PROBE_PASS ' <<< "${SINGLE_OUT}" || fail "expected PROBE_PASS for --probe-el2-log: ${SINGLE_OUT}"
+grep -q 'EL2_LOG_CAPTURE: status=incomplete .*stop=incomplete_single_page_line_cap' <<< "${SINGLE_OUT}" || fail "missing single-page EL2_LOG_CAPTURE: ${SINGLE_OUT}"
+ok "--run --probe-el2-log emits honest incomplete single-page EL2_LOG_CAPTURE"
+
+# 6d. Missing EL2 summary fails closed at stage=el2_log_summary
+NOSUM_LOG="${TMPDIR_ROOT}/logs/el2-missing-summary.log"
+NOSUM_OUT=""
+if NOSUM_OUT=$(MOCK_OMIT_EL2_SUMMARY=1 P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --probe-el2-log-full --ko "${MOD_DIR}/p3s_abox_probe.ko" --log "${NOSUM_LOG}" rescue@10.0.0.2 2>&1); then
+	fail "expected missing EL2 summary to exit non-zero"
+fi
+grep -q 'PROBE_FAIL stage=el2_log_summary' <<< "${NOSUM_OUT}" || fail "expected PROBE_FAIL stage=el2_log_summary: ${NOSUM_OUT}"
+ok "missing EL2 summary line fails closed at stage=el2_log_summary"
+
+# 6e. Dmesg ring wrap (missing start marker) fails closed at stage=verify
+WRAP_LOG="${TMPDIR_ROOT}/logs/ring-wrap.log"
+WRAP_OUT=""
+if WRAP_OUT=$(MOCK_DROP_START_MARKER=1 P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --ko "${MOD_DIR}/p3s_abox_probe.ko" --log "${WRAP_LOG}" rescue@10.0.0.2 2>&1); then
+	fail "expected dmesg ring wrap to exit non-zero"
+fi
+grep -q 'PROBE_FAIL stage=verify' <<< "${WRAP_OUT}" || fail "expected PROBE_FAIL stage=verify on ring wrap: ${WRAP_OUT}"
+grep -q 'missing start marker' "${WRAP_LOG}" || fail "expected missing start marker diagnostic in log"
+ok "dmesg ring wrap (missing start marker) fails closed at stage=verify"
 
 # 7. Remote stage failure visibility: failing dmesg prints stage and stderr into log
 cat > "${FAKEBIN}/sudo" <<EOF

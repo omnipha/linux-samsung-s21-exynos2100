@@ -529,14 +529,50 @@ Supervisor read-only `insmod` on running `v83` (`p3s-abox-probe.sh --run --probe
 - **`[FROM-SOURCE]` Whole-log ramdump registration (`vendor:drivers/soc/samsung/exynos-el2.c:391-415`, `vendor:drivers/soc/samsung/debug/debug-snapshot.c:91-121`):** `exynos_el2_crash_info_init()` queries `HARX_INFO_TYPE_RAM_LOG_BASE`/`SIZE` (`0xC6000020` types `3`/`4`) and calls `dbg_snapshot_add_bl_item_info("log_harx", log_base, log_size)`, recording the `2 MiB` physical range for offline bootloader/ramdump export rather than multi-page runtime kernel MMIO reads.
 - **`[UNKNOWN]` Repeated `0xC6000043` (`arg2=0`) cursor behavior:** Open vendor sources pass no chunk offset and only read one page at a time; whether repeated calls to `HVC 0xC6000043` (`arg2=0`) advance an internal HARX log cursor sequentially across the 2 MiB buffer or return the same head page on every call is `UNKNOWN` until measured on `mb011`.
 
-### 30.3 Opt-in Full EL2 Log Probe (`probe_el2_log_full=1`, Host-Built Only)
+### 30.3 Opt-in Bounded EL2 Log Probe (`probe_el2_log_full=1`, Initial v3 Build & Update Note)
 
 - **Module update (`p3s-rescue/modules/p3s_abox_probe/p3s_abox_probe.c`):**
   - Preserves default read-only behavior (`probe_el2_log=0`, `probe_el2_log_full=0`, `-ENODEV`), never passes `CLEAR=1`, and leaves single-page `probe_el2_log=1` unchanged at `24` lines (`EXYNOS_EL2_LOG_SINGLE_MAX_LINES`).
-  - Adds opt-in `probe_el2_log_full=1` (wired via `--probe-el2-log-full` in `p3s-rescue/scripts/p3s-abox-probe.sh`): zero-fills a `PAGE_SIZE` DRAM page (`wmb()` before each `HVC`) and loops `HVC 0xC6000043` (`arg2=0`) up to hard caps of `64` pages (`256 KiB`) or `4096` lines, stopping immediately on `a0 != 0`, an empty page, or an identical consecutive page (`memcmp` no-progress guard), noting `v83` `CONFIG_LOG_BUF_SHIFT=17` (`128 KiB` kernel `dmesg` ring).
-- **Host build & verification (NOT run on `mb011`):**
-  - Cross-built `p3s_abox_probe.ko` against `/tmp/p3s-v83-out/kbuild` (`build-v3.log`, `vermagic=7.3.0-p3s-rescue SMP preempt mod_unload aarch64`, `SHA256=545d2c49740551668496ce68976c86e556b5067f82699c84007c4d9324e9b908` in `audio60-logs/abox-probe/SHA256SUMS`).
-  - `scripts/checkpatch.pl`: `0 errors, 0 warnings`; `test-abox-probe.sh`: **`ALL_TESTS_PASSED (10)`**; `p3s-abox-probe.sh [--probe-el2-log-full] --dry-run`: `DRY_RUN_OK`. Next supervisor check: `./p3s-rescue/scripts/p3s-abox-probe.sh --run --probe-el2-log-full 192.168.178.155`.
+  - Adds opt-in `probe_el2_log_full=1` (wired via `--probe-el2-log-full` in `p3s-rescue/scripts/p3s-abox-probe.sh`): zero-fills a `PAGE_SIZE` DRAM page (`wmb()` before each `HVC`) and loops `HVC 0xC6000043` (`arg2=0`) up to hard caps of `64` pages (`256 KiB`) or `4096` lines, initially stopping on `a0 != 0`, an empty page, or an identical consecutive page (`memcmp` no-progress guard), noting `v83` `CONFIG_LOG_BUF_SHIFT=17` (`128 KiB` kernel `dmesg` ring).
+- **Host build v3 (superseded by §31 after measured device run `run-20261210T044929Z.log`):**
+  - Cross-built `p3s_abox_probe.ko` against `/tmp/p3s-v83-out/kbuild` (`build-v3.log`, `vermagic=7.3.0-p3s-rescue SMP preempt mod_unload aarch64`, `SHA256=545d2c49740551668496ce68976c86e556b5067f82699c84007c4d9324e9b908`). Superseded by the `§31` `v4` build (`6d6f94be...`) because `0xC6000043` emits timestamp-varying self-notices that bypassed raw `memcmp`; see §31 for the measured device evidence and fix.
+
+## 31. Measured HARX EL2 Log Self-Notice Feedback & Bounded Stop Fix (`#60`)
+
+### 31.1 Measured Device Evidence vs. Source & Unknowns
+
+- **`[MEASURED]` Initial single-page run (`run-20261210T043858Z.log`, `probe_el2_log=1`):** returned `a0=0` and printed `24` boot-time EL2 lines `[2.216404..2.246665 : 0]` ending at `[Plug-in] RWDATA section - start : 0xc1416000` (line-capped at 24 lines).
+- **`[MEASURED]` Subsequent multi-page run (`run-20261210T044929Z.log`, `probe_el2_log_full=1` on `v83`, `boot_id=6b117458-22f5-4a56-aa6d-ecbbe43f1a08`, `pstore=0`):**
+  - `HVC 0xC6000043` (`arg2=0`) returned `a0=0` across all `64` pages (`pages=64`, `lines=64`, `max_bytes=262144`, `stop=byte_cap`).
+  - Every captured line was a timestamp-advancing self-notice: `[ 40409.211016 : 1] NOTICE:  exynos_set_el2_log: exynos_get_el2_log called` through `[ 40409.213719 : 1] NOTICE:  exynos_set_el2_log: exynos_get_el2_log called`.
+  - Because each page carried a monotonically increasing EL2 timestamp, raw `memcmp(cur, prev, PAGE_SIZE)` never matched and the loop ran to the `64`-page byte cap.
+  - `SET_S2MPU(idx=4)` still returned `a0=0x702 a1=0x4` (`PROBE_PASS`, `boot_id` unchanged).
+- **`[FROM-SOURCE]` Vendor caller (`vendor:drivers/soc/samsung/exynos-el2.c:180-224`):** `exynos_el2_log_print()` invokes `0xC6000043` with `(buf_pa, 0, 0, 0)` on a `PAGE_SIZE` (`4096` B) buffer; `exynos_el2_log_clear()` passes `arg2=1` (`"Successfully reset EL2 log cur"`).
+- **`[INFERENCE]` / `[UNKNOWN]` Side-effect & completeness boundaries:**
+  - `[INFERENCE]` `HVC 0xC6000043` (`arg2=0`) mutates the EL2 log by appending `exynos_set_el2_log: exynos_get_el2_log called` on every call and appears to advance an internal HARX read cursor. It is therefore **not** strictly side-effect-free.
+  - `[UNKNOWN]` Because HARX binary internals are closed-source, whether intermediate boot/runtime EL2 entries or `0x702` rejection records were skipped, overwritten by ring wrap, filtered by log level, or already drained cannot be established from the `24`-line + `64`-notice captures.
+  - Accordingly, both documentation and runtime output drop "full/complete log dump" wording in favor of **bounded best-effort snapshot (may affect EL2 log/cursor; incomplete capture)**.
+
+### 31.2 Self-Notice Stop State Machine, Honest Summary & Regression Coverage
+
+- **Shared parser and state machine (`p3s-rescue/modules/p3s_abox_probe/p3s_el2_log.h`):**
+  - Dual-compiled for kernel (`__KERNEL__`) and host C unit tests (`gcc -Wall -Wextra -Werror`) so test assertions exercise the exact kernel state machine.
+  - `p3s_el2_strip_ts_prefix()` strips leading `[ <ts> : <cpu> ]` timestamps and `p3s_el2_line_is_self_notice()` recognizes timestamped or bare `exynos_set_el2_log: exynos_get_el2_log called` / `exynos_get_el2_log called` notices.
+  - `p3s_el2_scan_page()` counts meaningful vs. self-notice lines and hashes timestamp-stripped meaningful content:
+    - Pages containing `>= 1` meaningful line emit all sanitized lines (preserving mixed pages without dropping diagnostics) and reset the consecutive self-notice-only counter.
+    - Consecutive pages containing **only** self-notices stop at `EXYNOS_EL2_LOG_SELF_NOTICE_LIMIT` (`2` pages) with `stop=incomplete_self_notice_loop`.
+    - Mixed or meaningful pages whose timestamp-stripped meaningful content hashes identically to the previous meaningful page stop with `stop=incomplete_no_progress`.
+    - Other distinct non-complete stop reasons (`complete` is always `0`): `incomplete_hvc_error`, `incomplete_empty_page`, `incomplete_identical_page`, `incomplete_dmesg_budget_cap` (`P3S_EL2_DMESG_BUDGET` = `1 << (CONFIG_LOG_BUF_SHIFT - 1)` = `64 KiB` on `v83` `CONFIG_LOG_BUF_SHIFT=17` to prevent `128 KiB` ring wrap), `incomplete_line_cap` (`4096`), `incomplete_byte_cap` (`64` pages / `256 KiB`), `incomplete_single_page_line_cap` (`24`), and `incomplete_single_page_limit`.
+- **Module & wrapper contract (`p3s_abox_probe.c`, `p3s-rescue/scripts/p3s-abox-probe.sh`):**
+  - Preserves defaults (`probe_el2_log=0`, `probe_el2_log_full=0`, `-ENODEV`, `arg2=0`, never `CLEAR=1`).
+  - Logs `hvc get_el2_log_(single|full): summary complete=0 ... stop=<reason>` to `dmesg`.
+  - Wrapper verifies the `p3s_abox_probe: start (` marker remains in `DMESG_DELTA` (`stage=verify`), prints/logs `EL2_LOG_CAPTURE: status=incomplete ...`, and fails closed at `stage=el2_log_summary` if an EL2 log flag was set without capturing a summary line.
+- **Host verification (build `v4`, NOT re-run on `mb011`):**
+  - `./p3s-rescue/scripts/test-abox-el2-log.sh`: **`ALL_TESTS_PASSED (8)`** (7 C state-machine tests + Python caller invariant check).
+  - `./p3s-rescue/scripts/test-abox-probe.sh`: **`ALL_TESTS_PASSED (13)`** (including `EL2_LOG_CAPTURE` incomplete reporting, `stage=el2_log_summary`, and `stage=verify` ring-wrap guard).
+  - `./p3s-rescue/scripts/test-verify-sound-guard.sh`: **`ALL_TESTS_PASSED (6)`**; `./scripts/checkpatch.pl --strict`: `0 errors, 0 warnings, 0 checks`.
+  - Cross-built `p3s_abox_probe.ko` against `/tmp/p3s-v83-out/kbuild` (`build-v4.log`, `SHA256=6d6f94bebd8c1c3c70ada76bb7e44d60741d9ed7807334380054360025e5643e`, `p3s-abox-probe.sh --dry-run` `DRY_RUN_OK`).
+  - **Device status:** intentionally not re-run automatically on `mb011` (`run-20261210T044929Z.log` already showed self-notices); any future supervisor run remains opt-in and will not yield full boot history if the EL2 cursor stays at tail.
 
 
 
