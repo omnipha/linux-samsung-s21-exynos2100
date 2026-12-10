@@ -392,6 +392,8 @@ EOF
 cat > "${INC_DIR}/video/mipi_display.h" <<'EOF'
 #pragma once
 enum {
+	MIPI_DSI_COMPRESSION_MODE = 0x07,
+	MIPI_DSI_PICTURE_PARAMETER_SET = 0x0a,
 	MIPI_DSI_DCS_SHORT_WRITE = 0x05,
 	MIPI_DSI_DCS_READ = 0x06,
 	MIPI_DSI_SET_MAXIMUM_RETURN_PACKET_SIZE = 0x37,
@@ -416,9 +418,15 @@ enum {
 	MIPI_DCS_EXIT_SLEEP_MODE = 0x11,
 	MIPI_DCS_SET_DISPLAY_OFF = 0x28,
 	MIPI_DCS_SET_DISPLAY_ON = 0x29,
+	MIPI_DCS_SET_COLUMN_ADDRESS = 0x2a,
+	MIPI_DCS_SET_PAGE_ADDRESS = 0x2b,
+	MIPI_DCS_SET_TEAR_ON = 0x35,
 	MIPI_DCS_SET_DISPLAY_BRIGHTNESS = 0x51,
 	MIPI_DCS_GET_DISPLAY_BRIGHTNESS = 0x52,
+	MIPI_DCS_WRITE_CONTROL_DISPLAY = 0x53,
 	MIPI_DCS_GET_CONTROL_DISPLAY = 0x54,
+	MIPI_DCS_WRITE_POWER_SAVE = 0x55,
+	MIPI_DCS_GET_POWER_SAVE = 0x56,
 };
 EOF
 
@@ -443,7 +451,18 @@ struct sent_pkt {
 	u8 dcs_cmd;
 	u32 hdr;
 	u32 payload;
+	u16 plen;
+	u8 data[256];
 	bool wrote_payload;
+};
+
+struct mock_panel_slot {
+	u8 reg;
+	u16 ofs;
+	u16 len;
+	u8 key_mask;
+	bool volatile_in_slp;
+	u8 data[200];
 };
 
 static struct {
@@ -454,7 +473,9 @@ static struct {
 	bool cmd_pkt_go;
 	bool cur_wrote_payload;
 	u32 cur_payload;
-	struct sent_pkt pkts[256];
+	u8 cur_data[256];
+	int cur_pay_words;
+	struct sent_pkt pkts[1024];
 	int num_pkts;
 	/* Failure injection */
 	int fail_intsrc_on_tx_idx;     /* 1-based tx index */
@@ -470,6 +491,20 @@ static struct {
 	int mock_rxfifo_pos;
 	u32 mock_decon_mmio[0x40];
 	u32 initial_escmode;
+	/* Simulated s6e3had panel DDI model */
+	bool use_panel_model;
+	u8 panel_keys;
+	u8 panel_gpara_reg;
+	u16 panel_gpara_ofs;
+	u8 panel_max_ret;
+	bool panel_sleeping;
+	bool panel_display_on;
+	bool panel_dsc_en;
+	bool panel_pps_valid;
+	bool panel_gamma_latched;
+	u16 panel_dbv;
+	struct mock_panel_slot bank[64];
+	int bank_cnt;
 } g_hw;
 
 static void reset_hw(void)
@@ -485,6 +520,277 @@ static void reset_hw(void)
 		EXYNOS_DSIM_FIFO_TX_EMPTY | EXYNOS_DSIM_FIFO_EMPTY_RX;
 	*(u32 *)(g_hw.mmio + EXYNOS_DSIM_ESCMODE) = g_hw.initial_escmode;
 	g_hw.mock_decon_mmio[0x30 / 4] = 0x00003061;
+}
+
+static void panel_model_init(void)
+{
+	size_t i;
+	u16 j;
+
+	g_hw.use_panel_model = true;
+	g_hw.panel_keys = 0;
+	g_hw.panel_gpara_reg = 0;
+	g_hw.panel_gpara_ofs = 0;
+	g_hw.panel_max_ret = 1;
+	g_hw.panel_sleeping = false;
+	g_hw.panel_display_on = true;
+	g_hw.panel_dsc_en = true;
+	g_hw.panel_pps_valid = true;
+	g_hw.panel_gamma_latched = true;
+	g_hw.panel_dbv = 466;
+	g_hw.bank_cnt = 0;
+
+	for (i = 0; i < ARRAY_SIZE(exynos_dsim_bl_slices); i++) {
+		const struct exynos_dsim_bl_slice *s = &exynos_dsim_bl_slices[i];
+		struct mock_panel_slot *slot = &g_hw.bank[g_hw.bank_cnt++];
+
+		assert(g_hw.bank_cnt <= (int)ARRAY_SIZE(g_hw.bank));
+		slot->reg = s->rd_reg;
+		slot->ofs = s->ofs;
+		slot->len = s->len;
+		slot->key_mask = s->key_mask;
+		slot->volatile_in_slp = s->replay;
+		for (j = 0; j < s->len; j++)
+			slot->data[j] = (u8)(((s->rd_reg * 7U) + s->ofs + j * 13U) | 1U);
+
+		if (s->rd_reg == 0x0a)
+			slot->data[0] = 0x9f;
+		else if (s->rd_reg == 0x0d)
+			slot->data[0] = 0x00;
+		else if (s->rd_reg == 0x0e)
+			slot->data[0] = 0x80;
+		else if (s->rd_reg == 0x0f)
+			slot->data[0] = 0xc0;
+		else if (s->rd_reg == 0x05)
+			slot->data[0] = 0x00;
+		else if (s->rd_reg == 0x52) {
+			slot->data[0] = 0x01;
+			slot->data[1] = 0xd2;
+		} else if (s->rd_reg == 0x54)
+			slot->data[0] = 0x28;
+		else if (s->rd_reg == 0x56)
+			slot->data[0] = 0x02;
+		else if (s->rd_reg == 0xf4 && s->ofs == 0x000c) {
+			slot->data[0] = 0xc0;
+			slot->data[1] = 0x56;
+		} else if (s->rd_reg == 0xc5 && s->ofs == 0x0012) {
+			static const u8 ffc[6] = { 0x11, 0x10, 0x50, 0x05, 0x49, 0x23 };
+			memcpy(slot->data, ffc, sizeof(ffc));
+		}
+	}
+}
+
+static struct mock_panel_slot *panel_find_slot(u8 reg, u16 ofs, u16 *in_slot_off)
+{
+	int i;
+
+	for (i = 0; i < g_hw.bank_cnt; i++) {
+		struct mock_panel_slot *slot = &g_hw.bank[i];
+
+		if (slot->reg == reg && ofs >= slot->ofs &&
+		    ofs < slot->ofs + slot->len) {
+			*in_slot_off = ofs - slot->ofs;
+			return slot;
+		}
+	}
+	return NULL;
+}
+
+static void panel_model_update_status_regs(void)
+{
+	u16 off = 0;
+	struct mock_panel_slot *s0a = panel_find_slot(0x0a, 0, &off);
+	struct mock_panel_slot *s0f = panel_find_slot(0x0f, 0, &off);
+	struct mock_panel_slot *s52 = panel_find_slot(0x52, 0, &off);
+	struct mock_panel_slot *scp = panel_find_slot(0xf4, 0x000c, &off);
+	bool boost_ok = !g_hw.panel_sleeping && g_hw.panel_dsc_en &&
+			g_hw.panel_pps_valid && g_hw.panel_gamma_latched &&
+			scp && scp->data[0] == 0xc0 && scp->data[1] == 0x56;
+
+	if (s0a) {
+		if (g_hw.panel_sleeping)
+			s0a->data[0] = 0x08;
+		else
+			s0a->data[0] = (u8)(0x98 | (g_hw.panel_display_on ? 0x07 : 0x00));
+	}
+	if (s0f)
+		s0f->data[0] = boost_ok ? 0xc0 : 0x80;
+	if (s52) {
+		s52->data[0] = (g_hw.panel_dbv >> 8) & 0x07;
+		s52->data[1] = g_hw.panel_dbv & 0xff;
+	}
+}
+
+static void panel_model_on_tx(u8 dtype, u8 cmd, const u8 *data, u16 dlen)
+{
+	u16 ofs = (g_hw.panel_gpara_reg == cmd) ? g_hw.panel_gpara_ofs : 0;
+	u8 eff_cmd = cmd;
+	u16 in_off = 0, n;
+	int i;
+
+	if (!g_hw.use_panel_model)
+		return;
+
+	if (dtype == MIPI_DSI_COMPRESSION_MODE) {
+		g_hw.panel_dsc_en = (cmd == 0x01);
+		g_hw.panel_gpara_reg = 0;
+		g_hw.panel_gpara_ofs = 0;
+		return;
+	}
+	if (dtype == MIPI_DSI_PICTURE_PARAMETER_SET) {
+		g_hw.panel_pps_valid = (dlen == sizeof(s6e3had_wqhd_pps) &&
+					memcmp(data, s6e3had_wqhd_pps, sizeof(s6e3had_wqhd_pps)) == 0);
+		g_hw.panel_gpara_reg = 0;
+		g_hw.panel_gpara_ofs = 0;
+		return;
+	}
+
+	if (dtype == MIPI_DSI_DCS_LONG_WRITE && cmd == 0xb0 && dlen >= 3) {
+		if (g_hw.panel_keys & EXYNOS_DSIM_KEY2) {
+			g_hw.panel_gpara_ofs = ((u16)data[0] << 8) | data[1];
+			g_hw.panel_gpara_reg = data[2];
+		}
+		return;
+	}
+
+	/* Clear single-shot gpara after consuming it */
+	g_hw.panel_gpara_reg = 0;
+	g_hw.panel_gpara_ofs = 0;
+
+	if (dtype == MIPI_DSI_DCS_LONG_WRITE && cmd == 0x9f && dlen >= 2) {
+		if (data[0] == 0xa5 && data[1] == 0xa5)
+			g_hw.panel_keys |= EXYNOS_DSIM_KEY1;
+		else if (data[0] == 0x5a && data[1] == 0x5a)
+			g_hw.panel_keys &= ~EXYNOS_DSIM_KEY1;
+		return;
+	}
+	if (dtype == MIPI_DSI_DCS_LONG_WRITE && cmd == 0xf0 && dlen >= 2) {
+		if (data[0] == 0x5a && data[1] == 0x5a)
+			g_hw.panel_keys |= EXYNOS_DSIM_KEY2;
+		else if (data[0] == 0xa5 && data[1] == 0xa5)
+			g_hw.panel_keys &= ~EXYNOS_DSIM_KEY2;
+		return;
+	}
+	if (dtype == MIPI_DSI_DCS_LONG_WRITE && cmd == 0xfc && dlen >= 2) {
+		if (data[0] == 0x5a && data[1] == 0x5a)
+			g_hw.panel_keys |= EXYNOS_DSIM_KEY3;
+		else if (data[0] == 0xa5 && data[1] == 0xa5)
+			g_hw.panel_keys &= ~EXYNOS_DSIM_KEY3;
+		return;
+	}
+
+	if (dtype == MIPI_DSI_DCS_SHORT_WRITE) {
+		if (cmd == MIPI_DCS_SET_DISPLAY_OFF)
+			g_hw.panel_display_on = false;
+		else if (cmd == MIPI_DCS_SET_DISPLAY_ON)
+			g_hw.panel_display_on = true;
+		else if (cmd == MIPI_DCS_ENTER_SLEEP_MODE) {
+			g_hw.panel_sleeping = true;
+			g_hw.panel_dsc_en = false;
+			g_hw.panel_pps_valid = false;
+			g_hw.panel_gamma_latched = false;
+			for (i = 0; i < g_hw.bank_cnt; i++) {
+				if (g_hw.bank[i].volatile_in_slp)
+					memset(g_hw.bank[i].data, 0x00, g_hw.bank[i].len);
+			}
+		} else if (cmd == MIPI_DCS_EXIT_SLEEP_MODE) {
+			g_hw.panel_sleeping = false;
+		}
+		panel_model_update_status_regs();
+		return;
+	}
+
+	if (dtype == MIPI_DSI_DCS_LONG_WRITE) {
+		if (cmd == MIPI_DCS_SET_DISPLAY_BRIGHTNESS && dlen >= 2) {
+			g_hw.panel_dbv = (((u16)data[0] & 0x07U) << 8) | data[1];
+			panel_model_update_status_regs();
+			return;
+		}
+		if (cmd == 0xf7 && dlen >= 1 && data[0] == 0x0f &&
+		    (g_hw.panel_keys & EXYNOS_DSIM_KEY2)) {
+			g_hw.panel_gamma_latched = true;
+			panel_model_update_status_regs();
+			return;
+		}
+		if (cmd == MIPI_DCS_WRITE_CONTROL_DISPLAY)
+			eff_cmd = 0x54;
+		else if (cmd == MIPI_DCS_WRITE_POWER_SAVE)
+			eff_cmd = 0x56;
+
+		for (i = 0; i < g_hw.bank_cnt; i++) {
+			struct mock_panel_slot *slot = &g_hw.bank[i];
+
+			if (slot->reg == eff_cmd && ofs >= slot->ofs &&
+			    ofs < slot->ofs + slot->len) {
+				if ((g_hw.panel_keys & slot->key_mask) != slot->key_mask)
+					return;
+				in_off = ofs - slot->ofs;
+				n = dlen;
+				if (in_off + n > slot->len)
+					n = slot->len - in_off;
+				memcpy(slot->data + in_off, data, n);
+				panel_model_update_status_regs();
+				return;
+			}
+		}
+	}
+}
+
+static void panel_model_on_read(u8 reg)
+{
+	u16 ofs = (g_hw.panel_gpara_reg == reg) ? g_hw.panel_gpara_ofs : 0;
+	u16 in_off = 0, avail, len;
+	u8 buf[16] = {};
+	struct mock_panel_slot *slot;
+
+	g_hw.panel_gpara_reg = 0;
+	g_hw.panel_gpara_ofs = 0;
+	g_hw.mock_rxfifo_pos = 0;
+
+	if (!g_hw.use_panel_model)
+		return;
+
+	slot = panel_find_slot(reg, ofs, &in_off);
+	len = g_hw.panel_max_ret ? g_hw.panel_max_ret : 1;
+	if (len > 16)
+		len = 16;
+
+	if (slot && (g_hw.panel_keys & slot->key_mask) == slot->key_mask) {
+		avail = slot->len - in_off;
+		if (avail > len)
+			avail = len;
+		memcpy(buf, slot->data + in_off, avail);
+	}
+
+	if (len == 1) {
+		u8 ecc = exynos_dsim_bl_calc_ecc(MIPI_DSI_RX_DCS_SHORT_READ_RESPONSE_1BYTE, buf[0], 0);
+		g_hw.mock_rxfifo[0] = ((u32)ecc << 24) | ((u32)buf[0] << 8) |
+				      MIPI_DSI_RX_DCS_SHORT_READ_RESPONSE_1BYTE;
+		g_hw.mock_rxfifo_len = 1;
+	} else if (len == 2) {
+		u8 ecc = exynos_dsim_bl_calc_ecc(MIPI_DSI_RX_DCS_SHORT_READ_RESPONSE_2BYTE, buf[0], buf[1]);
+		g_hw.mock_rxfifo[0] = ((u32)ecc << 24) | ((u32)buf[1] << 16) |
+				      ((u32)buf[0] << 8) |
+				      MIPI_DSI_RX_DCS_SHORT_READ_RESPONSE_2BYTE;
+		g_hw.mock_rxfifo_len = 1;
+	} else {
+		u8 ecc = exynos_dsim_bl_calc_ecc(MIPI_DSI_RX_DCS_LONG_READ_RESPONSE,
+						 len & 0xff, (len >> 8) & 0xff);
+		u16 widx = 1, pos = 0;
+
+		memset(g_hw.mock_rxfifo, 0, sizeof(g_hw.mock_rxfifo));
+		g_hw.mock_rxfifo[0] = ((u32)ecc << 24) | ((u32)len << 8) |
+				      MIPI_DSI_RX_DCS_LONG_READ_RESPONSE;
+		while (pos < len) {
+			u32 w = 0;
+			int b;
+
+			for (b = 0; b < 4 && pos < len; b++)
+				w |= (u32)buf[pos++] << (b * 8);
+			g_hw.mock_rxfifo[widx++] = w;
+		}
+		g_hw.mock_rxfifo_len = widx;
+	}
 }
 
 ktime_t mock_ktime_get(void)
@@ -583,6 +889,7 @@ void mock_writel(u32 val, volatile void *addr)
 			g_hw.cmd_pkt_go = true;
 			g_hw.cur_wrote_payload = false;
 			g_hw.cur_payload = 0;
+			g_hw.cur_pay_words = 0;
 		} else {
 			g_hw.cmd_pkt_go = false;
 			g_hw.in_fifo_wait = true;
@@ -592,9 +899,15 @@ void mock_writel(u32 val, volatile void *addr)
 	}
 
 	if (off == EXYNOS_DSIM_PAYLOAD) {
+		int b, base = g_hw.cur_pay_words * 4;
+
 		assert(g_hw.cmd_pkt_go);
+		if (!g_hw.cur_wrote_payload)
+			g_hw.cur_payload = val;
 		g_hw.cur_wrote_payload = true;
-		g_hw.cur_payload = val;
+		for (b = 0; b < 4 && base + b < (int)sizeof(g_hw.cur_data); b++)
+			g_hw.cur_data[base + b] = (val >> (b * 8)) & 0xff;
+		g_hw.cur_pay_words++;
 		return;
 	}
 
@@ -606,17 +919,35 @@ void mock_writel(u32 val, volatile void *addr)
 		p.hdr = val;
 		p.wrote_payload = g_hw.cur_wrote_payload;
 		p.payload = g_hw.cur_payload;
-		if (p.dtype == MIPI_DSI_DCS_SHORT_WRITE) {
+		if (p.dtype == MIPI_DSI_DCS_SHORT_WRITE ||
+		    p.dtype == MIPI_DSI_COMPRESSION_MODE) {
 			assert(!p.wrote_payload);
 			p.kind = PKT_DCS_SHORT;
 			p.dcs_cmd = (val >> 8) & 0xff;
-		} else if (p.dtype == MIPI_DSI_DCS_LONG_WRITE) {
+			panel_model_on_tx(p.dtype, p.dcs_cmd, NULL, 0);
+		} else if (p.dtype == MIPI_DSI_DCS_LONG_WRITE ||
+			   p.dtype == MIPI_DSI_PICTURE_PARAMETER_SET) {
+			u16 wlen = (val >> 8) & 0xffff;
+
 			assert(p.wrote_payload);
+			assert(wlen <= sizeof(p.data));
 			p.kind = PKT_DCS_LONG_DBV;
-			p.dcs_cmd = p.payload & 0xff;
+			p.plen = wlen;
+			memcpy(p.data, g_hw.cur_data, wlen);
+			p.dcs_cmd = p.data[0];
+			if (p.dtype == MIPI_DSI_PICTURE_PARAMETER_SET)
+				panel_model_on_tx(p.dtype, 0, p.data, wlen);
+			else
+				panel_model_on_tx(p.dtype, p.data[0],
+						  &p.data[1],
+						  wlen > 0 ? wlen - 1 : 0);
+		} else if (p.dtype == MIPI_DSI_SET_MAXIMUM_RETURN_PACKET_SIZE) {
+			p.kind = PKT_OTHER;
+			g_hw.panel_max_ret = (val >> 8) & 0xff;
 		} else if (p.dtype == MIPI_DSI_DCS_READ) {
 			p.kind = PKT_OTHER;
-			g_hw.mock_rxfifo_pos = 0;
+			p.dcs_cmd = (val >> 8) & 0xff;
+			panel_model_on_read(p.dcs_cmd);
 		} else {
 			p.kind = PKT_OTHER;
 		}
@@ -648,6 +979,7 @@ static void init_bl_dev(struct exynos_dsim_bl *priv, struct backlight_device *bd
 	priv->blank_mode = DSIM_BL_OFF_28_ONLY;
 	off_mode = DSIM_BL_OFF_28_ONLY;
 	mask_decon = false;
+	wake_reinit = true;
 	bd->ops = &exynos_dsim_bl_ops;
 	bd->data = priv;
 	bd->props.brightness = 466;
@@ -673,7 +1005,8 @@ int main(void)
 	/* 0. Verify compiled-in production defaults */
 	assert(off_mode == DSIM_BL_OFF_28_ONLY);
 	assert(mask_decon == false);
-	printf("PASS: compiled-in defaults off_mode=0 (0x28/0x29) mask_decon=false\n");
+	assert(wake_reinit == true);
+	printf("PASS: compiled-in defaults off_mode=0 (0x28/0x29) mask_decon=false wake_reinit=true\n");
 
 	/* 1. Blank transition: exactly one 0x28 then DBV 0 */
 	reset_hw();
@@ -837,38 +1170,81 @@ int main(void)
 	assert(g_hw.mutex_depth == 0);
 	printf("PASS: module enable=0 skips DSIM0 writes cleanly\n");
 
-	/* 9. off_mode=3 sends KEY1 + 0x28 + 0x10 on blank and KEY1 + 0x11 + 0x29 on wake, with journal & DECON mask */
-	reset_hw();
-	init_bl_dev(&priv, &bd, &dev);
-	priv.decon_regs = g_hw.mock_decon_mmio;
-	priv.decon_trig_off = 0x30;
-	enable = true;
-	off_mode = DSIM_BL_OFF_KEY_28_10;
-	mask_decon = true;
-	g_hw.allow_sleep_cmds = true;
-	bd.props.power = FB_BLANK_POWERDOWN;
-	assert(exynos_dsim_bl_update_status(&bd) == 0);
-	assert(priv.blanked == true);
-	assert(priv.decon_held_masked == true);
-	assert((g_hw.mock_decon_mmio[0x30 / 4] & EXYNOS_DECON_TRIG_MASK) != 0);
-	assert(g_hw.num_pkts == 6); /* DBV0, KEY1 ON, 0x28, 0x10, KEY1 OFF, DBV0 */
-	assert(g_hw.pkts[1].dcs_cmd == 0x9f);
-	assert(g_hw.pkts[2].dcs_cmd == MIPI_DCS_SET_DISPLAY_OFF);
-	assert(g_hw.pkts[3].dcs_cmd == MIPI_DCS_ENTER_SLEEP_MODE);
-	assert(g_hw.pkts[4].dcs_cmd == 0x9f);
-	assert(priv.journal_seq == 6);
-	g_hw.num_pkts = 0;
-	bd.props.power = FB_BLANK_UNBLANK;
-	bd.props.brightness = 466;
-	assert(exynos_dsim_bl_update_status(&bd) == 0);
-	assert(priv.blanked == false);
-	assert(priv.decon_held_masked == false);
-	assert((g_hw.mock_decon_mmio[0x30 / 4] & EXYNOS_DECON_TRIG_MASK) == 0);
-	assert(g_hw.num_pkts == 5); /* KEY1 ON, 0x11, 0x29, KEY1 OFF, DBV 466 */
-	assert(g_hw.pkts[1].dcs_cmd == MIPI_DCS_EXIT_SLEEP_MODE);
-	assert(g_hw.pkts[2].dcs_cmd == MIPI_DCS_SET_DISPLAY_ON);
-	assert(g_hw.pkts[4].payload == expected_dbv_payload(466));
-	printf("PASS: off_mode=3 sleep-in/out + KEY1 + mask_decon + tx_journal\n");
+	/* 9. off_mode=3 sleep-in/wake + DSC/PPS + snapshot replay restores full register parity */
+	{
+		size_t si, off = 0;
+		u8 live_buf[EXYNOS_DSIM_BL_MAX_TX_BYTES];
+		bool saw_dsc = false, saw_pps = false, saw_11 = false;
+		bool saw_f7 = false, saw_29 = false, saw_10 = false;
+
+		reset_hw();
+		init_bl_dev(&priv, &bd, &dev);
+		panel_model_init();
+		priv.decon_regs = g_hw.mock_decon_mmio;
+		priv.decon_trig_off = 0x30;
+		enable = true;
+		off_mode = DSIM_BL_OFF_KEY_28_10;
+		mask_decon = true;
+		wake_reinit = true;
+		g_hw.allow_sleep_cmds = true;
+
+		bd.props.power = FB_BLANK_POWERDOWN;
+		assert(exynos_dsim_bl_update_status(&bd) == 0);
+		assert(priv.blanked == true);
+		assert(priv.boot_snap_taken == true);
+		assert(priv.decon_held_masked == true);
+		assert((g_hw.mock_decon_mmio[0x30 / 4] & EXYNOS_DECON_TRIG_MASK) != 0);
+		for (i = 0; i < g_hw.num_pkts; i++) {
+			if (g_hw.pkts[i].dtype == MIPI_DSI_DCS_SHORT_WRITE &&
+			    g_hw.pkts[i].dcs_cmd == MIPI_DCS_ENTER_SLEEP_MODE)
+				saw_10 = true;
+		}
+		assert(saw_10);
+		assert(g_hw.panel_sleeping == true);
+		assert(priv.current_dbv == 0);
+
+		g_hw.num_pkts = 0;
+		bd.props.power = FB_BLANK_UNBLANK;
+		bd.props.brightness = 466;
+		assert(exynos_dsim_bl_update_status(&bd) == 0);
+		assert(priv.blanked == false);
+		assert(priv.decon_held_masked == false);
+		assert((g_hw.mock_decon_mmio[0x30 / 4] & EXYNOS_DECON_TRIG_MASK) == 0);
+		assert(g_hw.panel_sleeping == false);
+		assert(g_hw.panel_keys == 0);
+		assert(g_hw.panel_dsc_en && g_hw.panel_pps_valid && g_hw.panel_gamma_latched);
+		for (i = 0; i < g_hw.num_pkts; i++) {
+			if (g_hw.pkts[i].dtype == MIPI_DSI_COMPRESSION_MODE)
+				saw_dsc = true;
+			else if (g_hw.pkts[i].dtype == MIPI_DSI_PICTURE_PARAMETER_SET)
+				saw_pps = true;
+			else if (g_hw.pkts[i].dtype == MIPI_DSI_DCS_SHORT_WRITE &&
+				 g_hw.pkts[i].dcs_cmd == MIPI_DCS_EXIT_SLEEP_MODE)
+				saw_11 = true;
+			else if (g_hw.pkts[i].dtype == MIPI_DSI_DCS_LONG_WRITE &&
+				 g_hw.pkts[i].dcs_cmd == 0xf7 && g_hw.pkts[i].data[1] == 0x0f)
+				saw_f7 = true;
+			else if (g_hw.pkts[i].dtype == MIPI_DSI_DCS_SHORT_WRITE &&
+				 g_hw.pkts[i].dcs_cmd == MIPI_DCS_SET_DISPLAY_ON)
+				saw_29 = true;
+		}
+		assert(saw_dsc && saw_pps && saw_11 && saw_f7 && saw_29);
+		assert(g_hw.pkts[g_hw.num_pkts - 1].payload == expected_dbv_payload(466));
+
+		/* Verify byte-for-byte parity across EVERY panel slice vs fresh boot */
+		assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3, true) == 0);
+		for (si = 0; si < ARRAY_SIZE(exynos_dsim_bl_slices); si++) {
+			const struct exynos_dsim_bl_slice *s = &exynos_dsim_bl_slices[si];
+
+			assert(priv.snap_valid[si]);
+			assert(exynos_dsim_bl_read_span_locked(&priv, s->rd_reg, s->ofs, s->len, live_buf));
+			assert(memcmp(&priv.snap_buf[off], live_buf, s->len) == 0);
+			off += s->len;
+		}
+		assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3, false) == 0);
+		assert(g_hw.mutex_depth == 0);
+		printf("PASS: off_mode=3 sleep-in/wake reinit achieves 100%% byte-for-byte panel register parity\n");
+	}
 
 	/* 10. LP DCS readback sets 0x37 + 0x06 BTA, parses 1-byte/2-byte/long/error, verifies ECC, restores CLK_CTRL/DECON */
 	{
@@ -911,6 +1287,7 @@ int main(void)
 	init_bl_dev(&priv, &bd, &dev);
 	off_mode = DSIM_BL_OFF_KEY_28_10;
 	mask_decon = true;
+	wake_reinit = false;
 	g_hw.allow_sleep_cmds = true;
 	bd.props.power = FB_BLANK_POWERDOWN;
 	assert(exynos_dsim_bl_update_status(&bd) == 0);
@@ -924,9 +1301,129 @@ int main(void)
 	assert(g_hw.num_pkts == 5);
 	assert(g_hw.pkts[1].dcs_cmd == MIPI_DCS_EXIT_SLEEP_MODE);
 	assert(g_hw.pkts[2].dcs_cmd == MIPI_DCS_SET_DISPLAY_ON);
+	wake_reinit = true;
 	printf("PASS: wake preserves blank_mode even when off_mode changes mid-blank\n");
 
-	printf("ALL_TESTS_PASSED (15)\n");
+	/* 12. wake_reinit=0 reproduces 0x0F boosting error + slice mismatch; wake_reinit=1 heals it */
+	{
+		struct exynos_dsim_bl_read_res res;
+		size_t si, off = 0;
+		u8 live_buf[EXYNOS_DSIM_BL_MAX_TX_BYTES];
+		int diffs = 0;
+
+		reset_hw();
+		init_bl_dev(&priv, &bd, &dev);
+		panel_model_init();
+		off_mode = DSIM_BL_OFF_KEY_28_10;
+		wake_reinit = false;
+		g_hw.allow_sleep_cmds = true;
+		bd.props.power = FB_BLANK_POWERDOWN;
+		assert(exynos_dsim_bl_update_status(&bd) == 0);
+		bd.props.power = FB_BLANK_UNBLANK;
+		bd.props.brightness = 466;
+		assert(exynos_dsim_bl_update_status(&bd) == 0);
+
+		exynos_dsim_bl_read_dcs_locked(&priv, 0x0f, 1, &res);
+		assert(res.ret == 0 && res.data[0] == 0x80); /* Panel Boosting Error */
+		assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3, true) == 0);
+		for (si = 0; si < ARRAY_SIZE(exynos_dsim_bl_slices); si++) {
+			const struct exynos_dsim_bl_slice *s = &exynos_dsim_bl_slices[si];
+
+			assert(exynos_dsim_bl_read_span_locked(&priv, s->rd_reg, s->ofs, s->len, live_buf));
+			if (memcmp(&priv.snap_buf[off], live_buf, s->len) != 0)
+				diffs++;
+			off += s->len;
+		}
+		assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3, false) == 0);
+		assert(diffs >= 10);
+
+		/* Now wake_reinit=1 recovers 100% parity using captured boot_snap */
+		g_hw.num_pkts = 0;
+		wake_reinit = true;
+		bd.props.power = FB_BLANK_POWERDOWN;
+		assert(exynos_dsim_bl_update_status(&bd) == 0);
+		bd.props.power = FB_BLANK_UNBLANK;
+		bd.props.brightness = 466;
+		assert(exynos_dsim_bl_update_status(&bd) == 0);
+
+		exynos_dsim_bl_read_dcs_locked(&priv, 0x0f, 1, &res);
+		assert(res.ret == 0 && res.data[0] == 0xc0);
+		off = 0;
+		assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3, true) == 0);
+		for (si = 0; si < ARRAY_SIZE(exynos_dsim_bl_slices); si++) {
+			const struct exynos_dsim_bl_slice *s = &exynos_dsim_bl_slices[si];
+
+			assert(exynos_dsim_bl_read_span_locked(&priv, s->rd_reg, s->ofs, s->len, live_buf));
+			assert(memcmp(&priv.snap_buf[off], live_buf, s->len) == 0);
+			off += s->len;
+		}
+		assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3, false) == 0);
+		printf("PASS: wake_reinit=0 shows 0x0F=0x80 (%d diffs); wake_reinit=1 heals to 0x0F=0xC0 + 0 diffs\n", diffs);
+	}
+
+	/* 13. 5 consecutive sleep-in/wake cycles retain byte-for-byte parity & lock balance */
+	{
+		size_t si, off;
+		u8 live_buf[EXYNOS_DSIM_BL_MAX_TX_BYTES];
+
+		reset_hw();
+		init_bl_dev(&priv, &bd, &dev);
+		panel_model_init();
+		priv.decon_regs = g_hw.mock_decon_mmio;
+		priv.decon_trig_off = 0x30;
+		off_mode = DSIM_BL_OFF_KEY_28_10;
+		mask_decon = true;
+		wake_reinit = true;
+		g_hw.allow_sleep_cmds = true;
+
+		for (i = 0; i < 5; i++) {
+			g_hw.num_pkts = 0;
+			bd.props.power = FB_BLANK_POWERDOWN;
+			assert(exynos_dsim_bl_update_status(&bd) == 0);
+			assert(g_hw.panel_sleeping == true);
+
+			g_hw.num_pkts = 0;
+			bd.props.power = FB_BLANK_UNBLANK;
+			bd.props.brightness = 466;
+			assert(exynos_dsim_bl_update_status(&bd) == 0);
+			assert(g_hw.panel_sleeping == false);
+			assert(g_hw.panel_keys == 0);
+			assert((g_hw.mock_decon_mmio[0x30 / 4] & EXYNOS_DECON_TRIG_MASK) == 0);
+		}
+		off = 0;
+		assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3, true) == 0);
+		for (si = 0; si < ARRAY_SIZE(exynos_dsim_bl_slices); si++) {
+			const struct exynos_dsim_bl_slice *s = &exynos_dsim_bl_slices[si];
+
+			assert(exynos_dsim_bl_read_span_locked(&priv, s->rd_reg, s->ofs, s->len, live_buf));
+			assert(memcmp(&priv.snap_buf[off], live_buf, s->len) == 0);
+			off += s->len;
+		}
+		assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3, false) == 0);
+		assert(g_hw.mutex_depth == 0);
+		printf("PASS: 5 consecutive sleep-in/wake cycles retain full panel register parity\n");
+	}
+
+	/* 14. dcs_reg 4-arg offset+key parsing reads KEY2 gpara slice cleanly and relocks keys */
+	{
+		struct file f = {};
+		struct seq_file m = { .private = &priv };
+		const char *cmd = "f4 2 c 2";
+
+		reset_hw();
+		init_bl_dev(&priv, &bd, &dev);
+		panel_model_init();
+		f.f_inode.i_private = &priv;
+		assert(dcs_reg_write(&f, cmd, strlen(cmd), NULL) == (ssize_t)strlen(cmd));
+		assert(priv.probe_reg == 0xf4 && priv.probe_len == 2 &&
+		       priv.probe_ofs == 0x0c && priv.probe_key == 2);
+		assert(dcs_reg_show(&m, NULL) == 0);
+		assert(g_hw.panel_keys == 0);
+		assert(g_hw.mutex_depth == 0);
+		printf("PASS: dcs_reg 4-arg gpara+key probe unlocks/reads/relocks cleanly\n");
+	}
+
+	printf("ALL_TESTS_PASSED (18)\n");
 	return 0;
 }
 EOF

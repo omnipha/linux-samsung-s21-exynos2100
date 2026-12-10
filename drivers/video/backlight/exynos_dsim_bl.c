@@ -101,8 +101,14 @@
 #define EXYNOS_DSIM_BL_DEFAULT_MIN		8
 #define EXYNOS_DSIM_BL_DEFAULT_MAX		2047
 #define EXYNOS_DSIM_BL_DEFAULT_LEVEL		1023
-#define EXYNOS_DSIM_BL_JOURNAL_LEN		64
+#define EXYNOS_DSIM_BL_JOURNAL_LEN		128
 #define EXYNOS_DSIM_BL_MAX_RX_WORDS		16
+#define EXYNOS_DSIM_BL_MAX_TX_BYTES		256
+#define EXYNOS_DSIM_BL_SNAP_BUF_LEN		768
+
+#define EXYNOS_DSIM_KEY1			BIT(0)
+#define EXYNOS_DSIM_KEY2			BIT(1)
+#define EXYNOS_DSIM_KEY3			BIT(2)
 
 enum exynos_dsim_bl_off_mode {
 	DSIM_BL_OFF_28_ONLY = 0,
@@ -124,6 +130,11 @@ static bool mask_decon;
 module_param(mask_decon, bool, 0644);
 MODULE_PARM_DESC(mask_decon,
 		 "Mask DECON0 HW TE trigger while panel is blanked (default false)");
+
+static bool wake_reinit = true;
+module_param(wake_reinit, bool, 0644);
+MODULE_PARM_DESC(wake_reinit,
+		 "Reinitialize DSC/PPS and fresh-boot calibration slices on wake from 0x10 sleep-in (default true)");
 
 static bool read_lp = true;
 module_param(read_lp, bool, 0644);
@@ -194,8 +205,96 @@ struct exynos_dsim_bl {
 	u8 blank_mode;
 	u8 probe_reg;
 	u8 probe_len;
+	u16 probe_ofs;
+	u8 probe_key;
+	bool boot_snap_taken;
+	u8 snap_buf[EXYNOS_DSIM_BL_SNAP_BUF_LEN];
+	bool snap_valid[64];
 	struct exynos_dsim_bl_tx_entry journal[EXYNOS_DSIM_BL_JOURNAL_LEN];
 	u32 journal_seq;
+};
+
+struct exynos_dsim_bl_slice {
+	const char *name;
+	u8 rd_reg;
+	u8 wr_reg;
+	u16 ofs;
+	u16 len;
+	u8 key_mask;
+	bool replay;
+};
+
+/*
+ * Exact s6e3had (unbound3_a3_s0 / AMB681XV01) writable configuration slices from
+ * the vendor panel init/BL/FPS/mDNIe sequences, plus read-only state & MTP
+ * gamma/ELVSS slices for byte-for-byte wake parity checks.
+ */
+static const struct exynos_dsim_bl_slice exynos_dsim_bl_slices[] = {
+	{ "err_fg_f4",  0xf4, 0xf4, 0x002c,   1, EXYNOS_DSIM_KEY2, true },
+	{ "err_fg_ed",  0xed, 0xed, 0x0001,   2, EXYNOS_DSIM_KEY2, true },
+	{ "chg_pump",   0xf4, 0xf4, 0x000c,   2, EXYNOS_DSIM_KEY2, true },
+	{ "wacom_1",    0xb9, 0xb9, 0x000d,   2, EXYNOS_DSIM_KEY2, true },
+	{ "wacom_2",    0xb9, 0xb9, 0x0010,   1, EXYNOS_DSIM_KEY2, true },
+	{ "smooth_dim", 0xc2, 0xc2, 0x000d,   1, EXYNOS_DSIM_KEY2, true },
+	{ "dia_set",    0x91, 0x91, 0x0067,   1, EXYNOS_DSIM_KEY2, true },
+	{ "dia_on",     0x91, 0x91, 0x003e,   1, EXYNOS_DSIM_KEY2, true },
+	{ "ffc",        0xc5, 0xc5, 0x0012,   6, EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3, true },
+	{ "mca_1",      0x95, 0x95, 0x0002,   1, EXYNOS_DSIM_KEY2, true },
+	{ "mca_2",      0x96, 0x96, 0x0005,   1, EXYNOS_DSIM_KEY2, true },
+	{ "gamma_sel",  0xc6, 0xc6, 0x03e3,   1, EXYNOS_DSIM_KEY2, true },
+	{ "c2_elvss",   0xc2, 0xc2, 0x0011,   1, EXYNOS_DSIM_KEY2, true },
+	{ "c2_sync",    0xc2, 0xc2, 0x000c,   1, EXYNOS_DSIM_KEY2, true },
+	{ "c2_hbm",     0xc2, 0xc2, 0x0000,   1, EXYNOS_DSIM_KEY2, true },
+	{ "gamma_wr0",  0xc6, 0xc6, 0x03e4,  25, EXYNOS_DSIM_KEY2, true },
+	{ "gamma_wr1",  0xc7, 0xc7, 0x0000,  45, EXYNOS_DSIM_KEY2, true },
+	{ "aor_onoff",  0xc7, 0xc7, 0x0053,   1, EXYNOS_DSIM_KEY2, true },
+	{ "aor_val",    0xc7, 0xc7, 0x0054,   2, EXYNOS_DSIM_KEY2, true },
+	{ "vaint",      0xf4, 0xf4, 0x0050,   1, EXYNOS_DSIM_KEY2, true },
+	{ "irc_mode",   0x91, 0x91, 0x00c3,   4, EXYNOS_DSIM_KEY2, true },
+	{ "tset",       0xb1, 0xb1, 0x000d,   1, EXYNOS_DSIM_KEY2, true },
+	{ "acl_set1",   0xc7, 0xc7, 0x0291,   6, EXYNOS_DSIM_KEY2, true },
+	{ "acl_set2",   0xc7, 0xc7, 0x029f,   4, EXYNOS_DSIM_KEY2, true },
+	{ "lfd_on_1",   0xbd, 0xbd, 0x0000,   1, EXYNOS_DSIM_KEY2, true },
+	{ "lfd_frm",    0xbd, 0xbd, 0x0006,   5, EXYNOS_DSIM_KEY2, true },
+	{ "lfd_on_2",   0xbd, 0xbd, 0x0017,   1, EXYNOS_DSIM_KEY2, true },
+	{ "osc_1",      0xf2, 0xf2, 0x0003,   1, EXYNOS_DSIM_KEY2, true },
+	{ "osc_2",      0xf2, 0xf2, 0x0044,   1, EXYNOS_DSIM_KEY2, true },
+	{ "te_frm",     0xb9, 0xb9, 0x0000,   5, EXYNOS_DSIM_KEY2, true },
+	{ "vfp_hs",     0xf2, 0xf2, 0x0006,   2, EXYNOS_DSIM_KEY2, true },
+	{ "vfp_ns",     0xf2, 0xf2, 0x000d,   2, EXYNOS_DSIM_KEY2, true },
+	{ "fps",        0x60, 0x60, 0x0000,   2, EXYNOS_DSIM_KEY2, true },
+	{ "osc_sel",    0x6a, 0x6a, 0x0034,   1, EXYNOS_DSIM_KEY2, true },
+	{ "wrctrld",    0x54, 0x53, 0x0000,   1, 0, true },
+	{ "acl_ctrl",   0x56, 0x55, 0x0000,   1, 0, true },
+	{ "mdnie_0",    0xdf, 0xdf, 0x0000, 124, EXYNOS_DSIM_KEY2, true },
+	{ "mdnie_1",    0xde, 0xde, 0x0000, 196, EXYNOS_DSIM_KEY2, true },
+	{ "mdnie_2",    0xdd, 0xdd, 0x0000,  19, EXYNOS_DSIM_KEY2, true },
+	/* Read-only status, calibration, and MTP gamma verification slices */
+	{ "rddpm",      0x0a, 0x0a, 0x0000,   1, 0, false },
+	{ "rdddm",      0x0d, 0x0d, 0x0000,   1, 0, false },
+	{ "rddsm",      0x0e, 0x0e, 0x0000,   1, 0, false },
+	{ "self_diag",  0x0f, 0x0f, 0x0000,   1, 0, false },
+	{ "dsi_err",    0x05, 0x05, 0x0000,   1, 0, false },
+	{ "dbv",        0x52, 0x52, 0x0000,   2, 0, false },
+	{ "vint_rd",    0xf4, 0xf4, 0x0004,   1, EXYNOS_DSIM_KEY2, false },
+	{ "elvss_rd",   0xb5, 0xb5, 0x0000,  23, EXYNOS_DSIM_KEY2, false },
+	{ "gamma_mtp",  0xb2, 0xb2, 0x0027,  84, EXYNOS_DSIM_KEY2, false },
+	{ "irc_rd",     0x92, 0x92, 0x000a,  33, EXYNOS_DSIM_KEY2, false },
+	{ "err_fg_rd",  0xee, 0xee, 0x0000,   1, EXYNOS_DSIM_KEY2, false },
+};
+
+static const u8 s6e3had_wqhd_pps[128] = {
+	0x11, 0x00, 0x00, 0x89, 0x30, 0x80, 0x0c, 0x80,
+	0x05, 0xa0, 0x00, 0x28, 0x02, 0xd0, 0x02, 0xd0,
+	0x02, 0x00, 0x02, 0x68, 0x00, 0x20, 0x04, 0x6c,
+	0x00, 0x0a, 0x00, 0x0c, 0x02, 0x77, 0x01, 0xe9,
+	0x18, 0x00, 0x10, 0xf0, 0x03, 0x0c, 0x20, 0x00,
+	0x06, 0x0b, 0x0b, 0x33, 0x0e, 0x1c, 0x2a, 0x38,
+	0x46, 0x54, 0x62, 0x69, 0x70, 0x77, 0x79, 0x7b,
+	0x7d, 0x7e, 0x01, 0x02, 0x01, 0x00, 0x09, 0x40,
+	0x09, 0xbe, 0x19, 0xfc, 0x19, 0xfa, 0x19, 0xf8,
+	0x1a, 0x38, 0x1a, 0x78, 0x1a, 0xb6, 0x2a, 0xf6,
+	0x2b, 0x34, 0x2b, 0x74, 0x3b, 0x74, 0x6b, 0xf4,
 };
 
 static u8 exynos_dsim_bl_calc_ecc(u8 d0, u8 d1, u8 d2)
@@ -321,15 +420,19 @@ static void exynos_dsim_bl_record_tx(struct exynos_dsim_bl *dsim_bl,
 	ent->ret = ret;
 }
 
-static int exynos_dsim_bl_send_pkt(struct exynos_dsim_bl *dsim_bl, u32 hdr,
-				   bool has_payload, u32 payload,
+static int exynos_dsim_bl_send_raw(struct exynos_dsim_bl *dsim_bl, u32 hdr,
+				   const u8 *buf, size_t len,
 				   const char *cmd_name)
 {
-	u32 esc, orig_esc, fifo_pre, fifo, isrc;
+	u32 esc, orig_esc, fifo_pre, fifo, isrc, jpay = 0;
+	size_t i, w;
 	int ret;
 
+	for (i = 0; i < len && i < 4; i++)
+		jpay |= (u32)buf[i] << (i * 8);
+
 	if (!exynos_dsim_bl_hw_ready(dsim_bl)) {
-		exynos_dsim_bl_record_tx(dsim_bl, cmd_name, hdr, payload,
+		exynos_dsim_bl_record_tx(dsim_bl, cmd_name, hdr, jpay,
 					 0, 0, 0, -ENODEV);
 		return -ENODEV;
 	}
@@ -339,7 +442,7 @@ static int exynos_dsim_bl_send_pkt(struct exynos_dsim_bl *dsim_bl, u32 hdr,
 		dev_warn_ratelimited(dsim_bl->dev,
 				     "timed out waiting for DSIM0 blanking window (%s)\n",
 				     cmd_name);
-		exynos_dsim_bl_record_tx(dsim_bl, cmd_name, hdr, payload,
+		exynos_dsim_bl_record_tx(dsim_bl, cmd_name, hdr, jpay,
 					 readl(dsim_bl->regs + EXYNOS_DSIM_FIFOCTRL),
 					 0, readl(dsim_bl->regs + EXYNOS_DSIM_INTSRC),
 					 ret);
@@ -355,8 +458,12 @@ static int exynos_dsim_bl_send_pkt(struct exynos_dsim_bl *dsim_bl, u32 hdr,
 	writel(EXYNOS_DSIM_INTSRC_CMD_MASK, dsim_bl->regs + EXYNOS_DSIM_INTSRC);
 
 	writel(EXYNOS_DSIM_CMD_PKT_GO_EN, dsim_bl->regs + EXYNOS_DSIM_CMD_CONFIG);
-	if (has_payload)
-		writel(payload, dsim_bl->regs + EXYNOS_DSIM_PAYLOAD);
+	for (i = 0; i < len; i += 4) {
+		w = 0;
+		for (fifo = 0; fifo < 4 && i + fifo < len; fifo++)
+			w |= (size_t)buf[i + fifo] << (fifo * 8);
+		writel((u32)w, dsim_bl->regs + EXYNOS_DSIM_PAYLOAD);
+	}
 	writel(hdr, dsim_bl->regs + EXYNOS_DSIM_PKTHDR);
 	writel(0, dsim_bl->regs + EXYNOS_DSIM_CMD_CONFIG);
 
@@ -372,7 +479,7 @@ static int exynos_dsim_bl_send_pkt(struct exynos_dsim_bl *dsim_bl, u32 hdr,
 		dev_warn_ratelimited(dsim_bl->dev,
 				     "DSIM0 FIFO drain timeout (%s, FIFOCTRL=0x%08x INTSRC=0x%08x)\n",
 				     cmd_name, fifo, isrc);
-		exynos_dsim_bl_record_tx(dsim_bl, cmd_name, hdr, payload,
+		exynos_dsim_bl_record_tx(dsim_bl, cmd_name, hdr, jpay,
 					 fifo_pre, fifo, isrc, ret);
 		return ret;
 	}
@@ -381,30 +488,85 @@ static int exynos_dsim_bl_send_pkt(struct exynos_dsim_bl *dsim_bl, u32 hdr,
 		dev_warn_ratelimited(dsim_bl->dev,
 				     "DSIM0 %s error (INTSRC=0x%08x)\n",
 				     cmd_name, isrc);
-		exynos_dsim_bl_record_tx(dsim_bl, cmd_name, hdr, payload,
+		exynos_dsim_bl_record_tx(dsim_bl, cmd_name, hdr, jpay,
 					 fifo_pre, fifo, isrc, -EIO);
 		return -EIO;
 	}
 
-	exynos_dsim_bl_record_tx(dsim_bl, cmd_name, hdr, payload,
+	exynos_dsim_bl_record_tx(dsim_bl, cmd_name, hdr, jpay,
 				 fifo_pre, fifo, isrc, 0);
 	return 0;
 }
 
+static int exynos_dsim_bl_send_dcs_buf(struct exynos_dsim_bl *dsim_bl,
+				       const u8 *buf, size_t len,
+				       const char *cmd_name)
+{
+	u32 hdr;
+
+	if (!len || !buf)
+		return -EINVAL;
+
+	if (len == 1) {
+		hdr = ((u32)buf[0] << 8) | MIPI_DSI_DCS_SHORT_WRITE;
+		return exynos_dsim_bl_send_raw(dsim_bl, hdr, NULL, 0, cmd_name);
+	}
+
+	hdr = (((u32)len & 0xffffU) << 8) | MIPI_DSI_DCS_LONG_WRITE;
+	return exynos_dsim_bl_send_raw(dsim_bl, hdr, buf, len, cmd_name);
+}
+
+static int exynos_dsim_bl_send_gpara(struct exynos_dsim_bl *dsim_bl,
+				     u8 reg, u16 ofs)
+{
+	u8 gpara[4];
+
+	if (!ofs)
+		return 0;
+
+	gpara[0] = 0xb0;
+	gpara[1] = (ofs >> 8) & 0xff;
+	gpara[2] = ofs & 0xff;
+	gpara[3] = reg;
+	return exynos_dsim_bl_send_dcs_buf(dsim_bl, gpara, sizeof(gpara),
+					   "DCS 0xB0");
+}
+
+static int exynos_dsim_bl_send_reg_ofs(struct exynos_dsim_bl *dsim_bl,
+				       u8 reg, u16 ofs,
+				       const u8 *data, size_t len,
+				       const char *cmd_name)
+{
+	u8 pkt[EXYNOS_DSIM_BL_MAX_TX_BYTES];
+	int ret;
+
+	if (!len || len + 1 > sizeof(pkt))
+		return -EINVAL;
+
+	if (ofs) {
+		ret = exynos_dsim_bl_send_gpara(dsim_bl, reg, ofs);
+		if (ret)
+			return ret;
+	}
+
+	pkt[0] = reg;
+	memcpy(&pkt[1], data, len);
+	return exynos_dsim_bl_send_dcs_buf(dsim_bl, pkt, len + 1, cmd_name);
+}
+
 static int exynos_dsim_bl_send_dbv(struct exynos_dsim_bl *dsim_bl, u32 dbv)
 {
-	u8 msb = (dbv >> 8) & 0x07;
-	u8 lsb = dbv & 0xff;
-	u32 payload = MIPI_DCS_SET_DISPLAY_BRIGHTNESS | ((u32)msb << 8) |
-		      ((u32)lsb << 16);
-	u32 hdr = (3U << 8) | MIPI_DSI_DCS_LONG_WRITE;
+	u8 buf[3] = {
+		MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
+		(dbv >> 8) & 0x07,
+		dbv & 0xff,
+	};
 
-	return exynos_dsim_bl_send_pkt(dsim_bl, hdr, true, payload, "DCS 0x51");
+	return exynos_dsim_bl_send_dcs_buf(dsim_bl, buf, sizeof(buf), "DCS 0x51");
 }
 
 static int exynos_dsim_bl_send_dcs(struct exynos_dsim_bl *dsim_bl, u8 cmd)
 {
-	u32 hdr = ((u32)cmd << 8) | MIPI_DSI_DCS_SHORT_WRITE;
 	const char *cmd_name;
 
 	switch (cmd) {
@@ -425,18 +587,57 @@ static int exynos_dsim_bl_send_dcs(struct exynos_dsim_bl *dsim_bl, u8 cmd)
 		break;
 	}
 
-	return exynos_dsim_bl_send_pkt(dsim_bl, hdr, false, 0, cmd_name);
+	return exynos_dsim_bl_send_dcs_buf(dsim_bl, &cmd, 1, cmd_name);
 }
 
-static int exynos_dsim_bl_send_test_key_lvl1(struct exynos_dsim_bl *dsim_bl,
-					     bool unlock)
+static int exynos_dsim_bl_send_key_one(struct exynos_dsim_bl *dsim_bl,
+				       u8 reg, u8 v, const char *cmd_name)
 {
-	u8 val = unlock ? 0xa5 : 0x5a;
-	u32 payload = 0x9fU | ((u32)val << 8) | ((u32)val << 16);
-	u32 hdr = (3U << 8) | MIPI_DSI_DCS_LONG_WRITE;
+	u8 buf[3] = { reg, v, v };
 
-	return exynos_dsim_bl_send_pkt(dsim_bl, hdr, true, payload,
-				       unlock ? "KEY1 ON" : "KEY1 OFF");
+	return exynos_dsim_bl_send_dcs_buf(dsim_bl, buf, sizeof(buf), cmd_name);
+}
+
+static int exynos_dsim_bl_set_keys(struct exynos_dsim_bl *dsim_bl,
+				   u8 key_mask, bool unlock)
+{
+	int ret = 0, r;
+
+	if (unlock) {
+		if (key_mask & EXYNOS_DSIM_KEY1) {
+			r = exynos_dsim_bl_send_key_one(dsim_bl, 0x9f, 0xa5, "KEY1 ON");
+			if (r)
+				ret = r;
+		}
+		if (key_mask & EXYNOS_DSIM_KEY2) {
+			r = exynos_dsim_bl_send_key_one(dsim_bl, 0xf0, 0x5a, "KEY2 ON");
+			if (r)
+				ret = r;
+		}
+		if (key_mask & EXYNOS_DSIM_KEY3) {
+			r = exynos_dsim_bl_send_key_one(dsim_bl, 0xfc, 0x5a, "KEY3 ON");
+			if (r)
+				ret = r;
+		}
+	} else {
+		if (key_mask & EXYNOS_DSIM_KEY3) {
+			r = exynos_dsim_bl_send_key_one(dsim_bl, 0xfc, 0xa5, "KEY3 OFF");
+			if (r)
+				ret = r;
+		}
+		if (key_mask & EXYNOS_DSIM_KEY2) {
+			r = exynos_dsim_bl_send_key_one(dsim_bl, 0xf0, 0xa5, "KEY2 OFF");
+			if (r)
+				ret = r;
+		}
+		if (key_mask & EXYNOS_DSIM_KEY1) {
+			r = exynos_dsim_bl_send_key_one(dsim_bl, 0x9f, 0x5a, "KEY1 OFF");
+			if (r)
+				ret = r;
+		}
+	}
+
+	return ret;
 }
 
 static void exynos_dsim_bl_drain_rxfifo(struct exynos_dsim_bl *dsim_bl)
@@ -501,15 +702,16 @@ static void exynos_dsim_bl_parse_rx(struct exynos_dsim_bl_read_res *res)
 	}
 }
 
-static void exynos_dsim_bl_read_dcs_locked(struct exynos_dsim_bl *dsim_bl,
-					   u8 reg, u8 max_len,
-					   struct exynos_dsim_bl_read_res *res)
+static void exynos_dsim_bl_read_dcs_ofs_locked(struct exynos_dsim_bl *dsim_bl,
+					       u8 reg, u16 ofs, u8 max_len,
+					       struct exynos_dsim_bl_read_res *res)
 {
 	u32 orig_clk, orig_esc, esc, fifo, isrc, hdr;
 	bool use_lp = READ_ONCE(read_lp);
 	bool use_tx_lp = READ_ONCE(read_tx_lp);
 	bool use_pkt_go = READ_ONCE(read_pkt_go);
 	unsigned int presc = READ_ONCE(read_prescaler);
+	bool we_masked = false;
 	int ret;
 
 	memset(res, 0, sizeof(*res));
@@ -521,8 +723,19 @@ static void exynos_dsim_bl_read_dcs_locked(struct exynos_dsim_bl *dsim_bl,
 		return;
 	}
 
-	if (!dsim_bl->decon_held_masked)
+	if (!dsim_bl->decon_held_masked) {
 		exynos_dsim_bl_decon_set_mask(dsim_bl, true);
+		dsim_bl->decon_held_masked = true;
+		we_masked = true;
+	}
+
+	if (ofs) {
+		ret = exynos_dsim_bl_send_gpara(dsim_bl, reg, ofs);
+		if (ret) {
+			res->ret = ret;
+			goto out_unmask;
+		}
+	}
 
 	ret = exynos_dsim_bl_wait_blanking(dsim_bl);
 	if (ret) {
@@ -615,17 +828,96 @@ out_restore:
 	if (presc > 0 && presc <= 255)
 		writel(orig_clk, dsim_bl->regs + EXYNOS_DSIM_CLK_CTRL);
 out_unmask:
-	if (!dsim_bl->decon_held_masked)
+	if (we_masked) {
 		exynos_dsim_bl_decon_set_mask(dsim_bl, false);
+		dsim_bl->decon_held_masked = false;
+	}
+}
+
+static void exynos_dsim_bl_read_dcs_locked(struct exynos_dsim_bl *dsim_bl,
+					   u8 reg, u8 max_len,
+					   struct exynos_dsim_bl_read_res *res)
+{
+	exynos_dsim_bl_read_dcs_ofs_locked(dsim_bl, reg, 0, max_len, res);
+}
+
+static bool exynos_dsim_bl_read_span_locked(struct exynos_dsim_bl *dsim_bl,
+					    u8 reg, u16 ofs, u16 len,
+					    u8 *out_buf)
+{
+	struct exynos_dsim_bl_read_res res;
+	u16 pos = 0;
+
+	while (pos < len) {
+		u8 chunk = (len - pos) > 16 ? 16 : (u8)(len - pos);
+
+		exynos_dsim_bl_read_dcs_ofs_locked(dsim_bl, reg,
+						   (u16)(ofs + pos), chunk,
+						   &res);
+		if (res.ret || !res.ecc_ok || res.err_report ||
+		    res.data_len != chunk)
+			return false;
+		memcpy(out_buf + pos, res.data, chunk);
+		pos += chunk;
+	}
+
+	return true;
+}
+
+static void exynos_dsim_bl_capture_boot_snap_locked(struct exynos_dsim_bl *dsim_bl)
+{
+	bool we_masked = false;
+	size_t i, off = 0;
+
+	if (dsim_bl->boot_snap_taken || dsim_bl->blanked)
+		return;
+	if (ARRAY_SIZE(exynos_dsim_bl_slices) > ARRAY_SIZE(dsim_bl->snap_valid))
+		return;
+
+	if (!dsim_bl->decon_held_masked) {
+		exynos_dsim_bl_decon_set_mask(dsim_bl, true);
+		dsim_bl->decon_held_masked = true;
+		we_masked = true;
+	}
+
+	exynos_dsim_bl_set_keys(dsim_bl,
+				EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3,
+				true);
+
+	for (i = 0; i < ARRAY_SIZE(exynos_dsim_bl_slices); i++) {
+		const struct exynos_dsim_bl_slice *s = &exynos_dsim_bl_slices[i];
+
+		if (off + s->len > sizeof(dsim_bl->snap_buf)) {
+			dsim_bl->snap_valid[i] = false;
+			continue;
+		}
+		dsim_bl->snap_valid[i] = exynos_dsim_bl_read_span_locked(
+			dsim_bl, s->rd_reg, s->ofs, s->len,
+			&dsim_bl->snap_buf[off]);
+		off += s->len;
+	}
+
+	exynos_dsim_bl_set_keys(dsim_bl,
+				EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3,
+				false);
+
+	if (we_masked) {
+		exynos_dsim_bl_decon_set_mask(dsim_bl, false);
+		dsim_bl->decon_held_masked = false;
+	}
+
+	dsim_bl->boot_snap_taken = true;
 }
 
 static int exynos_dsim_bl_blank_off(struct exynos_dsim_bl *dsim_bl, int mode)
 {
+	bool sleep_mode = (mode == DSIM_BL_OFF_28_10 || mode == DSIM_BL_OFF_KEY_28_10);
+	bool use_key1 = (mode == DSIM_BL_OFF_KEY_28 || mode == DSIM_BL_OFF_KEY_28_10);
 	int ret = 0;
 	int r;
 
-	if (mode == DSIM_BL_OFF_KEY_28 || mode == DSIM_BL_OFF_KEY_28_10) {
-		r = exynos_dsim_bl_send_test_key_lvl1(dsim_bl, true);
+	if (use_key1) {
+		r = exynos_dsim_bl_set_keys(dsim_bl, EXYNOS_DSIM_KEY1, true);
 		if (r)
 			ret = r;
 	}
@@ -634,49 +926,179 @@ static int exynos_dsim_bl_blank_off(struct exynos_dsim_bl *dsim_bl, int mode)
 	if (r)
 		ret = r;
 
-	if (mode == DSIM_BL_OFF_28_10 || mode == DSIM_BL_OFF_KEY_28_10) {
+	if (sleep_mode) {
 		msleep(20);
+		r = exynos_dsim_bl_set_keys(dsim_bl, EXYNOS_DSIM_KEY2, true);
+		if (r)
+			ret = r;
 		r = exynos_dsim_bl_send_dcs(dsim_bl, MIPI_DCS_ENTER_SLEEP_MODE);
 		if (r)
 			ret = r;
-		msleep(120);
-	}
-
-	if (mode == DSIM_BL_OFF_KEY_28 || mode == DSIM_BL_OFF_KEY_28_10) {
-		r = exynos_dsim_bl_send_test_key_lvl1(dsim_bl, false);
+		usleep_range(10000, 12000);
+		r = exynos_dsim_bl_set_keys(dsim_bl, EXYNOS_DSIM_KEY2, false);
 		if (r)
 			ret = r;
 	}
+
+	if (use_key1) {
+		r = exynos_dsim_bl_set_keys(dsim_bl, EXYNOS_DSIM_KEY1, false);
+		if (r)
+			ret = r;
+	}
+
+	if (sleep_mode)
+		msleep(120);
+
+	return ret;
+}
+
+static int exynos_dsim_bl_replay_slices(struct exynos_dsim_bl *dsim_bl)
+{
+	static const u8 err_fg_1_def[1] = { 0x18 };
+	static const u8 err_fg_2_def[2] = { 0x40, 0x20 };
+	static const u8 chg_pump_def[2] = { 0xc0, 0x56 };
+	static const u8 ffc_def[6] = { 0x11, 0x10, 0x50, 0x05, 0x49, 0x23 };
+	static const u8 wrctrld_def[1] = { 0x20 };
+	static const u8 te_on[2] = { MIPI_DCS_SET_TEAR_ON, 0x00 };
+	static const u8 caset[5] = { MIPI_DCS_SET_COLUMN_ADDRESS, 0x00, 0x00, 0x05, 0x9f };
+	static const u8 paset[5] = { MIPI_DCS_SET_PAGE_ADDRESS, 0x00, 0x00, 0x0c, 0x7f };
+	static const u8 scaler[2] = { 0xba, 0x01 };
+	static const u8 gamma_latch[2] = { 0xf7, 0x0f };
+	size_t i, off = 0;
+	int ret = 0, r;
+
+	r = exynos_dsim_bl_send_dcs_buf(dsim_bl, caset, sizeof(caset), "DCS 0x2A");
+	if (r)
+		ret = r;
+	r = exynos_dsim_bl_send_dcs_buf(dsim_bl, paset, sizeof(paset), "DCS 0x2B");
+	if (r)
+		ret = r;
+	r = exynos_dsim_bl_send_dcs_buf(dsim_bl, scaler, sizeof(scaler), "DCS 0xBA");
+	if (r)
+		ret = r;
+
+	for (i = 0; i < ARRAY_SIZE(exynos_dsim_bl_slices); i++) {
+		const struct exynos_dsim_bl_slice *s = &exynos_dsim_bl_slices[i];
+
+		if (s->replay) {
+			const u8 *src = NULL;
+			u16 len = s->len;
+
+			if (dsim_bl->boot_snap_taken &&
+			    i < ARRAY_SIZE(dsim_bl->snap_valid) &&
+			    dsim_bl->snap_valid[i] &&
+			    off + len <= sizeof(dsim_bl->snap_buf)) {
+				src = &dsim_bl->snap_buf[off];
+			} else if (s->wr_reg == 0xf4 && s->ofs == 0x002c) {
+				src = err_fg_1_def;
+			} else if (s->wr_reg == 0xed && s->ofs == 0x0001) {
+				src = err_fg_2_def;
+			} else if (s->wr_reg == 0xf4 && s->ofs == 0x000c) {
+				src = chg_pump_def;
+			} else if (s->wr_reg == 0xc5 && s->ofs == 0x0012) {
+				src = ffc_def;
+			} else if (s->wr_reg == MIPI_DCS_WRITE_CONTROL_DISPLAY) {
+				src = wrctrld_def;
+			}
+
+			if (src) {
+				r = exynos_dsim_bl_send_reg_ofs(dsim_bl, s->wr_reg,
+								s->ofs, src, len,
+								s->name);
+				if (r)
+					ret = r;
+			}
+		}
+		off += s->len;
+	}
+
+	r = exynos_dsim_bl_send_dcs_buf(dsim_bl, gamma_latch, sizeof(gamma_latch),
+					"DCS 0xF7");
+	if (r)
+		ret = r;
+	r = exynos_dsim_bl_send_dcs_buf(dsim_bl, te_on, sizeof(te_on),
+					"DCS 0x35");
+	if (r)
+		ret = r;
 
 	return ret;
 }
 
 static int exynos_dsim_bl_wake_on(struct exynos_dsim_bl *dsim_bl, int mode)
 {
+	bool sleep_mode = (mode == DSIM_BL_OFF_28_10 || mode == DSIM_BL_OFF_KEY_28_10);
+	bool use_key1 = (mode == DSIM_BL_OFF_KEY_28 || mode == DSIM_BL_OFF_KEY_28_10);
+	bool do_reinit = sleep_mode && READ_ONCE(wake_reinit);
+	bool we_masked = false;
+	u32 pps_hdr;
 	int ret = 0;
 	int r;
 
-	if (mode == DSIM_BL_OFF_KEY_28 || mode == DSIM_BL_OFF_KEY_28_10) {
-		r = exynos_dsim_bl_send_test_key_lvl1(dsim_bl, true);
+	if (do_reinit && !dsim_bl->decon_held_masked) {
+		exynos_dsim_bl_decon_set_mask(dsim_bl, true);
+		dsim_bl->decon_held_masked = true;
+		we_masked = true;
+	}
+
+	if (use_key1) {
+		r = exynos_dsim_bl_set_keys(dsim_bl, EXYNOS_DSIM_KEY1, true);
 		if (r)
 			ret = r;
 	}
 
-	if (mode == DSIM_BL_OFF_28_10 || mode == DSIM_BL_OFF_KEY_28_10) {
+	if (do_reinit) {
+		r = exynos_dsim_bl_set_keys(dsim_bl, EXYNOS_DSIM_KEY2, true);
+		if (r)
+			ret = r;
+		r = exynos_dsim_bl_send_raw(dsim_bl,
+					    (0x01U << 8) | MIPI_DSI_COMPRESSION_MODE,
+					    NULL, 0, "DSC 0x07");
+		if (r)
+			ret = r;
+		pps_hdr = ((u32)sizeof(s6e3had_wqhd_pps) << 8) |
+			  MIPI_DSI_PICTURE_PARAMETER_SET;
+		r = exynos_dsim_bl_send_raw(dsim_bl, pps_hdr,
+					    s6e3had_wqhd_pps,
+					    sizeof(s6e3had_wqhd_pps),
+					    "PPS 0x0A");
+		if (r)
+			ret = r;
+		r = exynos_dsim_bl_set_keys(dsim_bl, EXYNOS_DSIM_KEY3, true);
+		if (r)
+			ret = r;
+	}
+
+	if (sleep_mode) {
 		r = exynos_dsim_bl_send_dcs(dsim_bl, MIPI_DCS_EXIT_SLEEP_MODE);
 		if (r)
 			ret = r;
 		msleep(120);
 	}
 
+	if (do_reinit) {
+		r = exynos_dsim_bl_replay_slices(dsim_bl);
+		if (r)
+			ret = r;
+		r = exynos_dsim_bl_set_keys(dsim_bl,
+					    EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3,
+					    false);
+		if (r)
+			ret = r;
+	}
+
 	r = exynos_dsim_bl_send_dcs(dsim_bl, MIPI_DCS_SET_DISPLAY_ON);
 	if (r)
 		ret = r;
 
-	if (mode == DSIM_BL_OFF_KEY_28 || mode == DSIM_BL_OFF_KEY_28_10) {
-		r = exynos_dsim_bl_send_test_key_lvl1(dsim_bl, false);
+	if (use_key1) {
+		r = exynos_dsim_bl_set_keys(dsim_bl, EXYNOS_DSIM_KEY1, false);
 		if (r)
 			ret = r;
+	}
+
+	if (we_masked) {
+		exynos_dsim_bl_decon_set_mask(dsim_bl, false);
+		dsim_bl->decon_held_masked = false;
 	}
 
 	return ret;
@@ -689,9 +1111,10 @@ static int exynos_dsim_bl_update_status(struct backlight_device *bd)
 	bool want_blank = backlight_is_blank(bd) || brightness <= 0;
 	int mode = clamp_t(int, READ_ONCE(off_mode), 0, 3);
 	bool hold_decon = READ_ONCE(mask_decon);
+	bool skip_dbv = false;
 	u32 dbv;
 	int disp_ret = 0;
-	int dbv_ret;
+	int dbv_ret = 0;
 
 	mutex_lock(&dsim_bl->lock);
 
@@ -699,32 +1122,47 @@ static int exynos_dsim_bl_update_status(struct backlight_device *bd)
 		goto out_unlock;
 
 	if (want_blank && !dsim_bl->blanked) {
-		if (mode == DSIM_BL_OFF_28_10 || mode == DSIM_BL_OFF_KEY_28_10)
+		bool sleep_mode = (mode == DSIM_BL_OFF_28_10 ||
+				   mode == DSIM_BL_OFF_KEY_28_10);
+
+		if (sleep_mode) {
+			exynos_dsim_bl_capture_boot_snap_locked(dsim_bl);
 			dbv_ret = exynos_dsim_bl_send_dbv(dsim_bl, 0);
+			if (!dbv_ret)
+				dsim_bl->current_dbv = 0;
+			skip_dbv = true;
+		}
 		disp_ret = exynos_dsim_bl_blank_off(dsim_bl, mode);
 		dsim_bl->blanked = true;
 		dsim_bl->blank_mode = mode;
-		if (hold_decon) {
+		if (hold_decon && !dsim_bl->decon_held_masked) {
 			exynos_dsim_bl_decon_set_mask(dsim_bl, true);
 			dsim_bl->decon_held_masked = true;
 		}
 	} else if (!want_blank && dsim_bl->blanked) {
+		disp_ret = exynos_dsim_bl_wake_on(dsim_bl, dsim_bl->blank_mode);
 		if (dsim_bl->decon_held_masked) {
 			exynos_dsim_bl_decon_set_mask(dsim_bl, false);
 			dsim_bl->decon_held_masked = false;
 		}
-		disp_ret = exynos_dsim_bl_wake_on(dsim_bl, dsim_bl->blank_mode);
 		dsim_bl->blanked = false;
+	} else if (want_blank && dsim_bl->blanked &&
+		   (dsim_bl->blank_mode == DSIM_BL_OFF_28_10 ||
+		    dsim_bl->blank_mode == DSIM_BL_OFF_KEY_28_10)) {
+		skip_dbv = true;
 	}
 
-	if (want_blank)
-		dbv = 0;
-	else
-		dbv = clamp_t(u32, brightness, dsim_bl->min_dbv, dsim_bl->max_dbv);
+	if (!skip_dbv) {
+		if (want_blank)
+			dbv = 0;
+		else
+			dbv = clamp_t(u32, brightness, dsim_bl->min_dbv,
+				      dsim_bl->max_dbv);
 
-	dbv_ret = exynos_dsim_bl_send_dbv(dsim_bl, dbv);
-	if (!dbv_ret)
-		dsim_bl->current_dbv = dbv;
+		dbv_ret = exynos_dsim_bl_send_dbv(dsim_bl, dbv);
+		if (!dbv_ret)
+			dsim_bl->current_dbv = dbv;
+	}
 
 	mutex_unlock(&dsim_bl->lock);
 	return dbv_ret ? dbv_ret : disp_ret;
@@ -824,10 +1262,25 @@ static int dcs_reg_show(struct seq_file *m, void *v)
 {
 	struct exynos_dsim_bl *dsim_bl = m->private;
 	struct exynos_dsim_bl_read_res res;
+	bool we_masked = false;
 
 	mutex_lock(&dsim_bl->lock);
-	exynos_dsim_bl_read_dcs_locked(dsim_bl, dsim_bl->probe_reg,
-				       dsim_bl->probe_len, &res);
+	if (dsim_bl->probe_key && !dsim_bl->decon_held_masked) {
+		exynos_dsim_bl_decon_set_mask(dsim_bl, true);
+		dsim_bl->decon_held_masked = true;
+		we_masked = true;
+	}
+	if (dsim_bl->probe_key)
+		exynos_dsim_bl_set_keys(dsim_bl, dsim_bl->probe_key, true);
+	exynos_dsim_bl_read_dcs_ofs_locked(dsim_bl, dsim_bl->probe_reg,
+					   dsim_bl->probe_ofs,
+					   dsim_bl->probe_len, &res);
+	if (dsim_bl->probe_key)
+		exynos_dsim_bl_set_keys(dsim_bl, dsim_bl->probe_key, false);
+	if (we_masked) {
+		exynos_dsim_bl_decon_set_mask(dsim_bl, false);
+		dsim_bl->decon_held_masked = false;
+	}
 	exynos_dsim_bl_fmt_res(m, &res);
 	mutex_unlock(&dsim_bl->lock);
 
@@ -843,8 +1296,8 @@ static ssize_t dcs_reg_write(struct file *file, const char __user *buf,
 			     size_t count, loff_t *ppos)
 {
 	struct exynos_dsim_bl *dsim_bl = file_inode(file)->i_private;
-	char kbuf[32];
-	unsigned int reg = 0, len = 4;
+	char kbuf[48];
+	unsigned int reg = 0, len = 4, ofs = 0, key = 0;
 	int n;
 
 	if (count >= sizeof(kbuf))
@@ -853,13 +1306,16 @@ static ssize_t dcs_reg_write(struct file *file, const char __user *buf,
 		return -EFAULT;
 	kbuf[count] = '\0';
 
-	n = sscanf(kbuf, "%x %u", &reg, &len);
-	if (n < 1 || reg > 0xff || len == 0 || len > 16)
+	n = sscanf(kbuf, "%x %u %x %x", &reg, &len, &ofs, &key);
+	if (n < 1 || reg > 0xff || len == 0 || len > 16 ||
+	    ofs > 0xffff || key > 0x7)
 		return -EINVAL;
 
 	mutex_lock(&dsim_bl->lock);
 	dsim_bl->probe_reg = (u8)reg;
 	dsim_bl->probe_len = (u8)len;
+	dsim_bl->probe_ofs = (u16)ofs;
+	dsim_bl->probe_key = (u8)key;
 	mutex_unlock(&dsim_bl->lock);
 
 	return count;
@@ -873,6 +1329,117 @@ static const struct file_operations dcs_reg_fops = {
 	.llseek = seq_lseek,
 	.release = single_release,
 };
+
+static void exynos_dsim_bl_fmt_hex(struct seq_file *m, const u8 *buf, u16 len)
+{
+	u16 i;
+
+	for (i = 0; i < len; i++)
+		seq_printf(m, "%02x", buf[i]);
+}
+
+static int dcs_dump_show(struct seq_file *m, void *v)
+{
+	struct exynos_dsim_bl *dsim_bl = m->private;
+	u8 cur_buf[EXYNOS_DSIM_BL_MAX_TX_BYTES];
+	unsigned int compared = 0, mismatches = 0;
+	bool we_masked = false;
+	size_t i, off = 0;
+
+	mutex_lock(&dsim_bl->lock);
+	if (!dsim_bl->boot_snap_taken && !dsim_bl->blanked)
+		exynos_dsim_bl_capture_boot_snap_locked(dsim_bl);
+
+	if (!dsim_bl->decon_held_masked) {
+		exynos_dsim_bl_decon_set_mask(dsim_bl, true);
+		dsim_bl->decon_held_masked = true;
+		we_masked = true;
+	}
+
+	exynos_dsim_bl_set_keys(dsim_bl,
+				EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3,
+				true);
+
+	seq_printf(m, "snap_taken=%u wake_reinit=%u blanked=%u dbv=%u slices=%zu\n",
+		   dsim_bl->boot_snap_taken, READ_ONCE(wake_reinit),
+		   dsim_bl->blanked, dsim_bl->current_dbv,
+		   ARRAY_SIZE(exynos_dsim_bl_slices));
+
+	for (i = 0; i < ARRAY_SIZE(exynos_dsim_bl_slices); i++) {
+		const struct exynos_dsim_bl_slice *s = &exynos_dsim_bl_slices[i];
+		const u8 *boot_ptr = NULL;
+		bool cur_ok = false;
+		u16 j, diff_idx = 0;
+		bool has_diff = false;
+
+		if (dsim_bl->boot_snap_taken &&
+		    i < ARRAY_SIZE(dsim_bl->snap_valid) &&
+		    dsim_bl->snap_valid[i] &&
+		    off + s->len <= sizeof(dsim_bl->snap_buf))
+			boot_ptr = &dsim_bl->snap_buf[off];
+
+		if (s->len <= sizeof(cur_buf))
+			cur_ok = exynos_dsim_bl_read_span_locked(
+				dsim_bl, s->rd_reg, s->ofs, s->len, cur_buf);
+
+		if (boot_ptr && cur_ok) {
+			compared++;
+			for (j = 0; j < s->len; j++) {
+				if (boot_ptr[j] != cur_buf[j]) {
+					has_diff = true;
+					diff_idx = j;
+					mismatches++;
+					break;
+				}
+			}
+		}
+
+		seq_printf(m, "%-10s reg=0x%02x ofs=0x%04x len=%3u key=0x%x replay=%u status=",
+			   s->name, s->rd_reg, s->ofs, s->len, s->key_mask,
+			   s->replay);
+		if (!boot_ptr && !cur_ok)
+			seq_puts(m, "ERR_BOTH");
+		else if (!boot_ptr)
+			seq_puts(m, "NO_BOOT");
+		else if (!cur_ok)
+			seq_puts(m, "CUR_ERR");
+		else if (has_diff)
+			seq_printf(m, "DIFF@0x%02x(%02x!=%02x)", diff_idx,
+				   boot_ptr[diff_idx], cur_buf[diff_idx]);
+		else
+			seq_puts(m, "MATCH");
+
+		seq_puts(m, " boot=");
+		if (boot_ptr)
+			exynos_dsim_bl_fmt_hex(m, boot_ptr, s->len);
+		else
+			seq_puts(m, "none");
+
+		seq_puts(m, " cur=");
+		if (cur_ok)
+			exynos_dsim_bl_fmt_hex(m, cur_buf, s->len);
+		else
+			seq_puts(m, "none");
+		seq_putc(m, '\n');
+
+		off += s->len;
+	}
+
+	seq_printf(m, "summary compared=%u mismatches=%u\n",
+		   compared, mismatches);
+
+	exynos_dsim_bl_set_keys(dsim_bl,
+				EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3,
+				false);
+	if (we_masked) {
+		exynos_dsim_bl_decon_set_mask(dsim_bl, false);
+		dsim_bl->decon_held_masked = false;
+	}
+	mutex_unlock(&dsim_bl->lock);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(dcs_dump);
 
 static int tx_journal_show(struct seq_file *m, void *v)
 {
@@ -998,6 +1565,8 @@ static int exynos_dsim_bl_probe(struct platform_device *pdev)
 			    &dcs_state_fops);
 	debugfs_create_file("dcs_reg", 0644, dsim_bl->dbg_dir, dsim_bl,
 			    &dcs_reg_fops);
+	debugfs_create_file("dcs_dump", 0444, dsim_bl->dbg_dir, dsim_bl,
+			    &dcs_dump_fops);
 	debugfs_create_file("tx_journal", 0444, dsim_bl->dbg_dir, dsim_bl,
 			    &tx_journal_fops);
 
