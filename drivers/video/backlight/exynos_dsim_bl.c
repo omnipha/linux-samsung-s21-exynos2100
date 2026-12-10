@@ -115,15 +115,15 @@ static bool enable = true;
 module_param(enable, bool, 0644);
 MODULE_PARM_DESC(enable, "Enable DSIM0 DCS backlight writes (default true)");
 
-static int off_mode = DSIM_BL_OFF_KEY_28_10;
+static int off_mode = DSIM_BL_OFF_28_ONLY;
 module_param(off_mode, int, 0644);
 MODULE_PARM_DESC(off_mode,
-		 "Blank off/on sequence: 0=0x28/0x29, 1=0x9f+0x28/0x29, 2=0x28+0x10/0x11+0x29, 3=0x9f+0x28+0x10/0x11+0x29 (default 3)");
+		 "Blank off/on sequence: 0=0x28/0x29, 1=0x9f+0x28/0x29, 2=0x28+0x10/0x11+0x29, 3=0x9f+0x28+0x10/0x11+0x29 (default 0)");
 
-static bool mask_decon = true;
+static bool mask_decon;
 module_param(mask_decon, bool, 0644);
 MODULE_PARM_DESC(mask_decon,
-		 "Mask DECON0 HW TE trigger while panel is blanked (default true)");
+		 "Mask DECON0 HW TE trigger while panel is blanked (default false)");
 
 static bool read_lp = true;
 module_param(read_lp, bool, 0644);

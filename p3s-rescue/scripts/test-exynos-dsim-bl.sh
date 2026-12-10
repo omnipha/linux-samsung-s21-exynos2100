@@ -671,9 +671,9 @@ int main(void)
 	int i, rc;
 
 	/* 0. Verify compiled-in production defaults */
-	assert(off_mode == DSIM_BL_OFF_KEY_28_10);
-	assert(mask_decon == true);
-	printf("PASS: compiled-in defaults off_mode=3 (KEY1+0x28+0x10) mask_decon=true\n");
+	assert(off_mode == DSIM_BL_OFF_28_ONLY);
+	assert(mask_decon == false);
+	printf("PASS: compiled-in defaults off_mode=0 (0x28/0x29) mask_decon=false\n");
 
 	/* 1. Blank transition: exactly one 0x28 then DBV 0 */
 	reset_hw();
