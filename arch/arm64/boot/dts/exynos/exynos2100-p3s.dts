@@ -653,7 +653,7 @@
 	pinctrl-0 = <&hsi2c_19_bus &spk_amp_int>;
 	status = "okay";
 
-	cs35l40@40 {
+	cs35l40_bot: cs35l40@40 {
 		compatible = "cirrus,cs35l40";
 		reg = <0x40>;
 		interrupt-parent = <&gpm16>;
@@ -663,6 +663,7 @@
 		reset-gpios = <&gpb1 0 GPIO_ACTIVE_HIGH>;
 		VA-supply = <&vdd_ldo2>;
 		VP-supply = <&vbat>;
+		cirrus,subsystem-id = "samsung-p3s";
 		sound-name-prefix = "cs35l40-bot";
 		cirrus,boost-type = <0>;
 		cirrus,boost-peak-milliamp = <4100>;
@@ -674,7 +675,7 @@
 		#sound-dai-cells = <1>;
 	};
 
-	cs35l40@41 {
+	cs35l40_rcv: cs35l40@41 {
 		compatible = "cirrus,cs35l40";
 		reg = <0x41>;
 		interrupt-parent = <&gpm16>;
@@ -684,6 +685,7 @@
 		reset-gpios = <&gpb1 3 GPIO_ACTIVE_HIGH>;
 		VA-supply = <&vdd_ldo2>;
 		VP-supply = <&vbat>;
+		cirrus,subsystem-id = "samsung-p3s";
 		sound-name-prefix = "cs35l40-rcv";
 		cirrus,boost-type = <0>;
 		cirrus,boost-peak-milliamp = <4100>;

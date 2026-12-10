@@ -231,5 +231,17 @@ To reconnect a paired/trusted BT A2DP sink across reboots without storing MAC ad
    systemctl --user enable --now p3s-bt-a2dp-autoconnect.service
    ```
 
+## 14. CS35L40 Firmware/Tuning Path & Host-Side Speaker Enablement Prep (#60 / #68)
+
+1. **Deterministic Cirrus DSP firmware/tuning path (`sound/soc/codecs/cs35l41.c` + `wm_adsp.c`):**
+   - Setting `cirrus,subsystem-id = "samsung-p3s";` alongside `sound-name-prefix = "cs35l40-bot"` (`0x40`) and `"cs35l40-rcv"` (`0x41`) in `arch/arm64/boot/dts/exynos/exynos2100-p3s.dts` populates `cs35l41->dsp.system_name` during `cs35l41_get_system_name()` without failing codec probe when `/lib/firmware/cirrus/` is absent.
+   - When DSP preload runs via DAPM, `wm_adsp_request_firmware_files()` resolves:
+     - `/lib/firmware/cirrus/cs35l41-dsp1-spk-prot-samsung-p3s-cs35l40-bot.{wmfw,bin}`
+     - `/lib/firmware/cirrus/cs35l41-dsp1-spk-prot-samsung-p3s-cs35l40-rcv.{wmfw,bin}`
+   - No firmware or proprietary Cirrus tuning binaries are stored in Git; any extracted vendor blobs remain strictly in device runtime staging (`/lib/firmware/cirrus/`).
+2. **Remaining hardware-gated gap:**
+   - `ABOX` CPU DAI / PCM DMA (`ABOX UAIF2` `0x18c50c20`, `ABOX RDMA` `0x18c51000+`, `abox-gic` `0x18cf0000`, `sysmmu_aud` v8 `0x18d50000`) and EL2/EL3 S2MPU permission (`HVC 0xC6000100(idx=4)` vs signed Calliope `0xC6000110`/`0xC6000102`) cannot be exercised without physical `mb011` hardware.
+
+
 
 
