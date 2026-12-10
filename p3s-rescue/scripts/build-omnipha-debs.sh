@@ -27,13 +27,15 @@
 #   NEEDS_REVISION_BUMP if commits landed on origin/main without a changelog bump.
 #
 # Usage:
-#   p3s-rescue/scripts/build-omnipha-debs.sh [--check-only] [--debs-root PATH]
+#   p3s-rescue/scripts/build-omnipha-debs.sh [--check-only] [--debs-root PATH] [--headless-e2e]
 #
 # Options:
 #   --check-only       Fetch origin/main and compare only; exit 0 if UP_TO_DATE,
 #                      exit 10 if an update or revision bump is needed
 #   --debs-root PATH   Parent directory holding omnipha-debs-vN
 #                      (default: /home/gregor/phone-second-life-data/mb011/build)
+#   --headless-e2e     Run test-omnipha-headless-e2e.sh on the staged .debs before
+#                      finalizing omnipha-debs-v(N+1) and printing BUILD_READY (default off)
 #   -h, --help         Show this help
 #
 # Exit codes:
@@ -45,7 +47,9 @@
 
 set -euo pipefail
 
+SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 CHECK_ONLY=0
+HEADLESS_E2E=0
 DEBS_ROOT="${P3S_DEBS_ROOT:-/home/gregor/phone-second-life-data/mb011/build}"
 DECK_REPO="${P3S_DECK_REPO:-${HOME}/github_repos/deck}"
 KEEL_REPO="${P3S_KEEL_REPO:-${HOME}/github_repos/keel}"
@@ -53,10 +57,11 @@ RUDDER_REPO="${P3S_RUDDER_REPO:-${HOME}/github_repos/rudder}"
 CHROOT_DIR="${P3S_CHROOT_DIR:-/home/gregor/phone-second-life-data/mb011/build/omnipha-chroot}"
 BUILD_JOBS="${P3S_BUILD_JOBS:-6}"
 BUILD_COMPONENT_CMD="${P3S_BUILD_COMPONENT_CMD:-}"
+HEADLESS_E2E_CMD="${P3S_HEADLESS_E2E_CMD:-${SCRIPT_DIR}/test-omnipha-headless-e2e.sh}"
 NO_FETCH="${P3S_NO_FETCH:-0}"
 
 usage() {
-	sed -n '2,42p' "$0"
+	sed -n '2,46p' "$0"
 }
 
 refresh_subproject_wraps() {
@@ -119,7 +124,8 @@ fi
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--check-only) CHECK_ONLY=1; shift ;;
+	--check-only)   CHECK_ONLY=1; shift ;;
+	--headless-e2e) HEADLESS_E2E=1; shift ;;
 	--debs-root)
 		[ $# -ge 2 ] || { echo "ERROR: missing value for --debs-root" >&2; exit 2; }
 		DEBS_ROOT="$2"; shift 2 ;;
@@ -435,6 +441,11 @@ chmod 0644 "${STAGE_TMP}"/*.deb
 	chmod 0644 SHA256SUMS Packages.gz SOURCES.txt
 	sha256sum -c SHA256SUMS
 )
+
+if [ "${HEADLESS_E2E}" -eq 1 ]; then
+	echo "Running optional packaged headless E2E check (--headless-e2e)..."
+	"${HEADLESS_E2E_CMD}" --debs-dir "${STAGE_TMP}"
+fi
 
 if [ -e "${NEXT_DIR}" ]; then
 	echo "ERROR: target staging directory already exists: ${NEXT_DIR}" >&2
