@@ -6,16 +6,25 @@
 #
 # Blanks the panel via wlr-randr --off for --blank-secs (default 660s / 11 min),
 # waits passively up to --press-timeout-secs (default 120s) for a physical press
-# without injecting synthetic input, and measures exact CLOCK_MONOTONIC hops:
-#   1. t_irq            (/proc/interrupts s2mps23-pwrkey delta)
-#   2. t_input_event    (/dev/input/event* EVIOCSCLOCKID=CLOCK_MONOTONIC KEY_POWER)
-#   3. t_logind/phosh/keel/sync journal lines (journalctl after READY_FOR_PRESS)
-#   4. t_dpms_on        (/sys/class/drm/card*-*/dpms == On)
-#   5. t_br_gt0         (/sys/class/backlight/s6e3had-backlight/actual_brightness > 0)
+# without injecting synthetic input, and measures:
+#   1. Bounded IRQ poll bracket [t_irq_lb_ns, t_irq_ub_ns] + irq_poll_uncertainty_ms
+#      from polled /proc/interrupts (exact s2mps23-pwrkey row; never claims an
+#      exact hardware IRQ timestamp from userspace polling)
+#   2. t_input_event from evdev after verifying EVIOCSCLOCKID(CLOCK_MONOTONIC)
+#      succeeded (missing EVIOCSCLOCKID or unavailable monotonic clock => UNTESTED)
+#   3. Event-specific journalctl matches (only recorded when the exact event
+#      pattern appears after READY_UTC; never fabricated)
+#   4. t_dpms_on (/sys/class/drm/card*-*/dpms == On)
+#   5. t_br_gt0 (/sys/class/backlight/s6e3had-backlight/actual_brightness > 0)
 #
-# Computes deltas: IRQ->input, input->dpms_On, dpms_On->brightness, verifies
-# boot_id, pstore delta=0, keel/deck liveness and zero new coredumps, streams
-# durable host + /var/tmp remote logs, and restores awake display on every exit.
+# Verification & fail-closed rules:
+#   - Without independent evidence of a physical press (no input and no IRQ),
+#     always classifies NO_PRESS (status=UNTESTED, exit 3); never IRQ_MISSING
+#     and never PASS.
+#   - IRQ_MISSING (exit 4) is emitted ONLY when physical KEY_POWER evdev input
+#     is observed without an s2mps23-pwrkey IRQ increment AND both evdev device
+#     identity and s2mps23-acpm-keys IRQ mapping are verified; otherwise UNTESTED.
+#   - Always restores awake display on every exit path (EXIT/INT/TERM/HUP).
 #
 # Usage:
 #   p3s-rescue/scripts/p3s-pwrkey-latency.sh [OPTIONS] [USER@]HOST
@@ -31,8 +40,6 @@
 #   --log FILE                    Write streamed host log to FILE
 #   --blank-secs N                Blank hold duration before press window (1..3600, default: 660)
 #   --press-timeout-secs N        Wait window for physical KEY_POWER press (5..1800, default: 120)
-#   --expect-press                Operator asserts a physical press occurs in window (classifies
-#                                 missing IRQ+input as IRQ_MISSING instead of NO_PRESS)
 #   --threshold-ms N              Set all three latency thresholds (50..60000, default: 1500)
 #   --irq-input-threshold-ms N    Max IRQ->input latency in ms (50..60000, default: 1500)
 #   --input-dpms-threshold-ms N   Max input->dpms On latency in ms (50..60000, default: 1500)
@@ -44,10 +51,13 @@
 #   1 = PWRKEY_LATENCY_FAIL (SSH, preflight, restore, keel/deck crash/coredump,
 #       boot_id drift, pstore growth, marker error)
 #   2 = invalid CLI usage
-#   3 = PWRKEY_LATENCY_NO_PRESS (PWRKEY_LATENCY_RESULT=NO_PRESS, UNTESTED, never PASS)
-#   4 = PWRKEY_LATENCY_IRQ_MISSING (press seen in neither IRQ nor input, or input without IRQ)
-#   5 = PWRKEY_LATENCY_INPUT_LATE (IRQ seen, input missing or IRQ->input > threshold)
-#   6 = PWRKEY_LATENCY_WAKE_LATE (input seen, wake incomplete or input->dpms / dpms->br > threshold)
+#   3 = PWRKEY_LATENCY_NO_PRESS (NO_PRESS / status=UNTESTED: no press observed)
+#   4 = PWRKEY_LATENCY_IRQ_MISSING (physical evdev KEY_POWER observed without IRQ,
+#       with verified evdev device and IRQ mapping)
+#   5 = PWRKEY_LATENCY_INPUT_LATE (IRQ observed, input missing or IRQ->input > threshold)
+#   6 = PWRKEY_LATENCY_WAKE_LATE (input observed, wake incomplete or > threshold)
+#   7 = PWRKEY_LATENCY_UNTESTED (unavailable EVIOCSCLOCKID CLOCK_MONOTONIC,
+#       unavailable timing, or unverified evdev/IRQ mapping)
 
 set -euo pipefail
 
@@ -59,20 +69,22 @@ p3s_pwrkey_classify_facts() {
 	local coredump_delta="${3:-999}"
 	local session_ok="${4:-0}"
 	local awake_restored="${5:-0}"
-	local expect_press="${6:-0}"
-	local irq_seen="${7:-0}"
-	local input_seen="${8:-0}"
-	local dpms_on_seen="${9:-0}"
-	local br_gt0_seen="${10:-0}"
-	local irq_to_input_ms="${11:--1}"
-	local input_to_dpms_ms="${12:--1}"
-	local dpms_to_br_ms="${13:--1}"
-	local irq_input_thresh_ms="${14:-1500}"
-	local input_dpms_thresh_ms="${15:-1500}"
-	local dpms_br_thresh_ms="${16:-1500}"
+	local evdev_verified="${6:-0}"
+	local irq_map_verified="${7:-0}"
+	local clock_monotonic_ok="${8:-0}"
+	local irq_seen="${9:-0}"
+	local input_seen="${10:-0}"
+	local dpms_on_seen="${11:-0}"
+	local br_gt0_seen="${12:-0}"
+	local irq_to_input_min_ms="${13:--1}"
+	local input_to_dpms_ms="${14:--1}"
+	local dpms_to_br_ms="${15:--1}"
+	local irq_input_thresh_ms="${16:-1500}"
+	local input_dpms_thresh_ms="${17:-1500}"
+	local dpms_br_thresh_ms="${18:-1500}"
 
 	local val=""
-	for val in "${pstore_delta}" "${coredump_delta}" "${irq_to_input_ms}" "${input_to_dpms_ms}" "${dpms_to_br_ms}"; do
+	for val in "${pstore_delta}" "${coredump_delta}" "${irq_to_input_min_ms}" "${input_to_dpms_ms}" "${dpms_to_br_ms}"; do
 		case "${val}" in
 		''|*[!0-9-]*)
 			echo "PWRKEY_LATENCY_RESULT=FAIL stage=verify reason=invalid_numeric val=${val}"
@@ -102,27 +114,40 @@ p3s_pwrkey_classify_facts() {
 		return 0
 	fi
 
+	# Without independent evidence of a physical press, no input and no IRQ is strictly NO_PRESS/UNTESTED.
 	if [ "${irq_seen}" = "0" ] && [ "${input_seen}" = "0" ]; then
-		if [ "${expect_press}" = "1" ]; then
-			echo "PWRKEY_LATENCY_RESULT=IRQ_MISSING reason=press_expected_neither_irq_nor_input_seen"
-		else
-			echo "PWRKEY_LATENCY_RESULT=NO_PRESS status=UNTESTED reason=no_physical_press_observed"
-		fi
+		echo "PWRKEY_LATENCY_RESULT=NO_PRESS status=UNTESTED reason=no_physical_press_observed"
 		return 0
 	fi
 
+	# Verify evdev device & IRQ mapping before interpreting hardware/timing mismatches.
+	if [ "${evdev_verified}" != "1" ] || [ "${irq_map_verified}" != "1" ]; then
+		echo "PWRKEY_LATENCY_RESULT=UNTESTED reason=unverified_evdev_or_irq_mapping evdev_verified=${evdev_verified} irq_map_verified=${irq_map_verified}"
+		return 0
+	fi
+
+	# IRQ_MISSING requires physical evdev input observed without IRQ advance on verified device+mapping.
 	if [ "${irq_seen}" = "0" ] && [ "${input_seen}" = "1" ]; then
 		echo "PWRKEY_LATENCY_RESULT=IRQ_MISSING reason=input_seen_without_pwrkey_irq"
 		return 0
 	fi
 
-	if [ "${irq_seen}" = "1" ] && [ "${input_seen}" = "0" ]; then
-		echo "PWRKEY_LATENCY_RESULT=INPUT_LATE reason=irq_seen_no_input_event irq_to_input_ms=-1 threshold_ms=${irq_input_thresh_ms}"
+	if [ "${clock_monotonic_ok}" != "1" ]; then
+		echo "PWRKEY_LATENCY_RESULT=UNTESTED reason=eviocsclockid_monotonic_unavailable"
 		return 0
 	fi
 
-	if [ "${irq_to_input_ms}" -lt 0 ] || [ "${irq_to_input_ms}" -gt "${irq_input_thresh_ms}" ]; then
-		echo "PWRKEY_LATENCY_RESULT=INPUT_LATE reason=irq_to_input_exceeded_threshold irq_to_input_ms=${irq_to_input_ms} threshold_ms=${irq_input_thresh_ms}"
+	if [ "${irq_seen}" = "1" ] && [ "${input_seen}" = "0" ]; then
+		echo "PWRKEY_LATENCY_RESULT=INPUT_LATE reason=irq_seen_no_input_event irq_to_input_min_ms=-1 threshold_ms=${irq_input_thresh_ms}"
+		return 0
+	fi
+
+	if [ "${irq_to_input_min_ms}" -lt 0 ]; then
+		echo "PWRKEY_LATENCY_RESULT=UNTESTED reason=irq_input_timing_unavailable"
+		return 0
+	fi
+	if [ "${irq_to_input_min_ms}" -gt "${irq_input_thresh_ms}" ]; then
+		echo "PWRKEY_LATENCY_RESULT=INPUT_LATE reason=irq_to_input_exceeded_threshold irq_to_input_min_ms=${irq_to_input_min_ms} threshold_ms=${irq_input_thresh_ms}"
 		return 0
 	fi
 
@@ -132,11 +157,11 @@ p3s_pwrkey_classify_facts() {
 	fi
 
 	if [ "${input_to_dpms_ms}" -gt "${input_dpms_thresh_ms}" ] || [ "${dpms_to_br_ms}" -gt "${dpms_br_thresh_ms}" ]; then
-		echo "PWRKEY_LATENCY_RESULT=WAKE_LATE reason=wake_exceeded_threshold irq_to_input_ms=${irq_to_input_ms} input_to_dpms_ms=${input_to_dpms_ms} dpms_to_br_ms=${dpms_to_br_ms} input_dpms_thresh_ms=${input_dpms_thresh_ms} dpms_br_thresh_ms=${dpms_br_thresh_ms}"
+		echo "PWRKEY_LATENCY_RESULT=WAKE_LATE reason=wake_exceeded_threshold irq_to_input_min_ms=${irq_to_input_min_ms} input_to_dpms_ms=${input_to_dpms_ms} dpms_to_br_ms=${dpms_to_br_ms} input_dpms_thresh_ms=${input_dpms_thresh_ms} dpms_br_thresh_ms=${dpms_br_thresh_ms}"
 		return 0
 	fi
 
-	echo "PWRKEY_LATENCY_RESULT=PASS reason=physical_pwrkey_wake_within_thresholds irq_to_input_ms=${irq_to_input_ms} input_to_dpms_ms=${input_to_dpms_ms} dpms_to_br_ms=${dpms_to_br_ms}"
+	echo "PWRKEY_LATENCY_RESULT=PASS reason=physical_pwrkey_wake_within_thresholds irq_to_input_min_ms=${irq_to_input_min_ms} input_to_dpms_ms=${input_to_dpms_ms} dpms_to_br_ms=${dpms_to_br_ms}"
 	return 0
 }
 
@@ -157,14 +182,13 @@ SSH_CMD="${P3S_SSH_CMD:-ssh}"
 MODE="dry-run"
 BLANK_SECS="${P3S_PWRKEY_BLANK_SECS:-660}"
 PRESS_TIMEOUT_SECS="${P3S_PWRKEY_TIMEOUT_SECS:-120}"
-EXPECT_PRESS="${P3S_PWRKEY_EXPECT_PRESS:-0}"
 IRQ_INPUT_THRESH_MS="${P3S_PWRKEY_IRQ_INPUT_MS:-1500}"
 INPUT_DPMS_THRESH_MS="${P3S_PWRKEY_INPUT_DPMS_MS:-1500}"
 DPMS_BR_THRESH_MS="${P3S_PWRKEY_DPMS_BR_MS:-1500}"
 LOG_FILE=""
 
 usage() {
-	sed -n '2,55p' "$0"
+	sed -n '2,60p' "$0"
 }
 
 require_arg() {
@@ -200,7 +224,6 @@ while [ $# -gt 0 ]; do
 	--log)                       require_arg $# "$1"; LOG_FILE="$2"; shift 2 ;;
 	--blank-secs)                require_arg $# "$1"; BLANK_SECS="$2"; shift 2 ;;
 	--press-timeout-secs)        require_arg $# "$1"; PRESS_TIMEOUT_SECS="$2"; shift 2 ;;
-	--expect-press)              EXPECT_PRESS=1; shift ;;
 	--threshold-ms)              require_arg $# "$1"; IRQ_INPUT_THRESH_MS="$2"; INPUT_DPMS_THRESH_MS="$2"; DPMS_BR_THRESH_MS="$2"; shift 2 ;;
 	--irq-input-threshold-ms)    require_arg $# "$1"; IRQ_INPUT_THRESH_MS="$2"; shift 2 ;;
 	--input-dpms-threshold-ms)   require_arg $# "$1"; INPUT_DPMS_THRESH_MS="$2"; shift 2 ;;
@@ -250,10 +273,10 @@ fi
 if [ "${MODE}" = "dry-run" ]; then
 	echo "PLAN: ssh ${SSH_TARGET} passive physical KEY_POWER wake latency observer (#129)"
 	echo "PLAN: blank display (wlr-randr --off) -> hold ${BLANK_SECS}s -> listen passively up to ${PRESS_TIMEOUT_SECS}s for physical KEY_POWER"
-	echo "PLAN: measure t_irq (/proc/interrupts s2mps23-pwrkey), t_input_event (evdev CLOCK_MONOTONIC), journalctl (logind/deck/keel/dpms-sync), t_dpms_on, t_actual_brightness>0"
-	echo "PLAN: thresholds ms: irq->input=${IRQ_INPUT_THRESH_MS} input->dpms=${INPUT_DPMS_THRESH_MS} dpms->br=${DPMS_BR_THRESH_MS} expect_press=${EXPECT_PRESS}"
+	echo "PLAN: verify s2mps23-acpm-keys evdev+IRQ mapping, EVIOCSCLOCKID(CLOCK_MONOTONIC), bounded IRQ poll bracket, event-specific journalctl, dpms On, actual_brightness>0"
+	echo "PLAN: thresholds ms: irq->input=${IRQ_INPUT_THRESH_MS} input->dpms=${INPUT_DPMS_THRESH_MS} dpms->br=${DPMS_BR_THRESH_MS}"
 	echo "PLAN: stream durable log to ${LOG_FILE} (plus remote /var/tmp backup); restore awake display on every exit"
-	echo "DRY_RUN_OK target=${SSH_TARGET} blank_secs=${BLANK_SECS} press_timeout_secs=${PRESS_TIMEOUT_SECS} expect_press=${EXPECT_PRESS} irq_input_ms=${IRQ_INPUT_THRESH_MS} input_dpms_ms=${INPUT_DPMS_THRESH_MS} dpms_br_ms=${DPMS_BR_THRESH_MS}"
+	echo "DRY_RUN_OK target=${SSH_TARGET} blank_secs=${BLANK_SECS} press_timeout_secs=${PRESS_TIMEOUT_SECS} irq_input_ms=${IRQ_INPUT_THRESH_MS} input_dpms_ms=${INPUT_DPMS_THRESH_MS} dpms_br_ms=${DPMS_BR_THRESH_MS}"
 	exit 0
 fi
 
@@ -280,7 +303,6 @@ set -euo pipefail
 export PATH="\${PATH}:/sbin:/usr/sbin"
 BLANK_SECS=${BLANK_SECS}
 PRESS_TIMEOUT_SECS=${PRESS_TIMEOUT_SECS}
-EXPECT_PRESS=${EXPECT_PRESS}
 IRQ_INPUT_THRESH_MS=${IRQ_INPUT_THRESH_MS}
 INPUT_DPMS_THRESH_MS=${INPUT_DPMS_THRESH_MS}
 DPMS_BR_THRESH_MS=${DPMS_BR_THRESH_MS}
@@ -288,6 +310,7 @@ RUN_STAMP="${RUN_STAMP}"
 SYS_ROOT="\${P3S_TEST_SYS_ROOT:-}"
 PROC_DIR="\${P3S_TEST_PROC_DIR:-/proc}"
 TEST_INPUT_DEV="\${P3S_TEST_INPUT_DEV:-}"
+ASSUME_MONOTONIC_TEST="\${P3S_TEST_ASSUME_MONOTONIC_EVDEV:-0}"
 REMOTE_LOG_DIR="\${P3S_TEST_REMOTE_LOG_DIR:-/var/tmp}"
 ${CLASSIFY_FN}
 EOF
@@ -337,7 +360,7 @@ read_one() {
 
 pwrkey_irq_sum() {
 	if [ -r "${SYS_ROOT}/proc/interrupts" ]; then
-		awk '/s2mps23-pwrkey|pwrkey/ { s=0; for (i=2; i<=NF; i++) if ($i ~ /^[0-9]+$/) s+=$i; else break; sum+=s; found=1 } END { if (!found) print -1; else print sum+0 }' "${SYS_ROOT}/proc/interrupts" 2>/dev/null
+		awk '/s2mps23-pwrkey/ { s=0; for (i=2; i<=NF; i++) if ($i ~ /^[0-9]+$/) s+=$i; else break; sum+=s; found=1 } END { if (!found) print -1; else print sum+0 }' "${SYS_ROOT}/proc/interrupts" 2>/dev/null
 	else
 		echo -1
 	fi
@@ -362,27 +385,81 @@ find_session_pids() {
 	printf '%s %s\n' "${keel_pid:-none}" "${deck_pid:-none}"
 }
 
-find_pwrkey_input_dev() {
-	if [ -n "${TEST_INPUT_DEV}" ]; then
-		echo "${TEST_INPUT_DEV}"
-		return 0
-	fi
-	local d="" ev="" name="" phys=""
-	for d in "${SYS_ROOT}"/sys/class/input/event*; do
-		[ -d "${d}" ] || continue
-		name=$(tr -d '\r\n' < "${d}/device/name" 2>/dev/null || true)
-		phys=$(tr -d '\r\n' < "${d}/device/phys" 2>/dev/null || true)
-		case "${name}:${phys}" in
-		*s2mps23*|*pmic-keys*|*pwrkey*)
-			ev=$(basename -- "${d}")
-			if [ -e "${SYS_ROOT}/dev/input/${ev}" ]; then
-				echo "${SYS_ROOT}/dev/input/${ev}"
-				return 0
+resolve_pwrkey_device_and_mapping() {
+	# Verify both event device identity and s2mps23-acpm-keys IRQ mapping.
+	INPUT_DEV=""
+	EVDEV_VERIFIED=0
+	IRQ_MAP_VERIFIED=0
+	EV_SYSFS_DIR=""
+
+	local drv_dir="${SYS_ROOT}/sys/bus/platform/drivers/s2mps23-acpm-keys"
+	local ev_path="" ev_name="" inp_name="" inp_phys="" inp_bus=""
+	if [ -d "${drv_dir}" ]; then
+		for ev_path in "${drv_dir}"/*/input/input*/event*; do
+			[ -d "${ev_path}" ] || continue
+			ev_name=$(basename -- "${ev_path}")
+			if [ -e "${SYS_ROOT}/dev/input/${ev_name}" ]; then
+				EV_SYSFS_DIR="${SYS_ROOT}/sys/class/input/${ev_name}"
+				INPUT_DEV="${SYS_ROOT}/dev/input/${ev_name}"
+				break
 			fi
-			;;
-		esac
-	done
-	return 1
+		done
+	fi
+
+	if [ -z "${INPUT_DEV}" ] && [ -n "${TEST_INPUT_DEV}" ]; then
+		INPUT_DEV="${TEST_INPUT_DEV}"
+	fi
+
+	if [ -z "${INPUT_DEV}" ]; then
+		for ev_path in "${SYS_ROOT}"/sys/class/input/event*; do
+			[ -d "${ev_path}" ] || continue
+			inp_name=$(tr -d '\r\n' < "${ev_path}/device/name" 2>/dev/null || true)
+			inp_phys=$(tr -d '\r\n' < "${ev_path}/device/phys" 2>/dev/null || true)
+			inp_bus=$(tr -d '\r\n' < "${ev_path}/device/id/bustype" 2>/dev/null || true)
+			if [ "${inp_bus}" = "0006" ]; then
+				continue
+			fi
+			case "${inp_name}:${inp_phys}" in
+			*s2mps23-keys*|*"pmic-keys: KEY_POWER"*)
+				ev_name=$(basename -- "${ev_path}")
+				if [ -e "${SYS_ROOT}/dev/input/${ev_name}" ]; then
+					EV_SYSFS_DIR="${ev_path}"
+					INPUT_DEV="${SYS_ROOT}/dev/input/${ev_name}"
+					break
+				fi
+				;;
+			esac
+		done
+	fi
+
+	if [ -z "${INPUT_DEV}" ]; then
+		return 1
+	fi
+
+	if [ -n "${EV_SYSFS_DIR}" ] && [ -d "${EV_SYSFS_DIR}" ]; then
+		inp_name=$(tr -d '\r\n' < "${EV_SYSFS_DIR}/device/name" 2>/dev/null || true)
+		inp_phys=$(tr -d '\r\n' < "${EV_SYSFS_DIR}/device/phys" 2>/dev/null || true)
+		inp_bus=$(tr -d '\r\n' < "${EV_SYSFS_DIR}/device/id/bustype" 2>/dev/null || true)
+		if [ "${inp_phys}" = "s2mps23-keys/input0" ] \
+		   && [ "${inp_bus}" = "0019" ] \
+		   && [[ "${inp_name}" == *"KEY_POWER"* || "${inp_name}" == *"pmic-keys"* ]]; then
+			EVDEV_VERIFIED=1
+		fi
+	fi
+
+	if [ "$(pwrkey_irq_sum)" -ge 0 ]; then
+		if [ -d "${drv_dir}" ]; then
+			for ev_path in "${drv_dir}"/*/input/input*/event*; do
+				[ -d "${ev_path}" ] || continue
+				if [ -n "${EV_SYSFS_DIR}" ] && [ "$(basename -- "${ev_path}")" = "$(basename -- "${EV_SYSFS_DIR}")" ]; then
+					IRQ_MAP_VERIFIED=1
+					break
+				fi
+			done
+		fi
+	fi
+
+	return 0
 }
 
 count_coredump_files() {
@@ -460,20 +537,17 @@ if [ -z "${WL_OUT}" ]; then
 	exit 1
 fi
 
-INPUT_DEV=$(find_pwrkey_input_dev || true)
-if [ -z "${INPUT_DEV}" ] || [ ! -e "${INPUT_DEV}" ]; then
-	log_line "PWRKEY_ERR stage=${STAGE} rc=1: s2mps23-pwrkey /dev/input/event* not found"
+INPUT_DEV=""
+EVDEV_VERIFIED=0
+IRQ_MAP_VERIFIED=0
+resolve_pwrkey_device_and_mapping || {
+	log_line "PWRKEY_ERR stage=${STAGE} rc=1: s2mps23-pwrkey input device not found"
 	exit 1
-fi
+}
 
 IRQ_INIT=$(pwrkey_irq_sum)
-if [ "${IRQ_INIT}" -lt 0 ]; then
-	log_line "PWRKEY_ERR stage=${STAGE} rc=1: s2mps23-pwrkey IRQ line missing from ${SYS_ROOT}/proc/interrupts"
-	exit 1
-fi
-
 read -r BASE_KEEL_PID BASE_DECK_PID <<< "$(find_session_pids)"
-log_line "BASELINE: output=${WL_OUT} input_dev=${INPUT_DEV} irq_init=${IRQ_INIT} keel_pid=${BASE_KEEL_PID} deck_pid=${BASE_DECK_PID}"
+log_line "BASELINE: output=${WL_OUT} input_dev=${INPUT_DEV} evdev_verified=${EVDEV_VERIFIED} irq_map_verified=${IRQ_MAP_VERIFIED} irq_init=${IRQ_INIT} keel_pid=${BASE_KEEL_PID} deck_pid=${BASE_DECK_PID}"
 
 STAGE="blank_hold"
 XDG_RUNTIME_DIR="${RT_DIR}" WAYLAND_DISPLAY="${WL_DISP}" wlr-randr --output "${WL_OUT}" --off >/dev/null 2>&1 || true
@@ -500,17 +574,19 @@ log_line "BLANK_STATE: blank_secs=${BLANK_SECS} dpms=${BLANK_DPMS} bl_power=${BL
 STAGE="observe_press"
 OBS_OUT_FILE=$(mktemp /tmp/p3s-pwrkey-obs.XXXXXX)
 
-run_priv python3 - "${INPUT_DEV}" "${SYS_ROOT}/proc/interrupts" "${DPMS_PATH}" "${BL_DIR}/actual_brightness" "${PRESS_TIMEOUT_SECS}" "${IRQ_PRE_WINDOW}" "${OBS_OUT_FILE}" <<'PYEOF' | while IFS= read -r py_ln; do log_line "${py_ln}"; done
-import fcntl, os, struct, sys, time
+run_priv python3 - "${INPUT_DEV}" "${SYS_ROOT}/proc/interrupts" "${DPMS_PATH}" "${BL_DIR}/actual_brightness" "${PRESS_TIMEOUT_SECS}" "${IRQ_PRE_WINDOW}" "${OBS_OUT_FILE}" "${SYS_ROOT}" "${ASSUME_MONOTONIC_TEST}" <<'PYEOF' | while IFS= read -r py_ln; do log_line "${py_ln}"; done
+import fcntl, os, stat, struct, sys, time
 
-input_dev, irq_path, dpms_path, abr_path, timeout_s, irq_before, out_path = (
-    sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), int(sys.argv[6]), sys.argv[7]
+input_dev, irq_path, dpms_path, abr_path, timeout_s, irq_before, out_path, sys_root, assume_mono = (
+    sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), int(sys.argv[6]), sys.argv[7], sys.argv[8], sys.argv[9] == "1"
 )
 
 EVIOCSCLOCKID = 0x400445a0  # _IOW('E', 0xa0, int)
+EVIOCGBIT_KEY_16 = 0x80104521  # _IOC(READ, 'E', 0x20 + 0x01, 16)
 EV_KEY = 0x01
 KEY_POWER = 116
 EVENT_SZ = 24
+POLL_INTERVAL_S = 0.005
 
 def read_irq_sum():
     try:
@@ -518,7 +594,7 @@ def read_irq_sum():
             total = 0
             found = False
             for line in f:
-                if "s2mps23-pwrkey" in line or "pwrkey" in line:
+                if "s2mps23-pwrkey" in line:
                     found = True
                     for tok in line.split()[1:]:
                         if tok.isdigit():
@@ -537,13 +613,30 @@ def read_s(p):
         return ""
 
 fd = os.open(input_dev, os.O_RDONLY | os.O_NONBLOCK)
+clock_monotonic_ok = 0
+ev_has_key_power = 0
 try:
-    try:
-        fcntl.ioctl(fd, EVIOCSCLOCKID, struct.pack("i", time.CLOCK_MONOTONIC))
-    except OSError:
-        pass
+    is_chr = stat.S_ISCHR(os.fstat(fd).st_mode)
+    if is_chr:
+        try:
+            fcntl.ioctl(fd, EVIOCSCLOCKID, struct.pack("i", time.CLOCK_MONOTONIC))
+            clock_monotonic_ok = 1
+        except OSError:
+            clock_monotonic_ok = 0
+        try:
+            keybits = bytearray(16)
+            fcntl.ioctl(fd, EVIOCGBIT_KEY_16, keybits)
+            if keybits[KEY_POWER // 8] & (1 << (KEY_POWER % 8)):
+                ev_has_key_power = 1
+        except OSError:
+            ev_has_key_power = 0
+    else:
+        if sys_root and assume_mono:
+            clock_monotonic_ok = 1
+            ev_has_key_power = 1
+        else:
+            clock_monotonic_ok = 0
 
-    # Drain any buffered stale events prior to announcement
     while True:
         try:
             chunk = os.read(fd, EVENT_SZ * 16)
@@ -556,28 +649,36 @@ try:
     if irq_base < 0:
         irq_base = irq_before
 
-    print(f"READY_FOR_PRESS: press physical KEY_POWER once within {timeout_s}s (irq_base={irq_base})", flush=True)
+    print(f"READY_FOR_PRESS: press physical KEY_POWER once within {timeout_s}s (irq_base={irq_base} clock_monotonic_ok={clock_monotonic_ok} ev_has_key_power={ev_has_key_power})", flush=True)
 
-    t_irq_ns = None
+    irq_seen = 0
     irq_after = irq_base
-    t_input_ns = None
-    t_input_read_ns = None
-    t_dpms_on_ns = None
-    t_br_gt0_ns = None
+    t_irq_lb_ns = -1
+    t_irq_ub_ns = -1
+    prev_poll_start_ns = time.monotonic_ns()
+    t_input_ns = -1
+    t_input_read_ns = -1
+    t_dpms_on_ns = -1
+    t_br_gt0_ns = -1
     wake_grace_deadline_ns = None
     end_deadline_ns = time.monotonic_ns() + timeout_s * 1_000_000_000
     ev_buf = b""
 
     while True:
-        now_ns = time.monotonic_ns()
+        poll_start_ns = time.monotonic_ns()
 
-        if t_irq_ns is None:
+        if irq_seen == 0 and irq_base >= 0:
             cur_irq = read_irq_sum()
+            poll_end_ns = time.monotonic_ns()
             if cur_irq > irq_base:
-                t_irq_ns = now_ns
+                irq_seen = 1
                 irq_after = cur_irq
+                t_irq_lb_ns = prev_poll_start_ns
+                t_irq_ub_ns = poll_end_ns
                 if wake_grace_deadline_ns is None:
-                    wake_grace_deadline_ns = now_ns + 10_000_000_000
+                    wake_grace_deadline_ns = poll_end_ns + 10_000_000_000
+            else:
+                prev_poll_start_ns = poll_start_ns
 
         while True:
             try:
@@ -591,78 +692,86 @@ try:
         while len(ev_buf) >= EVENT_SZ:
             sec, usec, ev_type, ev_code, ev_val = struct.unpack("<qqHHi", ev_buf[:EVENT_SZ])
             ev_buf = ev_buf[EVENT_SZ:]
-            if ev_type == EV_KEY and ev_code == KEY_POWER and ev_val == 1 and t_input_ns is None:
-                ev_ns = sec * 1_000_000_000 + usec * 1_000
-                t_input_ns = ev_ns if ev_ns > 0 else time.monotonic_ns()
+            if ev_type == EV_KEY and ev_code == KEY_POWER and ev_val == 1 and t_input_read_ns < 0:
                 t_input_read_ns = time.monotonic_ns()
+                if clock_monotonic_ok == 1 and sec >= 0 and usec >= 0 and (sec > 0 or usec > 0):
+                    t_input_ns = sec * 1_000_000_000 + usec * 1_000
+                else:
+                    t_input_ns = -1
                 wake_grace_deadline_ns = t_input_read_ns + 10_000_000_000
 
-        if t_dpms_on_ns is None and read_s(dpms_path) == "On":
+        if t_dpms_on_ns < 0 and read_s(dpms_path) == "On":
             t_dpms_on_ns = time.monotonic_ns()
 
-        if t_br_gt0_ns is None:
+        if t_br_gt0_ns < 0:
             abr = read_s(abr_path)
             if abr.isdigit() and int(abr) > 0:
                 t_br_gt0_ns = time.monotonic_ns()
 
-        if t_input_ns is not None and t_dpms_on_ns is not None and t_br_gt0_ns is not None:
-            # Capture trailing irq counter increment if read slightly after wake
-            final_irq = read_irq_sum()
-            if final_irq > irq_after:
-                irq_after = final_irq
+        if t_input_read_ns >= 0 and t_dpms_on_ns >= 0 and t_br_gt0_ns >= 0:
+            if irq_seen == 1:
+                final_irq = read_irq_sum()
+                if final_irq > irq_after:
+                    irq_after = final_irq
             break
 
         limit_ns = end_deadline_ns
         if wake_grace_deadline_ns is not None and wake_grace_deadline_ns > limit_ns:
             limit_ns = wake_grace_deadline_ns
-        if time.monotonic_ns() >= limit_ns:
+        now_ns = time.monotonic_ns()
+        if now_ns >= limit_ns:
             break
-        if wake_grace_deadline_ns is not None and time.monotonic_ns() >= wake_grace_deadline_ns and (t_irq_ns is not None or t_input_ns is not None):
+        if wake_grace_deadline_ns is not None and now_ns >= wake_grace_deadline_ns and (irq_seen == 1 or t_input_read_ns >= 0):
             break
 
-        time.sleep(0.005)
+        time.sleep(POLL_INTERVAL_S)
 finally:
     os.close(fd)
 
-irq_seen = 1 if t_irq_ns is not None else 0
-input_seen = 1 if t_input_ns is not None else 0
-dpms_on_seen = 1 if t_dpms_on_ns is not None else 0
-br_gt0_seen = 1 if t_br_gt0_ns is not None else 0
+input_seen = 1 if t_input_read_ns >= 0 else 0
+dpms_on_seen = 1 if t_dpms_on_ns >= 0 else 0
+br_gt0_seen = 1 if t_br_gt0_ns >= 0 else 0
 
-raw_irq_input_ms = -1
-irq_to_input_ms = -1
-if t_irq_ns is not None and t_input_ns is not None:
-    raw_irq_input_ms = (t_input_ns - t_irq_ns) // 1_000_000
-    # IRQ thread emits input_event before userspace 5ms /proc/interrupts poll sees it.
-    irq_to_input_ms = max(0, raw_irq_input_ms)
+irq_poll_uncertainty_ms = -1
+irq_to_input_min_ms = -1
+irq_to_input_max_ms = -1
+if irq_seen == 1 and t_irq_lb_ns >= 0 and t_irq_ub_ns >= t_irq_lb_ns:
+    irq_poll_uncertainty_ms = (t_irq_ub_ns - t_irq_lb_ns + 999_999) // 1_000_000
+    if t_input_ns > 0:
+        irq_to_input_min_ms = max(0, (t_input_ns - t_irq_ub_ns) // 1_000_000)
+        irq_to_input_max_ms = max(0, (t_input_ns - t_irq_lb_ns) // 1_000_000)
 
-raw_input_dpms_ms = -1
 input_to_dpms_ms = -1
-if t_input_ns is not None and t_dpms_on_ns is not None:
+raw_input_dpms_ms = -1
+if t_input_ns > 0 and t_dpms_on_ns >= 0:
     raw_input_dpms_ms = (t_dpms_on_ns - t_input_ns) // 1_000_000
     input_to_dpms_ms = max(0, raw_input_dpms_ms)
 
-raw_dpms_br_ms = -1
 dpms_to_br_ms = -1
-if t_dpms_on_ns is not None and t_br_gt0_ns is not None:
+raw_dpms_br_ms = -1
+if t_dpms_on_ns >= 0 and t_br_gt0_ns >= 0:
     raw_dpms_br_ms = (t_br_gt0_ns - t_dpms_on_ns) // 1_000_000
     dpms_to_br_ms = max(0, raw_dpms_br_ms)
 
 res = {
+    "CLOCK_MONOTONIC_OK": clock_monotonic_ok,
+    "EV_HAS_KEY_POWER": ev_has_key_power,
     "IRQ_SEEN": irq_seen,
     "IRQ_BEFORE": irq_base,
     "IRQ_AFTER": irq_after,
-    "IRQ_DELTA": (irq_after - irq_base),
+    "IRQ_DELTA": (irq_after - irq_base) if irq_base >= 0 and irq_after >= irq_base else -1,
     "INPUT_SEEN": input_seen,
     "DPMS_ON_SEEN": dpms_on_seen,
     "BR_GT0_SEEN": br_gt0_seen,
-    "T_IRQ_NS": t_irq_ns if t_irq_ns is not None else -1,
-    "T_INPUT_NS": t_input_ns if t_input_ns is not None else -1,
-    "T_INPUT_READ_NS": t_input_read_ns if t_input_read_ns is not None else -1,
-    "T_DPMS_ON_NS": t_dpms_on_ns if t_dpms_on_ns is not None else -1,
-    "T_BR_GT0_NS": t_br_gt0_ns if t_br_gt0_ns is not None else -1,
-    "IRQ_TO_INPUT_MS": irq_to_input_ms,
-    "RAW_IRQ_INPUT_MS": raw_irq_input_ms,
+    "T_IRQ_LB_NS": t_irq_lb_ns,
+    "T_IRQ_UB_NS": t_irq_ub_ns,
+    "IRQ_POLL_UNCERTAINTY_MS": irq_poll_uncertainty_ms,
+    "T_INPUT_NS": t_input_ns,
+    "T_INPUT_READ_NS": t_input_read_ns,
+    "T_DPMS_ON_NS": t_dpms_on_ns,
+    "T_BR_GT0_NS": t_br_gt0_ns,
+    "IRQ_TO_INPUT_MIN_MS": irq_to_input_min_ms,
+    "IRQ_TO_INPUT_MAX_MS": irq_to_input_max_ms,
     "INPUT_TO_DPMS_MS": input_to_dpms_ms,
     "RAW_INPUT_DPMS_MS": raw_input_dpms_ms,
     "DPMS_TO_BR_MS": dpms_to_br_ms,
@@ -678,24 +787,40 @@ source "${OBS_OUT_FILE}"
 rm -f "${OBS_OUT_FILE}"
 OBS_OUT_FILE=""
 
-log_line "OBSERVATION: irq_seen=${IRQ_SEEN} irq_before=${IRQ_BEFORE} irq_after=${IRQ_AFTER} irq_delta=${IRQ_DELTA} input_seen=${INPUT_SEEN} dpms_on_seen=${DPMS_ON_SEEN} br_gt0_seen=${BR_GT0_SEEN} t_irq_ns=${T_IRQ_NS} t_input_ns=${T_INPUT_NS} t_input_read_ns=${T_INPUT_READ_NS} t_dpms_on_ns=${T_DPMS_ON_NS} t_br_gt0_ns=${T_BR_GT0_NS}"
-log_line "DELTAS_MS: irq_to_input_ms=${IRQ_TO_INPUT_MS} (raw=${RAW_IRQ_INPUT_MS}) input_to_dpms_ms=${INPUT_TO_DPMS_MS} (raw=${RAW_INPUT_DPMS_MS}) dpms_to_br_ms=${DPMS_TO_BR_MS} (raw=${RAW_DPMS_BR_MS})"
+if [ -e "${INPUT_DEV}" ] && [ ! -c "${INPUT_DEV}" ] && [ "${ASSUME_MONOTONIC_TEST}" != "1" ]; then
+	EVDEV_VERIFIED=0
+fi
+
+log_line "OBSERVATION: evdev_verified=${EVDEV_VERIFIED} irq_map_verified=${IRQ_MAP_VERIFIED} clock_monotonic_ok=${CLOCK_MONOTONIC_OK} ev_has_key_power=${EV_HAS_KEY_POWER} irq_seen=${IRQ_SEEN} irq_before=${IRQ_BEFORE} irq_after=${IRQ_AFTER} irq_delta=${IRQ_DELTA} input_seen=${INPUT_SEEN} dpms_on_seen=${DPMS_ON_SEEN} br_gt0_seen=${BR_GT0_SEEN}"
+log_line "IRQ_POLL_BRACKET: t_irq_lb_ns=${T_IRQ_LB_NS} t_irq_ub_ns=${T_IRQ_UB_NS} irq_poll_uncertainty_ms=${IRQ_POLL_UNCERTAINTY_MS} nominal_poll_ms=5 t_input_ns=${T_INPUT_NS} t_input_read_ns=${T_INPUT_READ_NS} t_dpms_on_ns=${T_DPMS_ON_NS} t_br_gt0_ns=${T_BR_GT0_NS}"
+log_line "DELTAS_MS: irq_to_input_min_ms=${IRQ_TO_INPUT_MIN_MS} irq_to_input_max_ms=${IRQ_TO_INPUT_MAX_MS} irq_poll_uncertainty_ms=${IRQ_POLL_UNCERTAINTY_MS} input_to_dpms_ms=${INPUT_TO_DPMS_MS} (raw=${RAW_INPUT_DPMS_MS}) dpms_to_br_ms=${DPMS_TO_BR_MS} (raw=${RAW_DPMS_BR_MS})"
 
 STAGE="journal_capture"
-J_LOGIND="none"
-J_PHOSH="none"
-J_KEEL="none"
-J_SYNC="none"
+J_LOGIND="unidentified"
+J_PHOSH="unidentified"
+J_KEEL="unidentified"
+J_SYNC="unidentified"
+J_LOGIND_ID=0
+J_PHOSH_ID=0
+J_KEEL_ID=0
+J_SYNC_ID=0
 if command -v journalctl >/dev/null 2>&1; then
-	J_LOGIND=$(run_priv journalctl -u systemd-logind.service --since "${READY_UTC}" --output=short-monotonic --no-pager 2>/dev/null | grep -iE 'power|key|lid|session' | head -n 5 | tr '\n' '|' | sed 's/|$//' || true)
-	J_PHOSH=$(run_priv journalctl --since "${READY_UTC}" --output=short-monotonic --no-pager 2>/dev/null | grep -iE 'deck|phosh|XF86PowerOff|ScreenSaver|PowerSave|WakeUpScreen' | head -n 8 | tr '\n' '|' | sed 's/|$//' || true)
-	J_KEEL=$(run_priv journalctl --since "${READY_UTC}" --output=short-monotonic --no-pager 2>/dev/null | grep -iE 'keel|output.*power|Turning on|output.*enable|dpms' | head -n 8 | tr '\n' '|' | sed 's/|$//' || true)
-	J_SYNC=$(run_priv journalctl -u p3s-dpms-bl-sync.service --since "${READY_UTC}" --output=short-monotonic --no-pager 2>/dev/null | head -n 5 | tr '\n' '|' | sed 's/|$//' || true)
+	j_l=$(run_priv journalctl -u systemd-logind.service --since "${READY_UTC}" --output=short-monotonic --no-pager 2>/dev/null | grep -iE 'Power key pressed' | head -n 3 | tr '\n' '|' | sed 's/|$//' || true)
+	if [ -n "${j_l}" ]; then J_LOGIND="${j_l}"; J_LOGIND_ID=1; fi
+
+	j_p=$(run_priv journalctl --since "${READY_UTC}" --output=short-monotonic --no-pager 2>/dev/null | grep -iE 'XF86PowerOff|Signaling WakeUpScreen|Entering power save mode: 0|Power save mode 0 requested|Screensaver marked as inactive' | head -n 5 | tr '\n' '|' | sed 's/|$//' || true)
+	if [ -n "${j_p}" ]; then J_PHOSH="${j_p}"; J_PHOSH_ID=1; fi
+
+	j_k=$(run_priv journalctl --since "${READY_UTC}" --output=short-monotonic --no-pager 2>/dev/null | grep -iE 'Request to set output power mode .* to 1|Enabling output|power mode change' | head -n 5 | tr '\n' '|' | sed 's/|$//' || true)
+	if [ -n "${j_k}" ]; then J_KEEL="${j_k}"; J_KEEL_ID=1; fi
+
+	j_s=$(run_priv journalctl -u p3s-dpms-bl-sync.service --since "${READY_UTC}" --output=short-monotonic --no-pager 2>/dev/null | grep -F 'dpms=On -> bl_power=0' | head -n 3 | tr '\n' '|' | sed 's/|$//' || true)
+	if [ -n "${j_s}" ]; then J_SYNC="${j_s}"; J_SYNC_ID=1; fi
 fi
-log_line "JOURNAL_REACTION: logind=${J_LOGIND:-none}"
-log_line "JOURNAL_REACTION: phosh_deck=${J_PHOSH:-none}"
-log_line "JOURNAL_REACTION: keel=${J_KEEL:-none}"
-log_line "JOURNAL_REACTION: dpms_sync=${J_SYNC:-none}"
+log_line "JOURNAL_REACTION: logind_identified=${J_LOGIND_ID} logind=${J_LOGIND}"
+log_line "JOURNAL_REACTION: phosh_deck_identified=${J_PHOSH_ID} phosh_deck=${J_PHOSH}"
+log_line "JOURNAL_REACTION: keel_identified=${J_KEEL_ID} keel=${J_KEEL}"
+log_line "JOURNAL_REACTION: dpms_sync_identified=${J_SYNC_ID} dpms_sync=${J_SYNC}"
 
 STAGE="restore_and_post"
 XDG_RUNTIME_DIR="${RT_DIR}" WAYLAND_DISPLAY="${WL_DISP}" wlr-randr --output "${WL_OUT}" --on >/dev/null 2>&1 || true
@@ -740,8 +865,9 @@ log_line "META_AFTER: boot_after=${BOOT_AFTER} boot_match=${BOOT_MATCH} pstore_a
 STAGE="verify"
 FINAL_MARKER=$(p3s_pwrkey_classify_facts \
 	"${BOOT_MATCH}" "${PSTORE_DELTA}" "${COREDUMP_DELTA}" "${SESSION_OK}" "${AWAKE_RESTORED}" \
-	"${EXPECT_PRESS}" "${IRQ_SEEN}" "${INPUT_SEEN}" "${DPMS_ON_SEEN}" "${BR_GT0_SEEN}" \
-	"${IRQ_TO_INPUT_MS}" "${INPUT_TO_DPMS_MS}" "${DPMS_TO_BR_MS}" \
+	"${EVDEV_VERIFIED}" "${IRQ_MAP_VERIFIED}" "${CLOCK_MONOTONIC_OK}" \
+	"${IRQ_SEEN}" "${INPUT_SEEN}" "${DPMS_ON_SEEN}" "${BR_GT0_SEEN}" \
+	"${IRQ_TO_INPUT_MIN_MS}" "${INPUT_TO_DPMS_MS}" "${DPMS_TO_BR_MS}" \
 	"${IRQ_INPUT_THRESH_MS}" "${INPUT_DPMS_THRESH_MS}" "${DPMS_BR_THRESH_MS}")
 log_line "${FINAL_MARKER}"
 REMOTE_EOF
@@ -749,7 +875,7 @@ REMOTE_EOF
 
 {
 	echo "### p3s-pwrkey-latency run (${RUN_STAMP})"
-	echo "TARGET=${SSH_TARGET} blank_secs=${BLANK_SECS} press_timeout_secs=${PRESS_TIMEOUT_SECS} expect_press=${EXPECT_PRESS} irq_input_ms=${IRQ_INPUT_THRESH_MS} input_dpms_ms=${INPUT_DPMS_THRESH_MS} dpms_br_ms=${DPMS_BR_THRESH_MS}"
+	echo "TARGET=${SSH_TARGET} blank_secs=${BLANK_SECS} press_timeout_secs=${PRESS_TIMEOUT_SECS} irq_input_ms=${IRQ_INPUT_THRESH_MS} input_dpms_ms=${INPUT_DPMS_THRESH_MS} dpms_br_ms=${DPMS_BR_THRESH_MS}"
 } | tee "${LOG_FILE}"
 
 set +e
@@ -779,7 +905,7 @@ if [ "${MARKER_COUNT}" -gt 1 ]; then
 fi
 
 RESULT_LINE=$(grep '^PWRKEY_LATENCY_RESULT=' "${LOG_FILE}")
-if ! [[ "${RESULT_LINE}" =~ ^PWRKEY_LATENCY_RESULT=(PASS|FAIL|NO_PRESS|IRQ_MISSING|INPUT_LATE|WAKE_LATE)([[:space:]].*)?$ ]]; then
+if ! [[ "${RESULT_LINE}" =~ ^PWRKEY_LATENCY_RESULT=(PASS|FAIL|NO_PRESS|IRQ_MISSING|INPUT_LATE|WAKE_LATE|UNTESTED)([[:space:]].*)?$ ]]; then
 	echo "PWRKEY_ERR stage=result_marker reason=malformed_marker line=${RESULT_LINE}" >> "${LOG_FILE}"
 	echo "PWRKEY_LATENCY_FAIL stage=result_marker reason=malformed_marker log=${LOG_FILE}" >&2
 	exit 1
@@ -817,5 +943,9 @@ INPUT_LATE)
 WAKE_LATE)
 	echo "PWRKEY_LATENCY_WAKE_LATE reason=${RESULT_REASON:-wake_late} log=${LOG_FILE}" >&2
 	exit 6
+	;;
+UNTESTED)
+	echo "PWRKEY_LATENCY_UNTESTED reason=${RESULT_REASON:-untested} log=${LOG_FILE}" >&2
+	exit 7
 	;;
 esac

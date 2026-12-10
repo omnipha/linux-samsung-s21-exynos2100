@@ -100,18 +100,19 @@ Measured/traced end-to-end across kernel, systemd, `keel`, and `deck` sources:
 
 `p3s-rescue/scripts/p3s-pwrkey-latency.sh` (tested host-only via `p3s-rescue/scripts/test-pwrkey-latency.sh`) passively observes a real physical `KEY_POWER` press after a long blank without injecting synthetic events:
 
-- **How Supervisor / Owner Runs & Presses:**
+- **Supervisor Execution & Press Procedure:**
   1. Start the observer over SSH (`--dry-run` default):
-     `p3s-rescue/scripts/p3s-pwrkey-latency.sh --run --blank-secs 660 --press-timeout-secs 120 [--expect-press] 192.168.178.155`
-  2. The script blanks with `wlr-randr --off`, streams `# BLANK_HOLD remaining_s=...` heartbeats every `30 s` to both `--log` and `/var/tmp/p3s-pwrkey-latency-<UTC>.log`, opens the `s2mps23-keys` evdev node with `EVIOCSCLOCKID=CLOCK_MONOTONIC`, and prints `READY_FOR_PRESS: press physical KEY_POWER once within 120s`.
-  3. The owner physically presses the power button **once** after `READY_FOR_PRESS:` appears.
-  4. The observer records `t_irq` (`/proc/interrupts` `s2mps23-pwrkey`), `t_input_event` (`evdev` `EV_KEY KEY_POWER` press timestamp in `CLOCK_MONOTONIC`), `journalctl` timestamps (`logind`/`deck`/`keel`/`p3s-dpms-bl-sync`), `t_dpms_on`, and `t_actual_brightness>0`, computes `irq_to_input_ms`, `input_to_dpms_ms`, and `dpms_to_br_ms`, checks `boot_id`/`pstore`/coredumps, and restores awake display on every exit path.
+     `p3s-rescue/scripts/p3s-pwrkey-latency.sh --run --blank-secs 660 --press-timeout-secs 120 192.168.178.155`
+  2. The script verifies both `s2mps23-keys` evdev identity (`phys=s2mps23-keys/input0`, `bustype=0019`) and `s2mps23-acpm-keys` `/proc/interrupts` (`s2mps23-pwrkey`) linkage, blanks with `wlr-randr --off`, streams `# BLANK_HOLD remaining_s=...` heartbeats every `30 s` to `--log` and `/var/tmp/p3s-pwrkey-latency-<UTC>.log`, configures `EVIOCSCLOCKID(CLOCK_MONOTONIC)` on the evdev fd (refusing mixed-clock comparisons if unsupported), and prints `READY_FOR_PRESS:`.
+  3. After `READY_FOR_PRESS:` appears, the physical button is pressed **once**.
+  4. The observer records a bounded `/proc/interrupts` polling interval `[t_irq_lb_ns, t_irq_ub_ns]` with `irq_poll_uncertainty_ms` (never claiming an exact hardware IRQ instant from userspace polling), `t_input_event` (`CLOCK_MONOTONIC`), strictly identified `journalctl` event lines (`unidentified` otherwise), `t_dpms_on`, and `t_actual_brightness>0`, computes `irq_to_input_min_ms..max_ms`, `input_to_dpms_ms`, and `dpms_to_br_ms`, checks `boot_id`/`pstore`/coredumps, and restores awake display on every exit path (`EXIT`/`INT`/`TERM`/`HUP`).
 - **Thresholds (all configurable, default `1500 ms`):** `--threshold-ms N`, `--irq-input-threshold-ms N`, `--input-dpms-threshold-ms N`, `--dpms-br-threshold-ms N` (`50..60000 ms`).
 - **Markers, Exit Codes, and Mapping to Section 6 Delay Candidates:**
   - `0` (`PASS`): physical press verified across IRQ -> input -> `dpms=On` -> `actual_brightness>0` within thresholds.
   - `1` (`FAIL`): SSH/preflight/restore failure, `boot_id` drift, `pstore` growth, `keel`/`deck` stop/coredump, or missing/duplicate/malformed marker.
   - `2`: invalid CLI usage.
-  - `3` (`NO_PRESS`, `status=UNTESTED`): neither `s2mps23-pwrkey` IRQ nor `KEY_POWER` evdev observed within `--press-timeout-secs` without `--expect-press` (never `PASS`).
-  - `4` (`IRQ_MISSING`): `--expect-press` asserted (or `KEY_POWER` input seen without IRQ) and hardware `s2mps23-pwrkey` / input never arrived -> points to **Section 6 Candidate 2 (PMIC/ACPM/VGPIO IRQ delivery under idle)**.
-  - `5` (`INPUT_LATE`): `s2mps23-pwrkey` IRQ incremented, but `KEY_POWER` evdev event was absent or `irq_to_input_ms > threshold` -> points to **Section 6 Candidate 2 (ACPM `INT1..7` / `STATUS1` polling latency in `s2mps23_acpm_key_irq_thread`)**.
-  - `6` (`WAKE_LATE`): `KEY_POWER` evdev event arrived promptly, but `input_to_dpms_ms` or `dpms_to_br_ms` exceeded threshold or wake stayed incomplete -> check logged `DELTAS_MS`: high `input_to_dpms_ms` points to **Section 6 Candidate 1 (`deck` `on_power_button_pressed` -> `IdleMonitor` -> `gsd-power` -> `keel` `wlr_output_commit_state`)**, while high `dpms_to_br_ms` points to **Section 6 Candidate 3 (`p3s-dpms-bl-sync` / DSIM0 wake wait)**.
+  - `3` (`NO_PRESS`, `status=UNTESTED`): neither `s2mps23-pwrkey` IRQ nor `KEY_POWER` evdev observed within `--press-timeout-secs` (without independent evidence of a press, always `NO_PRESS`/`UNTESTED`, never `IRQ_MISSING` and never `PASS`).
+  - `4` (`IRQ_MISSING`): physical `KEY_POWER` evdev input was observed while `s2mps23-pwrkey` IRQ did not advance, on a verified evdev device and IRQ mapping -> points to **Section 6 Candidate 2 (PMIC/ACPM/VGPIO IRQ accounting/delivery)** (if device/IRQ mapping is unverified, classified `UNTESTED` instead).
+  - `5` (`INPUT_LATE`): `s2mps23-pwrkey` IRQ incremented, but `KEY_POWER` evdev event was absent or `irq_to_input_min_ms > threshold` -> points to **Section 6 Candidate 2 (ACPM `INT1..7` / `STATUS1` polling latency in `s2mps23_acpm_key_irq_thread`)**.
+  - `6` (`WAKE_LATE`): `KEY_POWER` evdev event arrived promptly, but `input_to_dpms_ms` or `dpms_to_br_ms` exceeded threshold or wake stayed incomplete -> high `input_to_dpms_ms` points to **Section 6 Candidate 1 (`deck` `on_power_button_pressed` -> `IdleMonitor` -> `gsd-power` -> `keel` `wlr_output_commit_state`)**, while high `dpms_to_br_ms` points to **Section 6 Candidate 3 (`p3s-dpms-bl-sync` / DSIM0 wake wait)**.
+  - `7` (`UNTESTED`): unverified evdev/IRQ mapping, failed `EVIOCSCLOCKID(CLOCK_MONOTONIC)`, or unavailable monotonic timing.
