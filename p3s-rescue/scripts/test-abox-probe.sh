@@ -164,4 +164,124 @@ fi
 [ -s "${TMPDIR_ROOT}/logs/probe-fail.log" ] || fail "expected failure log to be written"
 ok "negative control (vermagic mismatch / missing completion marker) exits non-zero and writes log"
 
+# 6. Regression test: execute REAL remote script body with unreadable pstore (find rc 1)
+REAL_TMP="${TMPDIR_ROOT}/real-remote"
+FAKEBIN="${REAL_TMP}/bin"
+mkdir -p "${FAKEBIN}" "${REAL_TMP}/remote"
+printf '[    1.000000] Booting Linux\n' > "${REAL_TMP}/dmesg.buf"
+: > "${REAL_TMP}/sudo.log"
+
+cat > "${FAKEBIN}/find" <<'EOF'
+#!/bin/bash
+echo "find: '/sys/fs/pstore': Permission denied" >&2
+exit 1
+EOF
+cat > "${FAKEBIN}/lsmod" <<'EOF'
+#!/bin/bash
+echo "Module                  Size  Used by"
+EOF
+cat > "${FAKEBIN}/uname" <<'EOF'
+#!/bin/bash
+echo "7.3.0-p3s-rescue"
+EOF
+cat > "${FAKEBIN}/sudo" <<EOF
+#!/bin/bash
+set -euo pipefail
+printf 'SUDO: %s\n' "\$*" >> "${REAL_TMP}/sudo.log"
+if [ "\${1:-}" = "-n" ]; then
+	shift
+fi
+case "\${1:-}" in
+true)
+	exit 0
+	;;
+find)
+	shift
+	exec "${FAKEBIN}/find" "\$@"
+	;;
+dmesg)
+	cat "${REAL_TMP}/dmesg.buf"
+	exit 0
+	;;
+insmod)
+	shift
+	KO_FILE="\$1"
+	[ -s "\${KO_FILE}" ]
+	cat >> "${REAL_TMP}/dmesg.buf" <<'KMSG'
+[  120.000001] p3s_abox_probe: start (probe_write=0 probe_s2mpu_rw=0)
+[  120.000010] p3s_abox_probe: hvc set_s2mpu_noaccess(idx=4): a0=0x0
+[  120.000020] p3s_abox_probe: done (returning -ENODEV so nothing stays loaded)
+KMSG
+	echo "insmod: ERROR: could not insert module \${KO_FILE}: No such device" >&2
+	exit 1
+	;;
+*)
+	echo "unexpected sudo command: \$*" >&2
+	exit 1
+	;;
+esac
+EOF
+chmod +x "${FAKEBIN}/find" "${FAKEBIN}/lsmod" "${FAKEBIN}/uname" "${FAKEBIN}/sudo"
+
+cat > "${FAKE_SSH}" <<EOF
+#!/bin/bash
+set -euo pipefail
+TARGET=""
+CMD=""
+while [ \$# -gt 0 ]; do
+	case "\$1" in
+	-p|-i|-o) shift 2 ;;
+	*)
+		if [ -z "\${TARGET}" ]; then TARGET="\$1"; else CMD="\$1"; fi
+		shift
+		;;
+	esac
+done
+case "\${CMD}" in
+*"cat > "*)
+	cat > "${REAL_TMP}/remote/probe.ko"
+	;;
+*"bash -s -- "*)
+	PATH="${FAKEBIN}:\${PATH}" bash -s -- "${REAL_TMP}/remote/probe.ko" 0
+	;;
+*)
+	echo "unexpected remote command: \${CMD}" >&2
+	exit 1
+	;;
+esac
+EOF
+chmod +x "${FAKE_SSH}"
+
+PSTORE_LOG="${TMPDIR_ROOT}/logs/pstore-unreadable.log"
+PSTORE_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --ko "${MOD_DIR}/p3s_abox_probe.ko" --log "${PSTORE_LOG}" rescue@10.0.0.2)
+grep -q '^PROBE_PASS ' <<< "${PSTORE_OUT}" || fail "expected PROBE_PASS when pstore find returns rc 1: ${PSTORE_OUT}"
+grep -q 'pstore_before=0' "${PSTORE_LOG}" || fail "expected pstore_before=0 in log"
+grep -q 'pstore_after=0' "${PSTORE_LOG}" || fail "expected pstore_after=0 in log"
+grep -q 'SUDO: -n find /sys/fs/pstore' "${REAL_TMP}/sudo.log" || fail "expected sudo -n find /sys/fs/pstore to be invoked"
+grep -q 'p3s_abox_probe: hvc set_s2mpu_noaccess' "${PSTORE_LOG}" || fail "expected insmod output in dmesg delta"
+ok "unreadable pstore (find rc 1) with real remote script reaches insmod and passes"
+
+# 7. Remote stage failure visibility: failing dmesg prints stage and stderr into log
+cat > "${FAKEBIN}/sudo" <<EOF
+#!/bin/bash
+if [ "\${1:-}" = "-n" ]; then shift; fi
+case "\${1:-}" in
+true) exit 0 ;;
+find) shift; exec "${FAKEBIN}/find" "\$@" ;;
+dmesg) echo "dmesg: read kernel buffer failed: Operation not permitted" >&2; exit 1 ;;
+*) exit 1 ;;
+esac
+EOF
+chmod +x "${FAKEBIN}/sudo"
+
+ERR_LOG="${TMPDIR_ROOT}/logs/dmesg-fail.log"
+ERR_OUT=""
+if ERR_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --ko "${MOD_DIR}/p3s_abox_probe.ko" --log "${ERR_LOG}" rescue@10.0.0.2 2>&1); then
+	fail "expected failing dmesg to exit non-zero"
+fi
+grep -q 'PROBE_ERR stage=dmesg_before rc=1' "${ERR_LOG}" || fail "missing PROBE_ERR stage=dmesg_before in log: $(cat "${ERR_LOG}")"
+grep -q 'Operation not permitted' "${ERR_LOG}" || fail "missing remote stderr in log"
+grep -q 'PROBE_FAIL stage=dmesg_before' <<< "${ERR_OUT}" || fail "missing PROBE_FAIL stage=dmesg_before on output: ${ERR_OUT}"
+ok "failing remote stage surfaces stderr and PROBE_ERR stage name loudly"
+
 echo "ALL_TESTS_PASSED (${PASS})"

@@ -152,48 +152,80 @@ fi
 REMOTE_KO="/tmp/p3s_abox_probe.$$.ko"
 mkdir -p "$(dirname -- "${LOG_FILE}")"
 
-if ! "${SSH_CMD}" "${SSH_OPTS[@]}" "${SSH_TARGET}" \
+set +e
+UPLOAD_OUT=$("${SSH_CMD}" "${SSH_OPTS[@]}" "${SSH_TARGET}" \
 	"rm -f '${REMOTE_KO}' && cat > '${REMOTE_KO}' && chmod 0644 '${REMOTE_KO}'" \
-	< "${KO_PATH}"; then
-	echo "PROBE_FAIL stage=upload target=${SSH_TARGET}" >&2
+	< "${KO_PATH}" 2>&1)
+UPLOAD_RC=$?
+set -e
+if [ "${UPLOAD_RC}" -ne 0 ]; then
+	{
+		echo "### p3s-abox-probe run ($(date -u +%Y-%m-%dT%H%M%SZ))"
+		echo "KO=${KO_PATH}"
+		echo "SHA256=${KO_SHA}"
+		echo "TARGET=${SSH_TARGET}"
+		[ -n "${UPLOAD_OUT}" ] && printf '%s\n' "${UPLOAD_OUT}"
+		echo "PROBE_ERR stage=upload rc=${UPLOAD_RC}"
+	} > "${LOG_FILE}"
+	cat "${LOG_FILE}" >&2
+	echo "PROBE_FAIL stage=upload target=${SSH_TARGET} log=${LOG_FILE}" >&2
 	exit 1
 fi
 
 set +e
-PROBE_OUT=$("${SSH_CMD}" "${SSH_OPTS[@]}" "${SSH_TARGET}" "bash -s -- '${REMOTE_KO}' '${PROBE_S2MPU_RW}'" <<'REMOTE_EOF'
+PROBE_OUT=$("${SSH_CMD}" "${SSH_OPTS[@]}" "${SSH_TARGET}" "bash -s -- '${REMOTE_KO}' '${PROBE_S2MPU_RW}'" 2>&1 <<'REMOTE_EOF'
 set -euo pipefail
+export PATH="${PATH}:/sbin:/usr/sbin"
 REMOTE_KO="$1"
 RW_PARAM="$2"
+STAGE="init"
+
 cleanup() {
 	rm -f "${REMOTE_KO}"
 }
+on_err() {
+	local rc=$?
+	echo "PROBE_ERR stage=${STAGE} rc=${rc}"
+}
 trap cleanup EXIT
+trap on_err ERR
 
-if lsmod | awk '{print $1}' | grep -qx 'p3s_abox_probe'; then
-	echo "PROBE_ERR: p3s_abox_probe already loaded in lsmod"
+STAGE="lsmod_check"
+LOADED_BEFORE=$({ lsmod 2>/dev/null || cat /proc/modules 2>/dev/null || true; } | awk '$1 == "p3s_abox_probe" { print $1 }')
+if [ -n "${LOADED_BEFORE}" ]; then
+	echo "PROBE_ERR stage=${STAGE} rc=1: p3s_abox_probe already loaded in lsmod"
 	exit 1
 fi
+
+STAGE="sudo_check"
 if ! sudo -n true >/dev/null 2>&1; then
-	echo "PROBE_ERR: sudo -n unavailable"
+	echo "PROBE_ERR stage=${STAGE} rc=1: sudo -n unavailable"
 	exit 1
 fi
 
+STAGE="meta_before"
 KERNEL_REL=$(uname -r)
 BOOT_BEFORE=$(cat /proc/sys/kernel/random/boot_id)
-PSTORE_BEFORE=$(find /sys/fs/pstore -maxdepth 1 -type f 2>/dev/null | wc -l)
-DMESG_LINES_BEFORE=$(sudo -n dmesg | wc -l)
+PSTORE_BEFORE=$({ sudo -n find /sys/fs/pstore -maxdepth 1 -type f 2>/dev/null || true; } | wc -l | tr -d '[:space:]')
+
+STAGE="dmesg_before"
+DMESG_LINES_BEFORE=$(sudo -n dmesg | wc -l | tr -d '[:space:]')
 
 echo "META: kernel=${KERNEL_REL} boot_before=${BOOT_BEFORE} pstore_before=${PSTORE_BEFORE}"
 echo "CMD: sudo -n insmod ${REMOTE_KO} probe_s2mpu_rw=${RW_PARAM}"
 
+STAGE="insmod"
 set +e
 INS_MSG=$(sudo -n insmod "${REMOTE_KO}" "probe_s2mpu_rw=${RW_PARAM}" 2>&1)
 INS_RC=$?
 set -e
 
+STAGE="meta_after"
 BOOT_AFTER=$(cat /proc/sys/kernel/random/boot_id)
-PSTORE_AFTER=$(find /sys/fs/pstore -maxdepth 1 -type f 2>/dev/null | wc -l)
-STILL_LOADED=$(lsmod | awk '$1 == "p3s_abox_probe" { print $1 }')
+PSTORE_AFTER=$({ sudo -n find /sys/fs/pstore -maxdepth 1 -type f 2>/dev/null || true; } | wc -l | tr -d '[:space:]')
+STILL_LOADED=$({ lsmod 2>/dev/null || cat /proc/modules 2>/dev/null || true; } | awk '$1 == "p3s_abox_probe" { print $1 }')
+
+STAGE="dmesg_after"
 DMESG_DELTA=$(sudo -n dmesg | tail -n +"$((DMESG_LINES_BEFORE + 1))")
 
 echo "INSMOD: rc=${INS_RC} msg=${INS_MSG}"
@@ -202,25 +234,26 @@ echo "=== DMESG_DELTA_BEGIN ==="
 printf '%s\n' "${DMESG_DELTA}"
 echo "=== DMESG_DELTA_END ==="
 
+STAGE="verify"
 if [ -n "${STILL_LOADED}" ]; then
 	sudo -n rmmod p3s_abox_probe >/dev/null 2>&1 || true
-	echo "PROBE_ERR: module stayed loaded unexpectedly"
+	echo "PROBE_ERR stage=${STAGE} rc=1: module stayed loaded unexpectedly"
 	exit 1
 fi
 if [ "${INS_RC}" -eq 0 ]; then
-	echo "PROBE_ERR: expected insmod to return -ENODEV, got rc=0"
+	echo "PROBE_ERR stage=${STAGE} rc=1: expected insmod to return -ENODEV, got rc=0"
 	exit 1
 fi
 if ! grep -q 'p3s_abox_probe: done (returning -ENODEV' <<< "${DMESG_DELTA}"; then
-	echo "PROBE_ERR: missing completion marker in dmesg delta"
+	echo "PROBE_ERR stage=${STAGE} rc=1: missing completion marker in dmesg delta"
 	exit 1
 fi
 if [ "${BOOT_BEFORE}" != "${BOOT_AFTER}" ]; then
-	echo "PROBE_ERR: boot_id changed across insmod"
+	echo "PROBE_ERR stage=${STAGE} rc=1: boot_id changed across insmod"
 	exit 1
 fi
 if [ "${PSTORE_AFTER}" -ne "${PSTORE_BEFORE}" ]; then
-	echo "PROBE_ERR: new pstore files created"
+	echo "PROBE_ERR stage=${STAGE} rc=1: new pstore files created"
 	exit 1
 fi
 REMOTE_EOF
@@ -234,12 +267,16 @@ set -e
 	echo "SHA256=${KO_SHA}"
 	echo "TARGET=${SSH_TARGET}"
 	printf '%s\n' "${PROBE_OUT}"
+	if [ "${REMOTE_RC}" -ne 0 ] && ! grep -q '^PROBE_ERR ' <<< "${PROBE_OUT}"; then
+		echo "PROBE_ERR stage=remote_exec rc=${REMOTE_RC}"
+	fi
 } > "${LOG_FILE}"
 
 cat "${LOG_FILE}"
 
 if [ "${REMOTE_RC}" -ne 0 ]; then
-	echo "PROBE_FAIL log=${LOG_FILE}" >&2
+	ERR_STAGE=$(sed -n 's/^PROBE_ERR stage=\([^ ]*\).*/\1/p' "${LOG_FILE}" | tail -n 1)
+	echo "PROBE_FAIL stage=${ERR_STAGE:-remote_exec} rc=${REMOTE_RC} log=${LOG_FILE}" >&2
 	exit 1
 fi
 
