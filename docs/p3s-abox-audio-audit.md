@@ -711,3 +711,79 @@ Supervisor read-only `insmod` on running `v83` (`p3s-abox-probe.sh --run --probe
    - **`--do-verify` (`0xC6000110`) / `--do-stage2` (`0xC6000102`):** **`DO-NOT-RUN`** remains in force (`§32.3`/`§32.4`).
    - **`--do-sram-check` (`0x18e00000`, `16` B, alone):** **`RUN`** remains authorized, noting explicitly that **`sysreg_aud memclk=0x0` alone is NOT proof that a read can never stall**; the `RUN` decision rests jointly on `memclk=0x0` indicating ungated memory clocks (`drivers/clk/samsung/clk.c:493,511-514`), in-module `pd_aud` + `CMU_AUD` gate checks (`p3s_calliope_spike.c:101-167`), and prior clean `v81` SRAM (`§12`) and `v83` guarded MMIO (`run-20261210T013346Z.log`) measurements under `-ENODEV` abort rules (`§32.5`).
 
+### 32.7 HARX binary acquired on-device: HVC 0xC6000108/0xC6000100 semantics
+
+1. **Extraction & `p3s-harx-inspect.py` scan (`mb011`, read-only, no `insmod`):**
+   - **Partition source:** `/dev/disk/by-partlabel/harx` (`-> /dev/sda8`, `3 MiB` = `3,145,728` B) copied via `sudo dd` to private non-git `/var/tmp/harx-priv/harx.bin` (`dir 0700`, `file 0600`).
+   - **SHA-256:** `5564dcb1f59c4a66a4c69f7042fb30ee14c97a31ba5a77427c4a08612e1dc21e`.
+   - **Header / image layout:** `"Exynos_H-Arx"` at `0x10`; HARX base `0xc0000000` (`[0xf558]`); pointer table at `0xf3c0..0xf560` (`[0xf3d8]=0xc00105a8` `48` S2MPU instances stride `0x14c`, `[0xf3e8]=0xc0014470` `13` subsystems stride `0x58`, `[0xf3f8]=0xc0029e40` `49`-entry `pd_desc` table stride `16`, `[0xf500]=0xc002a150` `pd_bitmap`).
+   - **HVC dispatcher hits (`p3s-harx-inspect.py --disasm --json`, `aarch64-movz-movk` on `w1` inside `0x1534..0x1780`):**
+     - `0xC6000020` (`GET_HARX_INFO`): `0x15f0`
+     - `0xC6000043` (`GET_EL2_LOG`): `0x1624`, `0x1634`
+     - `0xC6000100` (`SET_S2MPU`): `0x1680` (`-> 0x1e24`)
+     - `0xC6000109` (`GET_S2MPU_PD_BITMAP`): `0x1694`, `0x16a4` (`-> 0x1ea4 -> 0x33f8`)
+     - `0xC6000102` (`REQUEST_FW_STAGE2_AP`): `0x16d4` (`-> 0x1fc8 -> 0x5460`)
+     - `0xC6000108` (`BACKUP_RESTORE_S2MPU`): `0x1714` (`-> 0x3408`; also reached via SMC/helper `0xd34 -> 0x3408`)
+     - `0xC6000121` (`CHECK_S2MPU_ENABLE`): `0x1734`, `0x1744` (`-> 0x1eb0 -> 0x3b20`)
+     - `0xC6000110` (`VERIFY_SUBSYSTEM_FW`): `0x1754` (`-> 0x1fd4 -> 0x565c`)
+     - `0xC6000120` (`CHECK_STAGE2_ENABLE`): `0x1764` (`-> 0x3b14`)
+   - Note: `0x156c..0x1574` saves NS-EL1 HVC registers `x1->x28` (1st arg), `x2->x26` (2nd arg), `x3->x19` (3rd arg), `x4->x20` (4th arg).
+
+2. **`HVC 0xC6000108` (`BACKUP_RESTORE_S2MPU`) disassembly & exact semantics:**
+   - **Dispatch (`0x1714..0x1730`):**
+     ```text
+     1714: 52802101  mov w1, #0x108
+     1718: 72b8c001  movk w1, #0xc600, lsl #16
+     171c: 6b01001f  cmp w0, w1
+     1720: 54004f61  b.ne 0x210c
+     1724: 2a0203e0  mov w0, w2        // w0 = pd (2nd HVC arg, x2)
+     1728: 2a1c03e1  mov w1, w28       // w1 = op (1st HVC arg, x1: 0=BACKUP, 1=RESTORE)
+     172c: 94000737  bl 0x3408
+     ```
+     This matches vendor `exynos-pd_el3.c:30` (`x1 = op`, `x2 = pd`) and `p3s_calliope_spike.c` (`arg1=1, arg2=pd`).
+   - **Handler `0x3408..0x3518` (`w0=pd`, `w1=op`):**
+     ```text
+     340c: cmp w0, #0x30               // pd > 0x30 -> log 0xd8e8, return 0x2001
+     3448: cmp w1, #0x1                // op > 1 -> return 0x2002
+     3454: mov x1, #0x1000000000000    // BIT(48)
+     3458: lsr x1, x1, x0
+     345c: tbz w1, #0, 0x3474          // pd == 0x30:
+     3460: cmp w21, #0x1               //   if op == 1: bl 0x453c (*(u32*)0x15440000 = 1)
+     346c: mov x2, #0x0                //   return 0
+     3478: ubfiz x2, x4, #4, #32       // entry = *(0xf3f8)[0xc0029e40] + pd*16
+     3484: ldrb w3, [x1, #12]          // flag == 0 ("has no S2MPU") -> log 0xd904, return 0x2003
+     34ac: ldr w2, [x0, x2]            // start (+0)
+     34b0: ldr w20, [x1, #4]           // limit (+4)
+     34b8: cmp w2, w20                 // start > limit -> log 0xd939, return 0x2004
+     34e0..3504: for w19 = start..limit:
+       x0 = 0x4bb4(w19)                // s2[w19] at 0xc00105a8 + w19*0x14c
+       op==0 -> bl 0x43a4 (BACKUP)
+       op==1 -> bl 0x4444 (RESTORE)
+     ```
+   - **Per-PD table initialization (`0x5f14`, called from boot `S2MPU_INIT` at `0x4a9c`):**
+     - `0xc0029e40` is all zeros in the on-disk binary; at boot `0x5f14` walks S2MPU instances `w19=0..0x2f` (`48` entries at `0x105a8`, skipping `{42,46}` when `*(0x10000010) & 0xf00000` is non-zero), reads `pd = s2[w19]+24`, sets `entry[+0] = w19` and `entry[+12] = 1` on first sight of `pd`, updates `entry[+4] = w19` (`limit`) and `entry[+8] = s2[w19]+32`, ORs `BIT(pd)` into `pd_bitmap`, ORs `BIT(48)`, and stores `0x18e1c00079ed5` to `*(0xf500)` (`0xc002a150`).
+     - In `s2[0..47]`, **`s2[26]` (offset `0x12760`) is `"AUD"`, `subsys=4`, `PA=0x18d70000`, `pd=0`, `vid=0`, `+32=2`**, and no other entry has `pd=0`. Thus at runtime `pd_desc[0]` has `start=26, limit=26, flag=1`.
+   - **Backup (`0x43a4`) vs. Restore (`0x4444`) and live S2MPU state:**
+     - `0x43a4` (`BACKUP=0`) copies live S2MPU SFRs at `[s2+20] + {0x00, 0x04, 0x08, 0x28, 0x30, 0x38}` into RAM slots `s2 + {0x24, 0x28, 0x2c, 0x140, 0x144, 0x148}` and copies `34` MPTC/L2 entries (`w2=0..0x21`) from `[s2+20] + 0x4000 + (vid<<9) + (w2<<3) + (w2>3?0xf0:0) + {+4,+0}` into `s2+0xb8+w2*4` and `s2+0x30+w2*4`.
+     - `0x4444` (`RESTORE=1`) copies those RAM save slots **unconditionally back** into the live MPTC/L2 registers and live SFRs `[s2+20] + {0x20, 0x38, 0x30, 0x08, 0x04, 0x00}` (`0x18d70000` = `CTRL0`).
+     - **No `backup_valid` guard exists in `0x3408` or `0x4444`:** neither `0x4750..0x4aa8` (`S2MPU_INIT`) nor any other boot path calls `0x43a4` (only `0x34fc` via `0xC6000108(0, pd)` and `0x354c` suspend-all call it). In `harx.bin`, bytes `s2[26]+0x24..+0x14b` (`296` B) are **all `0x00`**. Calling `HVC 0xC6000108(1, 0, 0, 0)` without a prior `BACKUP=0` writes `0` over `0x18d70000` (`CTRL0`, previously enabled to `0x7` by `0x3c6c` at boot) and its L2/config registers.
+
+3. **Plain answers to the three `[UNKNOWN]` of §32.5:**
+   1. *Which S2MPU channel(s) map to `pd=0`?* **`s2[26]` (`"AUD"`, S2MPU base `0x18d70000`, `vid=0`, `subsys=4` `"ABOX"`).** `pd_desc[0]` maps `pd=0` to `start=26, limit=26, flag=1`.
+   2. *What state does EL2 read on `(1, 0, 0, 0)`?* **It reads `s2[26]+0x24..0x148` in HARX RW data without checking any `backup_valid` flag.** If `BACKUP=0` was never executed after boot, those `296` B are all zeros (`0/296` non-zero in image).
+   3. *What does it write / can it fail cleanly or corrupt/hang?* It will **not** reject `(1, 0, 0, 0)` (`flag=1`, `26<=26`); instead `0x4444` **blindly overwrites `0x18d70000` (`CTRL0`) and its MPTC/L2 registers with zeroed save slots** (disabling/corrupting an already live `AUD` S2MPU whose `BIT(26)=1` in `0xC6000121`), or traps/faults if `pd_aud` clocks are gated.
+
+4. **Other HVC handlers (`0x1534..0x5e18`) & reachability on `mb011`:**
+   - **`0xC6000100` (`SET_S2MPU`, `0x1e24..0x1ea0`):** Takes lock `[0xf548]`, checks `idx <= 0xc` (`12`) and **`0x4be8(idx)` (`sub[idx].type(+16)`) `== 2`**; otherwise returns **`0x702`**. Dispatches on `arg3` size (`0x8000->0x5d38`, `0x1000->0x5e18`, `0x10000->0x5c54`, else `0x5b88` -> `0x4fcc` blacklist overlap `0xe018`, `0x5ae4` S2MPU MMIO overlap `0x...70b`, `0x3928` PT update, `0x4c04 -> 0x42f8` range invalidation). **`type(+16) == 2` holds ONLY for `sub[7]` (`PCIE_GEN2`) and `sub[11]` (`PCIE_GEN4`); `sub[4]` (`ABOX`) has `type=1`, explaining `a0=0x702` on `mb011` (`NOT_APPLICABLE` to `ABOX`).**
+   - **`0xC6000109` (`GET_S2MPU_PD_BITMAP`, `0x1ea4 -> 0x33f8`):** Ignores args; returns `*(u64*)(*(0xf500))` = `0x18e1c00079ed5` (**reachable**, matches measured `run-20261210T013346Z.log:15`).
+   - **`0xC6000120` (`CHECK_STAGE2_ENABLE`, `0x1764 -> 0x3b14`):** Ignores args; returns `mrs x0, hcr_el2; and x0, x0, #1` (**reachable**).
+   - **`0xC6000121` (`CHECK_S2MPU_ENABLE`, `0x1eb0 -> 0x3b20`):** Walks `sub[0..12]` `s2_list` (`0x30`-terminated; `sub[4]` `"ABOX"` list `[26, 0x30]`), checks `([s2+20]+0) & 7 == 7` (`0x3c54`), ORs `BIT(s2_idx)` into `x21` -> `0x3bffffffffff` (**reachable**; `BIT(26)=1` proves `AUD` S2MPU `0x18d70000` is already enabled at boot on `mb011`).
+   - **`0xC6000110` (`VERIFY_SUBSYSTEM_FW`, `0x1fd4 -> 0x565c`):** Validates `x2,x3,x4 != 0` (else `0xe002`), `subsys_idx <= 12` (`0x702`), `sub[idx] != NULL` (`0x703`), `sub[idx].type == 1` (`0x800`), `fw_id < sub[idx].fw_cnt` (`sub[4].fw_cnt(+32) == 12`, else `0x808`), granule from `+56` (`fw_base < 1 GiB`, `0`=`4 KiB` for `ABOX`, else `0x801`) alignment of `fw_base` (`0x802`) and `fw_mem_size` (`0x803`), sets S2MPU blacklist (`0x520c`, `0x807` on fail), invokes TF-A EL3 SMCs `0xc2001027` + `0xc200101d` (`0x9aa4`) on the last `0x200`/`0x210` B footer of `fw_bin_size`, and on match copies the `64` B hash and sets **`sub[idx].verified(+80) = 1`** (on mismatch, restores blacklist via `0x5324` and returns the verification error). **Reachable on `mb011`** only with Samsung-signed `calliope_sram.bin` staged in `4 KiB`-aligned ABOX SRAM (`0x18e00000`).
+   - **`0xC6000102` (`REQUEST_FW_STAGE2_AP`, `0x1fc8 -> 0x5460`):** Validates `subsys_idx <= 12` (`0x702`), `sub[idx] != NULL` (`0x703`), `type == 1` (`0x800`), **`sub[idx].verified(+80) != 0`** (else **`0x804`**), then programs S2MPU stage-2 PT entries (`0x41c0`) and writes `(vid<<16)|3` (`0x42dc`) to `[s2+20]+0x1000` for every instance in `sub[idx].s2_list` (`s2[26]` for `ABOX`). **Reachable on `mb011` only after `0xC6000110` succeeds (`verified==1`).**
+
+5. **Spike recommendations (`RUN` / `DO-NOT-RUN`; no `insmod` executed here):**
+   - **`--do-pd-restore` (`0xC6000108`):** **`DO-NOT-RUN`** (`AUD` S2MPU `s2[26]` is already enabled per `0xC6000121` bit `26`, while `(1, 0, 0, 0)` overwrites `0x18d70000` with uninitialized zero save slots unless `BACKUP=0` ran first).
+   - **`--do-verify` (`0xC6000110`):** **`DO-NOT-RUN`** as a standalone spike (writes `83,968` B to live SRAM, blacklists `[0x18e00000..+0x20000)`, requires signed stock `calliope_sram.bin` trailer + paired `0xC6000102` under proper ABOX reset/power sequencing).
+   - **`--do-stage2` (`0xC6000102`):** **`DO-NOT-RUN`** standalone (returns `0x804` without prior `0xC6000110` verification; when armed, enables AP/master stage-2 S2MPU access for ABOX SRAM).
+
+
