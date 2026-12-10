@@ -48,7 +48,7 @@
 static bool do_pd_restore;
 module_param(do_pd_restore, bool, 0444);
 MODULE_PARM_DESC(do_pd_restore,
-		 "Opt-in step 1: HVC 0xC6000108 RESTORE if saved pd_aud tzpc_s2mpu is readable (default 0)");
+		 "Opt-in step 1: HVC 0xC6000108 (RESTORE=1, pd, 0, 0) if post-SMC pd id is readable (default 0)");
 
 static bool do_sram_check;
 module_param(do_sram_check, bool, 0444);
@@ -248,10 +248,16 @@ static int p3s_spike_verify_fw_sram(void *vctx, unsigned long args_out[4],
 		return rc ? rc : -ENOENT;
 	}
 
-	if (fw->size != P3S_CALLIOPE_SRAM_SIZE) {
+	if (fw->size != P3S_CALLIOPE_SRAM_SIZE || !IS_ALIGNED(fw->size, 4)) {
 		pr_info("step verify: FAILED size=%zu expected=%u for %s (skipping SRAM copy and HVC 0x%lx)\n",
 			fw->size, P3S_CALLIOPE_SRAM_SIZE, P3S_CALLIOPE_FW_NAME,
 			EXYNOS_HVC_VERIFY_SUBSYSTEM_FW);
+		release_firmware(fw);
+		return -EINVAL;
+	}
+
+	if (!IS_ALIGNED(P3S_CALLIOPE_SRAM_BASE, SZ_64K) ||
+	    !IS_ALIGNED(P3S_CALLIOPE_SRAM_SPAN, SZ_64K)) {
 		release_firmware(fw);
 		return -EINVAL;
 	}
@@ -277,12 +283,21 @@ static int p3s_spike_verify_fw_sram(void *vctx, unsigned long args_out[4],
 	iounmap(sram_base);
 	release_firmware(fw);
 
+	/*
+	 * Vendor abox_imgloader_verify_fw() / exynos_verify_subsystem_fw() ABI:
+	 * arg1=(fw_id<<32)|subsys_idx, arg2=64KiB-aligned fw_base,
+	 * arg3=4B-aligned fw_bin_size, arg4=64KiB-aligned fw_mem_size.
+	 */
+	BUILD_BUG_ON(!IS_ALIGNED(P3S_CALLIOPE_SRAM_BASE, SZ_64K));
+	BUILD_BUG_ON(!IS_ALIGNED(P3S_CALLIOPE_SRAM_SIZE, 4));
+	BUILD_BUG_ON(!IS_ALIGNED(P3S_CALLIOPE_SRAM_SPAN, SZ_64K));
+
 	args_out[0] = ((unsigned long)EXYNOS_SUBSYSTEM_FW_ID_AUD <<
 		       SUBSYSTEM_FW_NUM_SHIFT) |
 		      (EXYNOS_S2MPU_AUD_IDX << SUBSYSTEM_INDEX_SHIFT);
 	args_out[1] = P3S_CALLIOPE_SRAM_BASE;
 	args_out[2] = P3S_CALLIOPE_SRAM_SIZE;
-	args_out[3] = ALIGN(P3S_CALLIOPE_SRAM_SIZE, SZ_64K);
+	args_out[3] = P3S_CALLIOPE_SRAM_SPAN;
 
 	arm_smccc_hvc(EXYNOS_HVC_VERIFY_SUBSYSTEM_FW, args_out[0], args_out[1],
 		      args_out[2], args_out[3], 0, 0, 0, &res);

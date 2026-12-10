@@ -252,6 +252,85 @@ static void test_full_ordered_success_and_not_available_pd(void)
 	printf("PASS: execution strictly follows pd_restore -> sram_check -> verify -> stage2\n");
 }
 
+static unsigned long capt_pd_args[4];
+static unsigned long capt_verify_args[4];
+static unsigned long capt_stage2_args[4];
+
+static void rec_pd_hvc(void *vctx, unsigned long pd,
+		       unsigned long args_out[4], unsigned long hvc_out[4])
+{
+	(void)vctx;
+	(void)pd;
+	memcpy(capt_pd_args, args_out, sizeof(capt_pd_args));
+	memset(hvc_out, 0, sizeof(unsigned long) * 4);
+}
+
+static int rec_verify_hvc(void *vctx, unsigned long args_out[4],
+			  unsigned long hvc_out[4], bool *fw_missing_out)
+{
+	(void)vctx;
+	*fw_missing_out = false;
+	args_out[0] = ((u64)EXYNOS_SUBSYSTEM_FW_ID_AUD << 32) |
+		      EXYNOS_S2MPU_AUD_IDX;
+	args_out[1] = P3S_CALLIOPE_SRAM_BASE;
+	args_out[2] = P3S_CALLIOPE_SRAM_SIZE;
+	args_out[3] = P3S_CALLIOPE_SRAM_SPAN;
+	memcpy(capt_verify_args, args_out, sizeof(capt_verify_args));
+	memset(hvc_out, 0, sizeof(unsigned long) * 4);
+	return 0;
+}
+
+static void rec_stage2_hvc(void *vctx, unsigned long args_out[4],
+			   unsigned long hvc_out[4])
+{
+	(void)vctx;
+	memcpy(capt_stage2_args, args_out, sizeof(capt_stage2_args));
+	memset(hvc_out, 0, sizeof(unsigned long) * 4);
+}
+
+static void test_vendor_hvc_arg_vectors(void)
+{
+	struct p3s_spike_opts opts = {
+		.do_pd_restore = true,
+		.do_verify = true,
+		.do_stage2 = true,
+	};
+	struct sim_ctx ctx = { .tzpc_val = 0xabcdefUL };
+	struct p3s_spike_ops ops = sim_ops;
+	struct p3s_spike_result res;
+
+	ops.hvc_pd_restore = rec_pd_hvc;
+	ops.verify_fw_sram = rec_verify_hvc;
+	ops.hvc_stage2 = rec_stage2_hvc;
+	p3s_spike_run(&opts, &ops, &ctx, &res);
+
+	assert(res.pd_restore == P3S_STEP_OK);
+	assert(res.verify == P3S_STEP_OK);
+	assert(res.stage2 == P3S_STEP_OK);
+
+	/* 0xC6000108: (EXYNOS_PD_S2MPU_RESTORE=1, pd, 0, 0) */
+	assert(capt_pd_args[0] == 1UL);
+	assert(capt_pd_args[1] == 0xabcdefUL);
+	assert(capt_pd_args[2] == 0UL);
+	assert(capt_pd_args[3] == 0UL);
+
+	/* 0xC6000110: (4, 0x18e00000, 83968, 0x20000) with 64K/4B alignment */
+	assert(capt_verify_args[0] == 4UL);
+	assert(capt_verify_args[1] == 0x18e00000UL);
+	assert((capt_verify_args[1] & 0xffffUL) == 0UL);
+	assert(capt_verify_args[2] == 83968UL);
+	assert((capt_verify_args[2] & 0x3UL) == 0UL);
+	assert(capt_verify_args[3] == 0x20000UL);
+	assert((capt_verify_args[3] & 0xffffUL) == 0UL);
+
+	/* 0xC6000102: (4, 0, 0, 0) */
+	assert(capt_stage2_args[0] == 4UL);
+	assert(capt_stage2_args[1] == 0UL);
+	assert(capt_stage2_args[2] == 0UL);
+	assert(capt_stage2_args[3] == 0UL);
+	printf("PASS: vendor HVC argument vectors and 64 KiB / 4-byte alignments verified\n");
+}
+
 static void test_earlier_step_failure_refuses_all_later_steps(void)
 {
 	struct p3s_spike_opts opts = {
@@ -295,6 +374,7 @@ int main(void)
 	test_verify_bad_size_or_hvc_error_refuses_stage2();
 	test_full_ordered_success_and_not_available_pd();
 	test_earlier_step_failure_refuses_all_later_steps();
+	test_vendor_hvc_arg_vectors();
 	printf("ALL_CALLIOPE_GATE_UNIT_TESTS_PASSED\n");
 	return 0;
 }
@@ -326,7 +406,10 @@ for forbidden in (
 ):
     assert forbidden.lower() not in code.lower(), f"forbidden symbol/call found: {forbidden}"
 
-print("PASS: kernel spike defaults all params to 0, returns -ENODEV, and omits SMC/SET_S2MPU/CLEAR/MMIO clock writes")
+assert "EXYNOS_PD_S2MPU_RESTORE" in code and "args_out[0] = EXYNOS_PD_S2MPU_RESTORE;" in code
+assert "EXYNOS_HVC_VERIFY_SUBSYSTEM_FW, args_out[0], args_out[1]" in src
+assert "SUBSYSTEM_FW_NUM_SHIFT" in src and "args_out[0] = EXYNOS_S2MPU_AUD_IDX;" in src
+print("PASS: kernel spike defaults all params to 0, matches vendor HVC arg order, returns -ENODEV, and omits SMC/SET_S2MPU/CLEAR/MMIO clock writes")
 PYEOF
 
-echo "ALL_TESTS_PASSED (7)"
+echo "ALL_TESTS_PASSED (8)"
