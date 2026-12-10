@@ -438,6 +438,22 @@ Host-only rescue boot package generated in `/home/gregor/phone-second-life-data/
   - Comparison vs unpacked `v83-panel-mm-fwdevlink/boot.img`: `262/262` ramdisk files identical (`only_in_v84b=0`, `only_in_v83=0`) and `20/20` `.ko` kernel module set identical (`same_set=True`); embedded DTB adds `cirrus,subsystem-id` and disabled `abox_uaif2`/`/sound` nodes.
 - **Status (`FLASH-REQUEST.txt`):** **`NOT-READY`** (supervisor decision pending; no functional audio gain until the EL2 `S2MPU` gate plan exists; running `v83` image SHA `f5c2452b5743bc1c7891e351b815d3f5501718873c4122d4de3ed714a1d762ce` remains fallback; `#60` and `#68` remain `OPEN`).
 
+## 28. Repeatable Packaged `boot.img` Unpack & Reference Diff Verification (Issue #60)
+
+- **Script (`p3s-rescue/scripts/test-packaged-bootimg.sh`) & Self-Test (`p3s-rescue/scripts/test-packaged-bootimg-self.sh`):**
+  - Verifies a packaged `boot.img` directory strictly from its packaged artifacts (never reading any live `/tmp/p3s-*-out` build tree) and optionally compares its unpacked ramdisk and `.ko` module set against a reference package directory:
+    1. `SHA256SUMS` (`sha256sum -c` + `boot.img` entry presence) and `avbtool verify_image`.
+    2. `boot.img` size and SHA-256 consistency across `build-record.txt` and `bootimg-record.txt`.
+    3. `unpack_bootimg` extraction and exact size/SHA-256 verification of unpacked `kernel` and `ramdisk`.
+    4. Embedded DTB discovery inside unpacked `kernel` by FDT magic (`0xd00dfeed`), header `totalsize`, and `bootimg-record.txt` `dtb_sha256` (with optional `--expected-dtb-offset` sanity check).
+    5. DTB verification via `fdtget`: `/chosen/framebuffer panel` phandle match to `/panel` and `71x158` mm geometry; under strict default `--dtb-profile audio-scaffold`, `abox_uaif2` (`/soc@0/audio-controller@18c50c20`) = `disabled`, `/sound` = `disabled`, and `cirrus,subsystem-id` present on both `/soc@0/usi@11f100c0/i2c@11f10000/cs35l40@40` and `@41` (`--dtb-profile panel-only` permits pre-`#98`/`#99` packages such as `v83`).
+    6. Safe gzip+cpio ramdisk unpack, `/lib/firmware/brcm/` presence/SHA-256 logging + `build-record.txt` `fw/*` match, Cirrus/CS35 blob scan, and ramdisk file-list + `.ko` module set/SHA-256 diff against `--ref-dir`.
+    7. Enforces exactly one verdict line (`PKG_RESULT=PASS ...` on exit `0`, `PKG_RESULT=FAIL stage=... reason=...` on non-zero exit).
+- **Measured `v84b` vs `v83` & Self-Test Results (no rebuilds, existing package dirs untouched):**
+  - `./p3s-rescue/scripts/test-packaged-bootimg.sh --pkg-dir .../v84b-audio-scaffold-fw --ref-dir .../v83-panel-mm-fwdevlink`: **`PKG_RESULT=PASS`** (`dtb_offset=0xd2a300`, `uaif2=disabled,sound=disabled,subsys=samsung-p3s/samsung-p3s`, `panel=71x158`, `rd_files=262`, `ko=20`, `cirrus=NONE`, `rd_diff=0/0`, `ko_diff=0/0/chg0`).
+  - `./p3s-rescue/scripts/test-packaged-bootimg-self.sh`: **`ALL_TESTS_PASSED (9)`** (`v84b` strict vs `v83`, `v84b` auto FDT search, `v83` `panel-only`, `v83` default strict fail at `dtb_audio_nodes`, wrong `--expected-dtb-offset` -> `dtb_offset`, tampered `boot.img` -> `sha256sums`, tampered `boot.img` + updated `SHA256SUMS` -> `avb_verify`, mismatched `dtb_sha256` -> `locate_embedded_dtb`, missing dir -> `preflight`).
+  - Existing `v83` / `v84` / `v84b` package dirs remain unmodified; `v84b` remains **`NOT-READY`**, and `#60` / `#68` remain `OPEN`.
+
 
 
 
