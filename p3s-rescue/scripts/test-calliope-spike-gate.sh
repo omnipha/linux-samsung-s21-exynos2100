@@ -1,0 +1,332 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0
+# Host-only C unit + static invariant tests for p3s_calliope_spike (#60).
+# Compiles and executes the shared p3s_calliope_gate.h state machine directly
+# on the host using gcc. Zero device access or builds.
+
+set -euo pipefail
+
+ROOT_DIR=$(cd -- "$(dirname -- "$0")/../.." && pwd)
+MOD_DIR="${ROOT_DIR}/p3s-rescue/modules/p3s_calliope_spike"
+HDR="${MOD_DIR}/p3s_calliope_gate.h"
+SRC="${MOD_DIR}/p3s_calliope_spike.c"
+
+TMPDIR_ROOT=$(mktemp -d)
+cleanup() {
+	rm -rf "${TMPDIR_ROOT}"
+}
+trap cleanup EXIT
+
+cat > "${TMPDIR_ROOT}/test_gate.c" <<'CEOF'
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "p3s_calliope_gate.h"
+
+struct sim_ctx {
+	int tzpc_rc;
+	unsigned long tzpc_val;
+	unsigned long pd_restore_hvc_a0;
+	int sram_check_rc;
+	int verify_rc;
+	bool verify_fw_missing;
+	unsigned long verify_hvc_a0;
+	unsigned long stage2_hvc_a0;
+
+	unsigned int calls_tzpc;
+	unsigned int calls_pd_restore_hvc;
+	unsigned int calls_sram_check;
+	unsigned int calls_verify;
+	unsigned int calls_stage2_hvc;
+	unsigned int log_count;
+
+	char order[32];
+	size_t order_pos;
+};
+
+static void record_step(struct sim_ctx *ctx, char c)
+{
+	if (ctx->order_pos + 1 < sizeof(ctx->order)) {
+		ctx->order[ctx->order_pos++] = c;
+		ctx->order[ctx->order_pos] = '\0';
+	}
+}
+
+static int sim_read_pd_tzpc(void *vctx, unsigned long *tzpc_out)
+{
+	struct sim_ctx *ctx = vctx;
+
+	ctx->calls_tzpc++;
+	if (ctx->tzpc_rc != 0)
+		return ctx->tzpc_rc;
+	*tzpc_out = ctx->tzpc_val;
+	return 0;
+}
+
+static void sim_hvc_pd_restore(void *vctx, unsigned long tzpc,
+			       unsigned long args_out[4],
+			       unsigned long hvc_out[4])
+{
+	struct sim_ctx *ctx = vctx;
+
+	(void)tzpc;
+	(void)args_out;
+	ctx->calls_pd_restore_hvc++;
+	record_step(ctx, 'P');
+	hvc_out[0] = ctx->pd_restore_hvc_a0;
+	hvc_out[1] = 0;
+	hvc_out[2] = 0;
+	hvc_out[3] = 0;
+}
+
+static int sim_read_sram_head(void *vctx, u32 words[4])
+{
+	struct sim_ctx *ctx = vctx;
+
+	ctx->calls_sram_check++;
+	record_step(ctx, 'S');
+	if (ctx->sram_check_rc != 0)
+		return ctx->sram_check_rc;
+	words[0] = 0x14000001U;
+	words[1] = 0x100e3fe0U;
+	words[2] = 0xd5384241U;
+	words[3] = 0xf100203fU;
+	return 0;
+}
+
+static int sim_verify_fw_sram(void *vctx, unsigned long args_out[4],
+			      unsigned long hvc_out[4], bool *fw_missing_out)
+{
+	struct sim_ctx *ctx = vctx;
+
+	ctx->calls_verify++;
+	*fw_missing_out = ctx->verify_fw_missing;
+	if (ctx->verify_fw_missing) {
+		record_step(ctx, 'm');
+		return -2;
+	}
+	record_step(ctx, 'V');
+	args_out[0] = EXYNOS_S2MPU_AUD_IDX;
+	args_out[1] = P3S_CALLIOPE_SRAM_BASE;
+	args_out[2] = P3S_CALLIOPE_SRAM_SIZE;
+	args_out[3] = P3S_CALLIOPE_SRAM_SPAN;
+	hvc_out[0] = ctx->verify_hvc_a0;
+	hvc_out[1] = 0;
+	hvc_out[2] = 0;
+	hvc_out[3] = 0;
+	return ctx->verify_rc;
+}
+
+static void sim_hvc_stage2(void *vctx, unsigned long args_out[4],
+			   unsigned long hvc_out[4])
+{
+	struct sim_ctx *ctx = vctx;
+
+	(void)args_out;
+	ctx->calls_stage2_hvc++;
+	record_step(ctx, '2');
+	hvc_out[0] = ctx->stage2_hvc_a0;
+	hvc_out[1] = 0;
+	hvc_out[2] = 0;
+	hvc_out[3] = 0;
+}
+
+static void sim_log_line(void *vctx, const char *step, const char *detail)
+{
+	struct sim_ctx *ctx = vctx;
+
+	(void)step;
+	(void)detail;
+	ctx->log_count++;
+}
+
+static const struct p3s_spike_ops sim_ops = {
+	.read_pd_tzpc = sim_read_pd_tzpc,
+	.hvc_pd_restore = sim_hvc_pd_restore,
+	.read_sram_head = sim_read_sram_head,
+	.verify_fw_sram = sim_verify_fw_sram,
+	.hvc_stage2 = sim_hvc_stage2,
+	.log_line = sim_log_line,
+};
+
+static void test_bare_default_plan_only(void)
+{
+	struct p3s_spike_opts opts = { 0 };
+	struct sim_ctx ctx = { 0 };
+	struct p3s_spike_result res;
+
+	p3s_spike_run(&opts, &sim_ops, &ctx, &res);
+	assert(ctx.calls_tzpc == 0);
+	assert(ctx.calls_pd_restore_hvc == 0);
+	assert(ctx.calls_sram_check == 0);
+	assert(ctx.calls_verify == 0);
+	assert(ctx.calls_stage2_hvc == 0);
+	assert(ctx.log_count == 1);
+	assert(res.pd_restore == P3S_STEP_NOT_REQUESTED);
+	assert(res.sram_check == P3S_STEP_NOT_REQUESTED);
+	assert(res.verify == P3S_STEP_NOT_REQUESTED);
+	assert(res.stage2 == P3S_STEP_NOT_REQUESTED);
+	printf("PASS: bare default (all 0) prints plan only and runs zero HVC/MMIO actions\n");
+}
+
+static void test_stage2_refused_without_verify(void)
+{
+	struct p3s_spike_opts opts = { .do_stage2 = true };
+	struct sim_ctx ctx = { 0 };
+	struct p3s_spike_result res;
+
+	p3s_spike_run(&opts, &sim_ops, &ctx, &res);
+	assert(ctx.calls_stage2_hvc == 0);
+	assert(res.verify == P3S_STEP_NOT_REQUESTED);
+	assert(res.stage2 == P3S_STEP_REFUSED);
+	assert(res.verify_succeeded == false);
+	printf("PASS: stage2=1 alone is refused because verify did not succeed\n");
+}
+
+static void test_verify_missing_fw_skips_and_refuses_stage2(void)
+{
+	struct p3s_spike_opts opts = { .do_verify = true, .do_stage2 = true };
+	struct sim_ctx ctx = { .verify_fw_missing = true, .verify_rc = -2 };
+	struct p3s_spike_result res;
+
+	p3s_spike_run(&opts, &sim_ops, &ctx, &res);
+	assert(ctx.calls_verify == 1);
+	assert(ctx.calls_stage2_hvc == 0);
+	assert(res.verify == P3S_STEP_SKIP_MISSING_FW);
+	assert(res.stage2 == P3S_STEP_REFUSED);
+	assert(res.verify_succeeded == false);
+	printf("PASS: verify with missing firmware returns MISSING and refuses stage2\n");
+}
+
+static void test_verify_bad_size_or_hvc_error_refuses_stage2(void)
+{
+	struct p3s_spike_opts opts = { .do_verify = true, .do_stage2 = true };
+	struct sim_ctx ctx = { .verify_rc = -22 };
+	struct p3s_spike_result res;
+
+	p3s_spike_run(&opts, &sim_ops, &ctx, &res);
+	assert(res.verify == P3S_STEP_FAILED);
+	assert(res.stage2 == P3S_STEP_REFUSED);
+	assert(ctx.calls_stage2_hvc == 0);
+	assert(strcmp(res.failed_step, "verify") == 0);
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.verify_hvc_a0 = 0xe12e0010UL;
+	p3s_spike_run(&opts, &sim_ops, &ctx, &res);
+	assert(res.verify == P3S_STEP_FAILED);
+	assert(res.stage2 == P3S_STEP_REFUSED);
+	assert(ctx.calls_stage2_hvc == 0);
+	printf("PASS: verify failure (size/guard or HVC a0!=0) refuses stage2\n");
+}
+
+static void test_full_ordered_success_and_not_available_pd(void)
+{
+	struct p3s_spike_opts opts = {
+		.do_pd_restore = true,
+		.do_sram_check = true,
+		.do_verify = true,
+		.do_stage2 = true,
+	};
+	struct sim_ctx ctx = { .tzpc_rc = -2 };
+	struct p3s_spike_result res;
+
+	/* pd_restore unavailable -> NOT_AVAILABLE skip, later steps proceed in order */
+	p3s_spike_run(&opts, &sim_ops, &ctx, &res);
+	assert(res.pd_restore == P3S_STEP_SKIP_NOT_AVAILABLE);
+	assert(res.sram_check == P3S_STEP_OK);
+	assert(res.verify == P3S_STEP_OK);
+	assert(res.stage2 == P3S_STEP_OK);
+	assert(ctx.calls_pd_restore_hvc == 0);
+	assert(strcmp(ctx.order, "SV2") == 0);
+
+	/* pd_restore available and succeeds -> P -> S -> V -> 2 */
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.tzpc_val = 0x1234UL;
+	p3s_spike_run(&opts, &sim_ops, &ctx, &res);
+	assert(res.pd_restore == P3S_STEP_OK);
+	assert(res.sram_check == P3S_STEP_OK);
+	assert(res.verify == P3S_STEP_OK);
+	assert(res.stage2 == P3S_STEP_OK);
+	assert(strcmp(ctx.order, "PSV2") == 0);
+	printf("PASS: execution strictly follows pd_restore -> sram_check -> verify -> stage2\n");
+}
+
+static void test_earlier_step_failure_refuses_all_later_steps(void)
+{
+	struct p3s_spike_opts opts = {
+		.do_pd_restore = true,
+		.do_sram_check = true,
+		.do_verify = true,
+		.do_stage2 = true,
+	};
+	struct sim_ctx ctx = { .tzpc_val = 0x55UL, .pd_restore_hvc_a0 = 0x2003UL };
+	struct p3s_spike_result res;
+
+	p3s_spike_run(&opts, &sim_ops, &ctx, &res);
+	assert(res.pd_restore == P3S_STEP_FAILED);
+	assert(res.sram_check == P3S_STEP_REFUSED);
+	assert(res.verify == P3S_STEP_REFUSED);
+	assert(res.stage2 == P3S_STEP_REFUSED);
+	assert(ctx.calls_sram_check == 0);
+	assert(ctx.calls_verify == 0);
+	assert(ctx.calls_stage2_hvc == 0);
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.tzpc_rc = -2;
+	ctx.sram_check_rc = -19;
+	p3s_spike_run(&opts, &sim_ops, &ctx, &res);
+	assert(res.pd_restore == P3S_STEP_SKIP_NOT_AVAILABLE);
+	assert(res.sram_check == P3S_STEP_FAILED);
+	assert(res.verify == P3S_STEP_REFUSED);
+	assert(res.stage2 == P3S_STEP_REFUSED);
+	assert(ctx.calls_verify == 0);
+	assert(ctx.calls_stage2_hvc == 0);
+	printf("PASS: failure in earlier requested step refuses all subsequent requested steps\n");
+}
+
+int main(void)
+{
+	assert(P3S_CALLIOPE_SRAM_SIZE == 83968U);
+	assert(P3S_CALLIOPE_SRAM_SPAN == 0x20000UL);
+	test_bare_default_plan_only();
+	test_stage2_refused_without_verify();
+	test_verify_missing_fw_skips_and_refuses_stage2();
+	test_verify_bad_size_or_hvc_error_refuses_stage2();
+	test_full_ordered_success_and_not_available_pd();
+	test_earlier_step_failure_refuses_all_later_steps();
+	printf("ALL_CALLIOPE_GATE_UNIT_TESTS_PASSED\n");
+	return 0;
+}
+CEOF
+
+gcc -Wall -Wextra -Werror -I "${MOD_DIR}" \
+	"${TMPDIR_ROOT}/test_gate.c" -o "${TMPDIR_ROOT}/test_gate"
+"${TMPDIR_ROOT}/test_gate"
+
+python3 - "${SRC}" "${HDR}" <<'PYEOF'
+import pathlib, re, sys
+
+src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+hdr = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
+code = re.sub(r"/\*.*?\*/", "", src + "\n" + hdr, flags=re.DOTALL)
+code = re.sub(r"//.*", "", code)
+
+for param in ("do_pd_restore", "do_sram_check", "do_verify", "do_stage2"):
+    assert re.search(rf"\bstatic\s+bool\s+{param}\s*;", code), f"{param} must default to false/0"
+
+assert "return -ENODEV;" in code
+for forbidden in (
+    "0xc6000100",
+    "0xc6000043",
+    "arm_smccc_smc",
+    "writel",
+    "writel_relaxed",
+    "EXYNOS_HVC_SET_S2MPU",
+):
+    assert forbidden.lower() not in code.lower(), f"forbidden symbol/call found: {forbidden}"
+
+print("PASS: kernel spike defaults all params to 0, returns -ENODEV, and omits SMC/SET_S2MPU/CLEAR/MMIO clock writes")
+PYEOF
+
+echo "ALL_TESTS_PASSED (7)"

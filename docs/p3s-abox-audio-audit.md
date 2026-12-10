@@ -574,6 +574,42 @@ Supervisor read-only `insmod` on running `v83` (`p3s-abox-probe.sh --run --probe
   - Cross-built `p3s_abox_probe.ko` against `/tmp/p3s-v83-out/kbuild` (`build-v4.log`, `SHA256=6d6f94bebd8c1c3c70ada76bb7e44d60741d9ed7807334380054360025e5643e`, `p3s-abox-probe.sh --dry-run` `DRY_RUN_OK`).
   - **Device status:** intentionally not re-run automatically on `mb011` (`run-20261210T044929Z.log` already showed self-notices); any future supervisor run remains opt-in and will not yield full boot history if the EL2 cursor stays at tail.
 
+## 32. Ephemeral Spike for Stock `AUD` / Calliope Authentication Path (`p3s_calliope_spike`, #60)
+
+> **Execution status:** **Host-built only — do NOT run `insmod` on `mb011` until the supervisor explicitly authorizes execution.** Not compiled into `boot.img`, zero DT nodes enabled, zero firmware blobs in Git, and `v84b` remains `NOT-READY`.
+
+### 32.1 Stock Sequence (`[FROM-SOURCE]`) vs. Measured `v83` Baseline & Unknowns
+
+1. **`pd_aud` TZPC/S2MPU Restore Sequence (`[FROM-SOURCE]`):**
+   - `vendor:drivers/soc/samsung/cal-if/pmucal_local.c:18-61`: `pmucal_local_enable()` executes PMU enable (`:39-40`), then if `pmucal_pd_list[pd_id].need_smc` is set (`<0x18d10204>` for `pd_aud` per `vendor:exynos2100.dts:3003`), invokes `exynos_pd_tz_restore()` (`:54-61`), followed by save/restore sequence (`:63-64`, restoring `SYSREG_AUD_BUS_COMPONENT_DRCG_EN=0xFFFFFFFF` and `SYSREG_AUD_MEMCLK=0x0` per `flexpmu_cal_local_exynos2100.h:177-178`).
+   - `vendor:drivers/soc/samsung/exynos-pd_el3.c:34-46`: `exynos_pd_tz_restore()` calls `SMC_CMD_PREAPRE_PD_ONOFF` (`0x82000410`, `EXYNOS_WAKEUP_PD_DOWN`, `addr`, `RUNTIME_PM_TZPC_GROUP`) (`:38-41`), checks `res.a0` (`:42-43`), and forwards `res.a1` to `exynos_pd_restore_s2mpu(res.a1)` (`:45`), which calls `HVC_FID_BACKUP_RESTORE_S2MPU` (`0xC6000108`, `EXYNOS_PD_S2MPU_RESTORE=1`, `pd=res.a1`) (`vendor:include/soc/samsung/exynos-hvc.h:31`, `vendor:drivers/soc/samsung/exynos-s2mpu.c:522-540`).
+   - Mainline `drivers/pmdomain/samsung/exynos-pm-domains.c:51-65,108-134,427-441` executes `SMC 0x82000410` at boot for `initial_on=1` `pd_aud` and saves `pd->tzpc_s2mpu_pd`, **without** calling `0xC6000108` and without exporting any getter (`struct exynos_pm_domain` is file-local, and `Module.symvers` / `System.map` expose no accessor).
+2. **Signed `calliope_sram.bin` Staging, Signature Verify & Stage-2 Unlock (`[FROM-SOURCE]`):**
+   - `vendor:sound/soc/samsung/abox/abox_core.c:502-533`: `abox_core_download_firmware()` checks `fw->code_signed && fw->fw_imgloader_desc` (`:528-532`) and calls `imgloader_boot(fw->fw_imgloader_desc)`.
+   - `vendor:drivers/soc/samsung/imgloader.c:150-247`: loads firmware (`:152-160`), calls `desc->ops->mem_setup()` (`:167-173`) -> `abox_imgloader_mem_setup()` (`vendor:abox_core.c:397-431`) which `memcpy_toio()`s `calliope_sram.bin` into `data->sram_base + 0` (`0x18e00000`, `vendor:exynos2100.dts:11890,11927-11934`, `fw_id=0`, `offset=0`), then with `desc->s2mpu_support = false` calls `desc->ops->verify_fw()` (`imgloader.c:214-227`) -> `abox_imgloader_verify_fw()` (`vendor:abox_core.c:433-453`):
+     - `exynos_verify_subsystem_fw("AUD", 0, 0x18e00000, size, ALIGN(size, SZ_64K))` (`vendor:abox_core.c:438-440`, `exynos-s2mpu.c:446-500`) -> **`HVC 0xC6000110`** (`HVC_FID_VERIFY_SUBSYSTEM_FW`, `vendor:include/soc/samsung/exynos-hvc.h:34`, `x1=((u64)0<<32)|4`, `x2=0x18e00000`, `x3=83968`, `x4=ALIGN(83968, SZ_64K)=0x20000`).
+     - `exynos_request_fw_stage2_ap("AUD")` (`vendor:abox_core.c:446`, `exynos-s2mpu.c:386-425`) -> **`HVC 0xC6000102`** (`HVC_FID_REQUEST_FW_STAGE2_AP`, `vendor:include/soc/samsung/exynos-hvc.h:28`, `x1=4`).
+3. **`[MEASURED]` Baseline vs. `[UNKNOWN]` & Hang Risks:**
+   - `[MEASURED]` On `v83` (`run-20261210T013346Z.log`), `pd_aud` is on (`cfg=0x1 sts=0x1`), `CMU_AUD` `gat_aclk` / `lhm_axi_p` = `0x00300000` (enabled), `sysreg_aud` `bus_drcg_en=0x0` `memclk=0x0`, and `SET_S2MPU(idx=4)` returns `a0=0x702`. Local host staging `mb011/firmware-staging/calliope_sram.bin` measures `83968` bytes (`0x14800`); zero blobs exist in Git or rootfs.
+   - `[UNKNOWN]` Whether `0xC6000110` / `0xC6000102` succeed inside closed HARX EL2 on running `v83` without `0xC6000108` (`NOT_AVAILABLE` to an out-of-tree `.ko`) or early `exynos-el2` buffers, and **whether touching/copying `83,968` bytes to ABOX SRAM `0x18e00000` when `sysreg_aud` `memclk=0` (or un-ungated ABOX SRAM/DRCG clocks) causes an AXI/bus hang, SError, or watchdog reboot**. (Note: `clk.c:514` and `flexpmu_cal_local_exynos2100.h:178` program `SYSREG_AUD_MEMCLK=0x0` in stock, and `v81` safely read 8 words from `0x18e00000`, but runtime behavior under an `83,968`-byte `memcpy_toio()` remains untested on `v83`.)
+
+### 32.2 Ephemeral Module (`p3s_calliope_spike`), Wrapper & Host Verification
+
+- **Module & Shared Gate (`p3s-rescue/modules/p3s_calliope_spike/{Makefile,p3s_calliope_gate.h,p3s_calliope_spike.c}`):**
+  - Strictly separate from read-only `p3s_abox_probe` (which stays untouched). Always returns `-ENODEV` so nothing remains loaded; never invokes `SMC`, `0xC6000100`, EL2 `CLEAR`, or clock/power register writes.
+  - All opt-in boolean parameters default `0` (`bare insmod` prints plan only and returns `-ENODEV`):
+    1. `do_pd_restore=1`: invokes `HVC 0xC6000108` (`EXYNOS_PD_S2MPU_RESTORE=1`, `tzpc_s2mpu_pd`) only if readable by the module; otherwise logs `NOT_AVAILABLE` and skips without issuing any SMC.
+    2. `do_sram_check=1`: verifies `pd_aud` PMU (`cfg`/`sts`), `cmu_aud` (`aclk`/`lhm_axi_p` gates), logs `sysreg_aud` (`drcg`, `memclk`), and reads first `16` bytes at `0x18e00000` read-only.
+    3. `do_verify=1`: `request_firmware("calliope_sram.bin")` at runtime; logs `MISSING` and skips copy/HVC if absent; requires exact `size == 83968`; checks SRAM guards, `memcpy_toio` to `0x18e00000` (`wmb()`), then invokes `HVC 0xC6000110` (`AUD=4`, `fw_id=0`, `0x14800`, `0x20000`) and logs FID, args, `a0..a3`.
+    4. `do_stage2=1`: invokes `HVC 0xC6000102` (`AUD=4`) **only** if `do_verify` succeeded (`a0==0`) in the same `insmod`; refused otherwise.
+  - Any runtime/guard/`HVC` failure in an earlier requested step refuses all subsequent requested steps (`p3s_spike_run()` in `p3s_calliope_gate.h`).
+- **Wrapper & Host Verification (NOT executed on `mb011`):**
+  - `p3s-rescue/scripts/p3s-calliope-spike.sh`: defaults to `--dry-run` (zero SSH, `SHA256SUMS` enforced); `--run` passes zero params by default, captures `boot_id` + `pstore` before/after + `dmesg` delta, expects `-ENODEV`, verifies `start`/`plan`/`summary`/`done`, and fails closed on drift/errors.
+  - `./p3s-rescue/scripts/test-calliope-spike-gate.sh`: **`ALL_TESTS_PASSED (7)`** (6 C state-machine tests compiled with `gcc -Wall -Wextra -Werror` against `p3s_calliope_gate.h` + Python invariant check).
+  - `./p3s-rescue/scripts/test-calliope-spike.sh`: **`ALL_TESTS_PASSED (9)`** (CLI/dry-run/param-0/arg-matrix/missing-fw/stage2-refused/earlier-fail/negative-controls).
+  - `./scripts/checkpatch.pl --strict --no-tree -f p3s-rescue/modules/p3s_calliope_spike/{p3s_calliope_gate.h,p3s_calliope_spike.c}`: `0 errors, 0 warnings, 0 checks`.
+  - Cross-built `p3s_calliope_spike.ko` against `/tmp/p3s-v83-out/kbuild` (`audio60-logs/calliope-spike/{build.log,modinfo.txt,SHA256SUMS}`): `SHA256=7ea81e1c24302be77efcd530cbc4ecc685c612d74d962e2467f781af3c23c5e1`, `vermagic=7.3.0-p3s-rescue SMP preempt mod_unload aarch64`, `--dry-run` `DRY_RUN_OK`.
+
 
 
 
