@@ -288,11 +288,12 @@ While internal speaker playback awaits ABOX/EL2 unblocking, USB-C audio (`CONFIG
 Bluetooth A2DP (`hci0` BCM4389C1 + BlueZ + PipeWire `libspa-bluez5.so`) is the active wireless audio output route requiring zero ABOX/EL2 support.
 
 - **Wrapper checks (`p3s-rescue/scripts/p3s-bt-audio-status.sh`, `--dry-run` default, `--run` read-only over SSH):**
-  - Collects kernel BT support (`CONFIG_BT`/`CONFIG_BT_HCIUART*`, `/proc/modules`, `/sys/module/{bluetooth,btusb,btrtl,btintel,btbcm,hci_uart}`, `/sys/class/bluetooth/hci*`), `rfkill` soft/hard block state, read-only `bluetoothd` status (`pgrep`/`systemctl show`, never starts/enables), read-only `bluetoothctl` `show`/`devices Paired|Connected`/`info` (never pairs/connects and tolerates missing controller/agent), and UID `1000` PipeWire `libspa-bluez5.so` + `bluez_output.*` sinks (never starts services).
+  - Collects kernel BT support (`CONFIG_BT`/`CONFIG_BT_HCIUART*`, `/proc/modules`, `/sys/module/{bluetooth,btusb,btrtl,btintel,btbcm,hci_uart}`, `/sys/class/bluetooth/hci*`), `rfkill` soft/hard block state, read-only `bluetoothd` status (`pgrep`/`systemctl show`, never starts/enables), read-only `bluetoothctl` `show`/`devices Paired|Connected`/`info` (requires `Connected: yes` plus A2DP Audio Sink UUID `0000110b`; never pairs/connects and tolerates missing controller/agent), and UID `1000` PipeWire `libspa-bluez5.so` + live PipeWire `bluez_output.*`/`bluez_sink.*` nodes (never starts services).
+  - Enforces single-token remote marker validation (`exactly one` well-formed `BT_AUDIO_RESULT=(READY|NO_HW|FAIL)`) and matches normalized connected peer MACs (`AA_BB_CC_DD_EE_FF`) against PipeWire `bluez_output`/`bluez_sink` node names rather than human descriptions.
 - **Status semantics:**
-  - **`BT_AUDIO_READY` (exit `0`):** Kernel BT enabled, `rfkill` unblocked, `hci*` controller and `bluetoothd` active, and at least one connected BT device / `bluez_output` sink present.
-  - **`BT_AUDIO_NO_HW` (exit `0`):** Kernel BT enabled and `rfkill` unblocked, with either no `hci*` controller or no connected BT audio sink (`PENDING_HARDWARE`).
-  - **`BT_AUDIO_FAIL` (exit `1`):** SSH error, remote stage failure (`stage=<name>`), missing kernel BT support, or `rfkill` soft/hard blocked (`stage=rfkill`).
+  - **`BT_AUDIO_READY` (exit `0`):** Kernel BT enabled, `rfkill` unblocked, `hci*` controller and `bluetoothd` active, connected A2DP Audio Sink peer (`0000110b`), active PipeWire + `libspa-bluez5.so`, and a MAC-matched `bluez_output`/`bluez_sink` node. (Proves A2DP sink transport wiring, not human audibility.)
+  - **`BT_AUDIO_NO_HW` (exit `0`):** BT stack clean (`no_controller`, `bluetoothd_inactive`, `no_connected_a2dp_sink`, `non_audio_peer_only`, or `stale_sink_no_connected_peer` when no connected A2DP sink peer is present).
+  - **`BT_AUDIO_FAIL` (exit `1`):** SSH error, remote stage failure (`stage=<name>`), missing kernel BT support, `rfkill` blocked, missing/malformed/duplicate remote marker, or a connected A2DP sink peer whose audio stack is unavailable (`audio_stack_unavailable`, `no_bluez_sink`, `sink_identity_mismatch`).
 
 
 
