@@ -740,3 +740,22 @@
 		};
 	};
 };
+
+/* Kept disabled until ABOX UAIF2/RDMA & /lib/firmware/cirrus/ are verified (#60/#68) */
+&{/} {
+	sound {
+		compatible = "samsung,exynos2100-p3s-audio";
+		model = "Samsung Galaxy S21 Ultra";
+		audio-routing = "SPK", "cs35l40-bot SPK",
+				"RCV", "cs35l40-rcv SPK";
+		status = "disabled";
+
+		cpu {
+			sound-dai = <&abox_uaif2>;
+		};
+
+		codec {
+			sound-dai = <&cs35l40_bot 0>, <&cs35l40_rcv 0>;
+		};
+	};
+};
