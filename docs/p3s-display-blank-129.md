@@ -29,5 +29,11 @@
 
 ## 3. Acceptance Criteria for `#129`
 
-1. **Baseline diagnostic (no flash):** `p3s-blank-diag.sh --run` completes with `BLANK_DIAG_OK` (`boot_id`/`pstore` unchanged, `/dev/fb0` restored, display left awake & session usable) and separates `fb0` scanout vs. DBV 0.
-2. **Follow-up kernel fix (next step, not part of diagnostic PR):** if `fb0` black fill still looks gray under DBV 0, add DCS `0x28` (blank) / `0x29` (wake) in `exynos_dsim_bl.c`, prove visually black panel with owner confirmation, and pass `20` blank/wake cycles after a `>10 min` blank with `s2mps23-pwrkey` / touch IRQ counters documented. Keep `#129` open until owner confirms.
+1. **Baseline diagnostic (completed on `v83`):** `p3s-blank-diag.sh --run` completed on `mb011` (`2026-12-10 06:08 UTC`, `boot_id` `6b117458`, comment `7576958464`): `BLANK_DIAG_OK MEASURED reason=fb0_retained_on_dpms_off_separated` (`Phase A fb0_nonzero=1526664`, `Phase B fb0_nonzero=0`, both `dpms=Off`, `bl_power=4`, `actual_brightness=0`). Because optical blackness cannot be verified over SSH and `current_now` under `status=Full` is invalid, the kernel `0x28`/`0x29` change is required.
+2. **Kernel DCS `0x28`/`0x29` change (`drivers/video/backlight/exynos_dsim_bl.c`) & hardware acceptance:**
+   - **Implementation:** On blank entry (`backlight_is_blank(bd) || brightness <= 0` when `!blanked`), `exynos_dsim_bl_update_status()` sends **DCS `0x28` (`MIPI_DCS_SET_DISPLAY_OFF`)** via `MIPI_DSI_DCS_SHORT_WRITE` (`0x05`, no `PAYLOAD`), sets `blanked = true`, and still sends `DCS 0x51 DBV 0`. On wake entry (`!want_blank && blanked`), it sends **DCS `0x29` (`MIPI_DCS_SET_DISPLAY_ON`)** via `0x05`, clears `blanked = false`, and still sends the requested DBV. Repeated updates without a blank/unblank edge do not re-emit `0x28`/`0x29`; DCS `0x10`/`0x11` (sleep-in/out) is never sent; TX errors log ratelimited, still attempt DBV, and always release `dsim_bl->lock`.
+   - **Host verification:** `p3s-rescue/scripts/test-exynos-dsim-bl.sh` (`11/11 PASS`), arm64 `W=1` `exynos_dsim_bl.o` compile, and `checkpatch.pl --strict` (`0` errors/warnings/checks).
+   - **Hardware acceptance (pending next supervisor-built kernel image + owner check):**
+     1. Panel is **visibly black** (no gray glow) after idle blank and `KEY_POWER` blank, confirmed by the owner.
+     2. Wake succeeds reliably across **20 blank/wake cycles after a `>10 min` blank** with `s2mps23-pwrkey` / touch IRQ counters, `dpms=On`, `bl_power=0`, `actual_brightness > 0`, `pstore` empty, and session usable.
+     3. `#129` stays **OPEN** until the owner confirms.
