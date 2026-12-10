@@ -297,6 +297,22 @@ Bluetooth A2DP (`hci0` BCM4389C1 + BlueZ + PipeWire `libspa-bluez5.so`) is the a
   - **`BT_AUDIO_NO_HW` (exit `0`):** BT stack clean (`no_controller`, `bluetoothd_inactive`, `no_connected_a2dp_sink`, `non_audio_peer_only`, or `stale_sink_no_connected_peer` when no connected A2DP sink peer is present).
   - **`BT_AUDIO_FAIL` (exit `1`):** SSH error, remote stage failure (`stage=<name>`), missing kernel BT support, `rfkill` blocked, missing/malformed/duplicate remote marker, or a connected A2DP sink peer whose audio stack is unavailable (`audio_stack_unavailable`, `no_bluez_sink`, `sink_identity_mismatch`).
 
+## 20. Read-Only ACPM & Audio DT/Kernel Probe (`p3s-acpm-audio-status.sh`, #60)
+
+To measure read-only on `v83` (or any running kernel) how far the Exynos ACPM firmware/mailbox interface and the speaker audio DT/driver stack are initialized without `insmod`, firmware loads, or clock/power writes:
+
+- **Wrapper checks (`p3s-rescue/scripts/p3s-acpm-audio-status.sh`, `--dry-run` default, `--run` read-only over SSH):**
+  - Reads `/proc/config.gz` for `CONFIG_EXYNOS_ACPM_PROTOCOL`, `CONFIG_MAILBOX`, `CONFIG_REGULATOR_S2MPS2X_ACPM`, `CONFIG_EXYNOS_ACPM_CLK`, `CONFIG_SND_SOC_SAMSUNG`, `CONFIG_SND_SOC_SAMSUNG_P3S_CS35L40`, and `CONFIG_SND_SOC_CS35L41_I2C`.
+  - Inspects sysfs driver binding (`/sys/bus/platform/drivers/exynos-acpm-protocol`, `firmware:power-management/driver`, `15900000.mailbox/driver`, and ACPM PMIC child bindings under `firmware:power-management/*`). Notice that on Exynos 2100 (`drivers/firmware/samsung/exynos-acpm.c`), `acpm_exynos2100` sets `.acpm_clk_dev_name = NULL` (`# CONFIG_EXYNOS_ACPM_CLK is not set`), so ACPM currently binds `firmware:power-management` and PMIC regulators rather than an ACPM clock provider.
+  - Inspects `/proc/device-tree` read-only for `/firmware/power-management`, `/soc@0/mailbox@15900000`, `pd_aud` (`power-domain@15861880`), `cmu_aud` (`clock-controller@18c00000`), `abox_uaif2` (`audio-controller@18c50c20`), `/sound`, and `cs35l40@40`/`@41` (including `cirrus,subsystem-id` from PR `#98`).
+  - Collects bounded `dmesg` lines matching `acpm`/`mailbox`/`pd_aud`/`cmu_aud`/`abox`/`p3s_cs35l40` via `sudo -n dmesg` (read-only; tolerates absence/permission denial without aborting).
+  - Enforces single-token remote terminal marker validation (`exactly one` valid `ACPM_AUDIO_RESULT=(READY|NO_HW|FAIL)`).
+- **Status semantics:**
+  - **`ACPM_AUDIO_READY` (exit `0`):** ACPM FW/mailbox driver bound (`fw=1`) and all audio DT/driver/subsystem-id items are enabled (`pd_aud`, `cmu_aud`, `cs35l40@40`/`@41` + `cirrus,subsystem-id`, `abox_uaif2`, `/sound`, and `CONFIG_SND_SOC_SAMSUNG_P3S_CS35L40`).
+  - **`ACPM_AUDIO_NO_HW` (exit `0`):** Either the ACPM firmware/mailbox interface is missing/unbound (`reason=fw_interface_missing fw=0`), or ACPM/mailbox is bound while audio DT/driver prerequisites remain disabled/absent (`reason=audio_nodes_disabled fw=1`, expected on `v83` before a newer kernel with PRs `#98`–`#100`).
+  - **`ACPM_AUDIO_FAIL` (exit `1`):** SSH error, remote stage failure (`stage=<name>`), or missing/truncated/malformed/duplicate remote marker (`stage=result_marker`).
+
+
 
 
 
