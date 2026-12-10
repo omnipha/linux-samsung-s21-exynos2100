@@ -148,4 +148,13 @@ config SND_SOC_SAMSUNG_MIDAS_WM1811
 	help
 	  Say Y if you want to add support for SoC audio on the Midas boards.
 
+config SND_SOC_SAMSUNG_P3S_CS35L40
+	tristate "ASoC support for Samsung Galaxy S21 Ultra (p3s) CS35L40 speakers"
+	depends on SND_SOC_SAMSUNG && I2C && OF
+	select SND_SOC_CS35L41_I2C
+	help
+	  Say Y or M to build the ASoC machine driver for dual Cirrus Logic
+	  CS35L40 speaker amplifiers on Exynos 2100 (p3s). Requires a matching
+	  CPU DAI backend (ABOX UAIF2 / RDMA) to bind an ALSA card at runtime.
+
 endif #SND_SOC_SAMSUNG
