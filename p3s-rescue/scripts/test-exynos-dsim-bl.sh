@@ -1000,13 +1000,16 @@ int main(void)
 	struct exynos_dsim_bl priv;
 	struct backlight_device bd;
 	struct device dev;
+	int compiled_off_mode = off_mode;
+	bool compiled_mask_decon = mask_decon;
+	bool compiled_wake_reinit = wake_reinit;
 	int i, rc;
 
 	/* 0. Verify compiled-in production defaults */
-	assert(off_mode == DSIM_BL_OFF_28_ONLY);
+	assert(off_mode == DSIM_BL_OFF_KEY_28_10);
 	assert(mask_decon == false);
 	assert(wake_reinit == true);
-	printf("PASS: compiled-in defaults off_mode=0 (0x28/0x29) mask_decon=false wake_reinit=true\n");
+	printf("PASS: compiled-in defaults off_mode=3 (KEY1+0x28+0x10) mask_decon=false wake_reinit=true\n");
 
 	/* 1. Blank transition: exactly one 0x28 then DBV 0 */
 	reset_hw();
@@ -1423,7 +1426,83 @@ int main(void)
 		printf("PASS: dcs_reg 4-arg gpara+key probe unlocks/reads/relocks cleanly\n");
 	}
 
-	printf("ALL_TESTS_PASSED (18)\n");
+	/* 15. Compiled-in defaults reach sleep-in (0x10) on idle blank and restore 100% parity on wake */
+	{
+		struct exynos_dsim_bl_read_res res;
+		size_t si, off = 0;
+		u8 live_buf[EXYNOS_DSIM_BL_MAX_TX_BYTES];
+		bool saw_10 = false, saw_dsc = false, saw_pps = false, saw_11 = false, saw_29 = false;
+
+		reset_hw();
+		init_bl_dev(&priv, &bd, &dev);
+		panel_model_init();
+		priv.decon_regs = g_hw.mock_decon_mmio;
+		priv.decon_trig_off = 0x30;
+		enable = true;
+		off_mode = compiled_off_mode;
+		mask_decon = compiled_mask_decon;
+		wake_reinit = compiled_wake_reinit;
+		priv.blank_mode = (u8)off_mode;
+		g_hw.allow_sleep_cmds = true;
+
+		bd.props.power = FB_BLANK_POWERDOWN;
+		assert(exynos_dsim_bl_update_status(&bd) == 0);
+		assert(priv.blanked == true);
+		assert(priv.blank_mode == DSIM_BL_OFF_KEY_28_10);
+		assert(priv.decon_held_masked == false);
+		assert((g_hw.mock_decon_mmio[0x30 / 4] & EXYNOS_DECON_TRIG_MASK) == 0);
+		assert(priv.boot_snap_taken == true);
+		assert(priv.current_dbv == 0);
+		assert(g_hw.panel_sleeping == true);
+		assert(g_hw.panel_display_on == false);
+		assert(g_hw.panel_keys == 0);
+		for (i = 0; i < g_hw.num_pkts; i++) {
+			if (g_hw.pkts[i].dtype == MIPI_DSI_DCS_SHORT_WRITE &&
+			    g_hw.pkts[i].dcs_cmd == MIPI_DCS_ENTER_SLEEP_MODE)
+				saw_10 = true;
+		}
+		assert(saw_10);
+
+		g_hw.num_pkts = 0;
+		bd.props.power = FB_BLANK_UNBLANK;
+		bd.props.brightness = 466;
+		assert(exynos_dsim_bl_update_status(&bd) == 0);
+		assert(priv.blanked == false);
+		assert(g_hw.panel_sleeping == false);
+		assert(g_hw.panel_display_on == true);
+		assert(g_hw.panel_keys == 0);
+		for (i = 0; i < g_hw.num_pkts; i++) {
+			if (g_hw.pkts[i].dtype == MIPI_DSI_COMPRESSION_MODE)
+				saw_dsc = true;
+			else if (g_hw.pkts[i].dtype == MIPI_DSI_PICTURE_PARAMETER_SET)
+				saw_pps = true;
+			else if (g_hw.pkts[i].dtype == MIPI_DSI_DCS_SHORT_WRITE &&
+				 g_hw.pkts[i].dcs_cmd == MIPI_DCS_EXIT_SLEEP_MODE)
+				saw_11 = true;
+			else if (g_hw.pkts[i].dtype == MIPI_DSI_DCS_SHORT_WRITE &&
+				 g_hw.pkts[i].dcs_cmd == MIPI_DCS_SET_DISPLAY_ON)
+				saw_29 = true;
+		}
+		assert(saw_dsc && saw_pps && saw_11 && saw_29);
+		assert(g_hw.pkts[g_hw.num_pkts - 1].payload == expected_dbv_payload(466));
+
+		exynos_dsim_bl_read_dcs_locked(&priv, 0x0f, 1, &res);
+		assert(res.ret == 0 && res.data[0] == 0xc0);
+		assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3, true) == 0);
+		for (si = 0; si < ARRAY_SIZE(exynos_dsim_bl_slices); si++) {
+			const struct exynos_dsim_bl_slice *s = &exynos_dsim_bl_slices[si];
+
+			assert(priv.snap_valid[si]);
+			assert(exynos_dsim_bl_read_span_locked(&priv, s->rd_reg, s->ofs, s->len, live_buf));
+			assert(memcmp(&priv.snap_buf[off], live_buf, s->len) == 0);
+			off += s->len;
+		}
+		assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3, false) == 0);
+		assert(g_hw.mutex_depth == 0);
+		printf("PASS: compiled-in defaults blank to 0x10 sleep-in (mask_decon=false) and wake with 100%% parity\n");
+	}
+
+	printf("ALL_TESTS_PASSED (19)\n");
 	return 0;
 }
 EOF
