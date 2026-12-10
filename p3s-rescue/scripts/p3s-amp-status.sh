@@ -21,11 +21,30 @@
 #   -h, --help           Show this help
 #
 # Exit codes:
-#   0 = DRY_RUN_OK or AMP_PASS (3-0040 & 3-0041 bound to cs35l41)
-#   1 = SSH error, stage failure, or one/both amps missing/unbound (AMP_FAIL)
+#   0 = DRY_RUN_OK or AMP_PASS (AMP_RESULT=PASS verifying 3-0040 & 3-0041 bound to cs35l41)
+#   1 = SSH error, stage failure, missing/unbound amp, or invalid marker (AMP_FAIL)
 #   2 = invalid CLI usage
 
 set -euo pipefail
+
+# Pure classifier shared identically between the remote execution stream (via
+# `declare -f`) and host-only classifier unit tests (`P3S_AMP_SOURCE_ONLY=1`).
+p3s_amp_classify_facts() {
+	local bound_40="${1:-missing}"
+	local bound_41="${2:-missing}"
+
+	if [ "${bound_40}" = "cs35l41" ] && [ "${bound_41}" = "cs35l41" ]; then
+		echo "AMP_RESULT=PASS reason=both_amps_bound_cs35l41 devs=3-0040:cs35l41,3-0041:cs35l41"
+		return 0
+	fi
+
+	echo "AMP_RESULT=FAIL stage=verify reason=amp_not_bound bound_40=${bound_40:-missing} bound_41=${bound_41:-missing}"
+	return 0
+}
+
+if [ "${P3S_AMP_SOURCE_ONLY:-0}" = "1" ]; then
+	return 0 2>/dev/null || exit 0
+fi
 
 DEFAULT_LOG_DIR="/home/gregor/phone-second-life-data/mb011/build/audio60-logs/amp-status"
 LOG_DIR="${P3S_AMP_STATUS_LOG_DIR:-${DEFAULT_LOG_DIR}}"
@@ -123,9 +142,10 @@ fi
 
 mkdir -p "$(dirname -- "${LOG_FILE}")"
 
-set +e
-AMP_OUT=$("${SSH_CMD}" "${SSH_OPTS[@]}" "${SSH_TARGET}" "bash -s" 2>&1 <<'REMOTE_EOF'
-set -euo pipefail
+REMOTE_PAYLOAD=$(
+	printf 'set -euo pipefail\n'
+	declare -f p3s_amp_classify_facts
+	cat <<'REMOTE_EOF'
 export PATH="${PATH}:/sbin:/usr/sbin"
 STAGE="init"
 
@@ -161,6 +181,8 @@ for dev in 3-0040 3-0041; do
 				DRV_NAME=$(basename "${DRV_PATH}")
 			fi
 		fi
+	else
+		DRV_NAME="missing"
 	fi
 	echo "AMP_DEV ${dev}: name=${DEV_NAME} driver=${DRV_NAME}"
 	if [ "${dev}" = "3-0040" ]; then
@@ -215,12 +237,12 @@ fi
 echo "=== ASOUND_CARDS_END ==="
 
 STAGE="verify"
-if [ "${BOUND_40}" != "cs35l41" ] || [ "${BOUND_41}" != "cs35l41" ]; then
-	echo "AMP_ERR stage=${STAGE} rc=1: expected cs35l41 driver on 3-0040 (${BOUND_40}) and 3-0041 (${BOUND_41})"
-	exit 1
-fi
+p3s_amp_classify_facts "${BOUND_40}" "${BOUND_41}"
 REMOTE_EOF
 )
+
+set +e
+AMP_OUT=$("${SSH_CMD}" "${SSH_OPTS[@]}" "${SSH_TARGET}" "bash -s" 2>&1 <<< "${REMOTE_PAYLOAD}")
 REMOTE_RC=$?
 set -e
 
@@ -241,5 +263,40 @@ if [ "${REMOTE_RC}" -ne 0 ]; then
 	exit 1
 fi
 
-echo "AMP_PASS log=${LOG_FILE}"
-exit 0
+MARKER_COUNT=$(grep -c '^AMP_RESULT=' <<< "${AMP_OUT}" || true)
+if [ "${MARKER_COUNT}" -eq 0 ]; then
+	echo "AMP_ERR stage=result_marker reason=missing_marker" >> "${LOG_FILE}"
+	echo "AMP_FAIL stage=result_marker reason=missing_marker log=${LOG_FILE}" >&2
+	exit 1
+fi
+if [ "${MARKER_COUNT}" -gt 1 ]; then
+	echo "AMP_ERR stage=result_marker reason=duplicate_marker count=${MARKER_COUNT}" >> "${LOG_FILE}"
+	echo "AMP_FAIL stage=result_marker reason=duplicate_marker count=${MARKER_COUNT} log=${LOG_FILE}" >&2
+	exit 1
+fi
+
+RESULT_LINE=$(grep '^AMP_RESULT=' <<< "${AMP_OUT}")
+if ! [[ "${RESULT_LINE}" =~ ^AMP_RESULT=(PASS|FAIL)([[:space:]].*)?$ ]]; then
+	echo "AMP_ERR stage=result_marker reason=malformed_marker line=${RESULT_LINE}" >> "${LOG_FILE}"
+	echo "AMP_FAIL stage=result_marker reason=malformed_marker log=${LOG_FILE}" >&2
+	exit 1
+fi
+RESULT_KIND="${BASH_REMATCH[1]}"
+RESULT_STAGE=$(sed -n 's/.*[[:space:]]stage=\([^ ]*\).*/\1/p' <<< "${RESULT_LINE}" || true)
+RESULT_REASON=$(sed -n 's/.*[[:space:]]reason=\([^ ]*\).*/\1/p' <<< "${RESULT_LINE}" || true)
+
+case "${RESULT_KIND}" in
+PASS)
+	if [ "${RESULT_REASON}" != "both_amps_bound_cs35l41" ] || ! grep -q ' devs=3-0040:cs35l41,3-0041:cs35l41' <<< "${RESULT_LINE}"; then
+		echo "AMP_ERR stage=result_marker reason=malformed_pass_marker line=${RESULT_LINE}" >> "${LOG_FILE}"
+		echo "AMP_FAIL stage=result_marker reason=malformed_pass_marker log=${LOG_FILE}" >&2
+		exit 1
+	fi
+	echo "AMP_PASS reason=${RESULT_REASON} log=${LOG_FILE}"
+	exit 0
+	;;
+FAIL)
+	echo "AMP_FAIL stage=${RESULT_STAGE:-verify} reason=${RESULT_REASON:-failed} log=${LOG_FILE}" >&2
+	exit 1
+	;;
+esac

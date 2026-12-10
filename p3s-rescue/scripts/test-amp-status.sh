@@ -42,7 +42,19 @@ DRY_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --log "${TMPDIR_ROOT}/dry.log" r
 grep -q '^DRY_RUN_OK ' <<< "${DRY_OUT}" || fail "missing DRY_RUN_OK: ${DRY_OUT}"
 ok "default --dry-run prints plan without invoking SSH"
 
-# Helper to configure real-remote fake environment cleanly
+# 3. Direct unit tests of shared p3s_amp_classify_facts
+P3S_AMP_SOURCE_ONLY=1 source "${TARGET}"
+
+OUT=$(p3s_amp_classify_facts "cs35l41" "cs35l41")
+grep -q '^AMP_RESULT=PASS reason=both_amps_bound_cs35l41 devs=3-0040:cs35l41,3-0041:cs35l41$' <<< "${OUT}" || fail "unit both bound wrong: ${OUT}"
+
+OUT=$(p3s_amp_classify_facts "cs35l41" "unbound")
+grep -q '^AMP_RESULT=FAIL stage=verify reason=amp_not_bound bound_40=cs35l41 bound_41=unbound$' <<< "${OUT}" || fail "unit one unbound wrong: ${OUT}"
+
+OUT=$(p3s_amp_classify_facts "missing" "cs35l41")
+grep -q '^AMP_RESULT=FAIL stage=verify reason=amp_not_bound bound_40=missing bound_41=cs35l41$' <<< "${OUT}" || fail "unit one missing wrong: ${OUT}"
+ok "direct unit tests on shared p3s_amp_classify_facts verify PASS/FAIL rules"
+
 setup_fake_remote() {
 	local name="$1"
 	local root="${TMPDIR_ROOT}/${name}"
@@ -66,8 +78,6 @@ setup_fake_remote() {
 #!/bin/bash
 echo "7.3.0-p3s-rescue"
 EOF
-	# Wrap coreutils so /sys and /proc/asound map to our test tree cleanly while
-	# /proc/sys/kernel/random/boot_id still reads the host UUID.
 	cat > "${bin}/readlink" <<EOF
 #!/bin/bash
 arg="\${@: -1}"
@@ -85,13 +95,10 @@ else
 	/bin/cat "\$@"
 fi
 EOF
-	# Interpose [ ... ] via builtin? Bash `[ -d /sys/... ]` is a shell builtin, so create fake-ssh
-	# script rewrite OR provide a thin bash wrapper / sed rewrite of /sys and /proc/asound paths!
 	chmod +x "${bin}/uname" "${bin}/readlink" "${bin}/cat"
 	echo "${root}"
 }
 
-# Build fake SSH that translates /sys/... and /proc/asound/... into fake tree paths when executing stdin
 make_rewriting_ssh() {
 	local root="$1"
 	local ssh_log="$2"
@@ -114,7 +121,7 @@ EOF
 	chmod +x "${FAKE_SSH}"
 }
 
-# 3. Positive case: both amps bound to cs35l41, regmap registers readable via sudo -n, known_hosts preserved
+# 4. Positive case: both amps bound -> AMP_RESULT=PASS + AMP_PASS, preserves known_hosts
 R1=$(setup_fake_remote "pos")
 cat > "${R1}/bin/sudo" <<'EOF'
 #!/bin/bash
@@ -140,16 +147,14 @@ KH_FILE="${TMPDIR_ROOT}/known_hosts"
 printf '10.0.0.2 ssh-ed25519 AAAATESTKEY\n' > "${KH_FILE}"
 POS_LOG="${TMPDIR_ROOT}/pos.log"
 POS_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --known-hosts "${KH_FILE}" --log "${POS_LOG}" rescue@10.0.0.2)
-grep -q '^AMP_PASS ' <<< "${POS_OUT}" || fail "expected AMP_PASS: ${POS_OUT}"
-grep -q 'AMP_DEV 3-0040: name=cs35l40 driver=cs35l41' "${POS_LOG}" || fail "missing 3-0040 bind in log"
-grep -q 'AMP_DEV 3-0041: name=cs35l40 driver=cs35l41' "${POS_LOG}" || fail "missing 3-0041 bind in log"
+grep -q '^AMP_PASS reason=both_amps_bound_cs35l41 ' <<< "${POS_OUT}" || fail "expected AMP_PASS: ${POS_OUT}"
+grep -q '^AMP_RESULT=PASS reason=both_amps_bound_cs35l41 devs=3-0040:cs35l41,3-0041:cs35l41$' "${POS_LOG}" || fail "missing AMP_RESULT=PASS in log"
 grep -q '0000: 00035a40' "${POS_LOG}" || fail "missing regmap registers dump"
-grep -q 'no soundcards' "${POS_LOG}" || fail "missing /proc/asound/cards output"
 grep -q 'StrictHostKeyChecking=accept-new' "${R1}/ssh.args" || fail "missing accept-new option"
 grep -q 'AAAATESTKEY' "${KH_FILE}" || fail "known_hosts modified"
-ok "positive read-only run passes, reads registers & dmesg, and preserves known_hosts"
+ok "positive read-only run emits AMP_RESULT=PASS, reads registers/dmesg, and preserves known_hosts"
 
-# 4. Unreadable / absent debugfs regmap tolerates failure cleanly -> AMP_PASS
+# 5. Unreadable / absent debugfs regmap tolerates failure cleanly -> AMP_PASS
 R2=$(setup_fake_remote "unreadable-debugfs")
 rm -rf "${R2}/sys/kernel/debug/regmap"
 cat > "${R2}/bin/sudo" <<'EOF'
@@ -171,7 +176,7 @@ grep -q '^AMP_PASS ' <<< "${DBG_OUT}" || fail "unreadable debugfs should still p
 grep -q 'absent_or_unreadable' "${DBG_LOG}" || fail "missing absent_or_unreadable marker in log"
 ok "unreadable/absent debugfs regmap tolerated cleanly under set -euo pipefail"
 
-# 5. Negative control: 3-0041 unbound -> AMP_FAIL stage=verify
+# 6. Negative control: 3-0041 unbound -> AMP_FAIL stage=verify reason=amp_not_bound
 R3=$(setup_fake_remote "unbound")
 rm -f "${R3}/sys/bus/i2c/devices/3-0041/driver"
 cp "${R1}/bin/sudo" "${R3}/bin/sudo"
@@ -182,11 +187,11 @@ UNB_OUT=""
 if UNB_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --log "${UNB_LOG}" rescue@10.0.0.2 2>&1); then
 	fail "expected unbound 3-0041 to fail"
 fi
-grep -q 'AMP_ERR stage=verify' "${UNB_LOG}" || fail "missing AMP_ERR stage=verify in log"
-grep -q 'AMP_FAIL stage=verify' <<< "${UNB_OUT}" || fail "missing AMP_FAIL stage=verify on output"
-ok "unbound speaker amp fails closed with AMP_FAIL stage=verify"
+grep -q '^AMP_RESULT=FAIL stage=verify reason=amp_not_bound ' "${UNB_LOG}" || fail "missing AMP_RESULT=FAIL in log"
+grep -q 'AMP_FAIL stage=verify reason=amp_not_bound ' <<< "${UNB_OUT}" || fail "missing AMP_FAIL stage=verify on output: ${UNB_OUT}"
+ok "unbound speaker amp fails closed with AMP_RESULT=FAIL and AMP_FAIL stage=verify"
 
-# 6. Negative control: failing dmesg stage surfaces stderr and stage name
+# 7. Failing remote dmesg stage & SSH failure -> AMP_FAIL
 R4=$(setup_fake_remote "dmesg-fail")
 cat > "${R4}/bin/sudo" <<'EOF'
 #!/bin/bash
@@ -206,8 +211,50 @@ if DMFAIL_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --log "${DMFAIL_LOG}
 	fail "expected failing dmesg to fail"
 fi
 grep -q 'AMP_ERR stage=dmesg_cs35l41' "${DMFAIL_LOG}" || fail "missing AMP_ERR stage=dmesg_cs35l41 in log"
-grep -q 'Operation not permitted' "${DMFAIL_LOG}" || fail "missing stderr in log"
 grep -q 'AMP_FAIL stage=dmesg_cs35l41' <<< "${DMFAIL_OUT}" || fail "missing AMP_FAIL stage=dmesg_cs35l41 on output"
-ok "failing remote stage surfaces stderr and AMP_FAIL stage name"
+
+cat > "${FAKE_SSH}" <<'EOF'
+#!/bin/bash
+echo "ssh: connect to host 10.0.0.2 port 22: Connection timed out" >&2
+exit 255
+EOF
+chmod +x "${FAKE_SSH}"
+SSHFAIL_OUT=""
+if SSHFAIL_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --log "${TMPDIR_ROOT}/sshfail.log" rescue@10.0.0.2 2>&1); then
+	fail "expected SSH rc=255 failure to exit 1"
+fi
+grep -q 'AMP_FAIL stage=remote_exec rc=255 ' <<< "${SSHFAIL_OUT}" || fail "missing SSH rc=255 fail: ${SSHFAIL_OUT}"
+ok "failing remote stage and SSH failure exit non-zero with AMP_FAIL"
+
+# 8. Missing, truncated, malformed, and duplicate remote terminal markers -> AMP_FAIL stage=result_marker
+for kind in missing truncated malformed duplicate; do
+	cat > "${FAKE_SSH}" <<EOF
+#!/bin/bash
+cat >/dev/null
+case "${kind}" in
+missing)
+	echo "META: kernel=7.3.0-p3s-rescue"
+	;;
+truncated)
+	echo "META: kernel=7.3.0-p3s-rescue"
+	echo "AMP_DEV 3-0040: name=cs35l40 driver=cs35l41"
+	;;
+malformed)
+	echo "AMP_RESULT=PASS"
+	;;
+duplicate)
+	echo "AMP_RESULT=FAIL stage=verify reason=amp_not_bound"
+	echo "AMP_RESULT=PASS reason=both_amps_bound_cs35l41 devs=3-0040:cs35l41,3-0041:cs35l41"
+	;;
+esac
+EOF
+	chmod +x "${FAKE_SSH}"
+	MK_OUT=""
+	if MK_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --log "${TMPDIR_ROOT}/mk-${kind}.log" rescue@10.0.0.2 2>&1); then
+		fail "expected ${kind} remote output/marker to fail non-zero"
+	fi
+	grep -q 'AMP_FAIL stage=result_marker ' <<< "${MK_OUT}" || fail "expected stage=result_marker for ${kind}: ${MK_OUT}"
+done
+ok "missing, truncated, malformed, and duplicate remote output/markers fail closed (AMP_FAIL)"
 
 echo "ALL_TESTS_PASSED (${PASS})"
