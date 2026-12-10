@@ -369,6 +369,28 @@ While `p3s-bt-audio-status.sh` (§19) and `p3s-usb-audio-status.sh` (§18) inspe
     - BT A2DP: `./p3s-rescue/scripts/p3s-audio-accept.sh --host 192.168.178.155 --bt-test`
     - USB-C DAC: `./p3s-rescue/scripts/p3s-audio-accept.sh --host 192.168.178.155 --require-usb`
 
+## 24. Clean Main Build Verification (`00c1c339c`) & Future `v84` Flash GO/NO-GO Checklist (#60)
+
+> **DO NOT FLASH in this task:** Host-only compilation and artifact verification only; only the supervisor packages or flashes future `boot.img` releases.
+
+- **Build verified from clean `main` (`00c1c339ce1f29cd8f11ba85b2397aa34c40689a`, throwaway worktree, `p3s_rescue_defconfig` + `arch/arm64/configs/p3s_audio_speaker.config`, `Image + dtbs` only):**
+  - Toolchain: `aarch64-linux-gnu-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0`, `GNU ld (GNU Binutils for Ubuntu) 2.46`, `DTC 1.7.2` (logs: `audio60-logs/v84-build-verify.log`, `audio60-logs/v84-artifact-proof.log`).
+  - `.config` (`133243` bytes): `20238d604c93d932e477832e1677df375122a206d7ce0e5cb2ad162b5af916c8`
+  - `arch/arm64/boot/Image` (`15350272` bytes): `26be68a506c5b4b7c5ead8a54bea4ba521e07d5c1eb5a73a336a1d21a82aa6f2`
+  - `arch/arm64/boot/dts/exynos/exynos2100-p3s.dtb` (`33272` bytes): `595772c3123058f37e5e1df9c78861ee5f10dab7377a47c744633710dc2772a0`
+  - `sound/soc/samsung/p3s_cs35l40.o` (`9672` bytes): `8e88534966afd3ef7f2d4d269cb5ad057bc02a2d7ff5a6c433edab196912136c`
+- **Built-artifact proof:**
+  - `fdtget` and `dtc -I dtb -O dts` on `exynos2100-p3s.dtb` confirm `/soc@0/audio-controller@18c50c20` (`samsung,exynos2100-abox-uaif`) and `/sound` (`samsung,exynos2100-p3s-audio`) both remain `status = "disabled"`, while `cs35l40@40` and `cs35l40@41` contain `cirrus,subsystem-id = "samsung-p3s"`.
+  - `System.map` and `nm` confirm `p3s_cs35l40_probe()`, `p3s_cs35l40_hw_params()`, and `p3s_cs35l40_remove()` compiled and linked built-in into `Image`; `lib/firmware` is absent and zero `.wmfw`/`.bin` speaker blobs exist in the tree.
+  - **EL2 gate unchanged:** HARX EL2 still rejects AP-direct `SET_S2MPU(idx=4)` with `0x702` (§16), so this build proves safe scaffolding compilation/DT integration only — not speaker playback.
+- **GO/NO-GO Checklist for a Future `v84` Supervisor Flash (`boot` partition only):**
+  - **NO-GO** unless `p3s-rescue/scripts/build.sh` + `package-bootimg.sh` + `verify.sh` pass with `0` failures and `FLASH-REQUEST.txt` carries `BOOT-READY` + matching `boot.img` SHA-256.
+  - Confirm built DTB preserves `abox_uaif2` & `/sound` as `disabled` (until EL2/ABOX backend is solved), `cirrus,subsystem-id = "samsung-p3s"`, and panel `width-mm=71`/`height-mm=158`.
+  - Stage verified `v83` fallback (`/home/gregor/phone-second-life-data/mb011/images/v83-panel-mm-fwdevlink/boot.img`, SHA-256 `f5c2452b5743bc1c7891e351b815d3f5501718873c4122d4de3ed714a1d762ce`; Download Mode single-partition `heimdall flash --BOOT`; never touch `recovery`/`vbmeta`/`dtbo`/`vendor_boot`).
+  - Run 3-minute (`>= 180 s`) post-flash verification over SSH: `p3s-panel-accept.sh`, `p3s-amp-status.sh` (verifying `cirrus,subsystem-id` and absence of `"Subsystem ID not found"`), `p3s-acpm-audio-status.sh`, `/sys/fs/pstore` clean, `boot_id` stable.
+  - Record required `RESULT.txt` fields: Git SHA, `boot.img`/`Image`/DTB/config SHA-256s, `verify.sh` counts, new `boot_id`, 3-min soak + accept outputs, and tested `v83` rollback target.
+
+
 
 
 
