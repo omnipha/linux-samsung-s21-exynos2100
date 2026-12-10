@@ -242,6 +242,20 @@ To reconnect a paired/trusted BT A2DP sink across reboots without storing MAC ad
 2. **Remaining hardware-gated gap:**
    - `ABOX` CPU DAI / PCM DMA (`ABOX UAIF2` `0x18c50c20`, `ABOX RDMA` `0x18c51000+`, `abox-gic` `0x18cf0000`, `sysmmu_aud` v8 `0x18d50000`) and EL2/EL3 S2MPU permission (`HVC 0xC6000100(idx=4)` vs signed Calliope `0xC6000110`/`0xC6000102`) cannot be exercised without physical `mb011` hardware.
 
+## 15. Safe Loadable Diagnostic Probe (`p3s_abox_probe`, #60)
+
+To verify the remaining EL2/CMU_AUD/ABOX/UAIF2 hardware questions on running `v83` (`7.3.0-p3s-rescue`, `# CONFIG_MODVERSIONS is not set`, `# CONFIG_MODULE_SIG is not set`) without rebuilding or flashing `boot.img`:
+
+1. **Source & guards (`p3s-rescue/modules/p3s_abox_probe/p3s_abox_probe.c`):**
+   - **EL2 S2MPU queries (no signed Calliope boot):** reads `0xC6000120` (`CHECK_STAGE2_ENABLE`), `0xC6000121` (`CHECK_S2MPU_ENABLE`), `0xC6000109` (`GET_S2MPU_PD_BITMAP`), then queries `HVC 0xC6000100` (`SET_S2MPU`) for subsystem index `4` (`"AUD"`) with `ATTR_NO_ACCESS (0)` (`(0, 0, 0)` and a temporary 32 KiB zeroed DRAM scratch page). Optional reversible `RW` (`3`) + immediate `NO_ACCESS` (`0`) revert requires explicit `probe_s2mpu_rw=1` (default `0`).
+   - **Hard power/clock guards before any `CMU_AUD`/`ABOX` MMIO:** checks `15861880.power-domain` and `18c00000.clock-controller` `pm_runtime_active()` plus PMU `0x15861880`/`0x15861884` `BIT(0)==1`; never force-enables PDs or clocks.
+   - **Clock-gated ABOX & UAIF2 reads:** reads `CMU_AUD` (`0x18c00000`) & `SYSREG_AUD` (`0x18c10000`); reads `ABOX` base (`0x18c50000+0x00..0x1c`) only when `ABOX_ACLK` (`0x2010`) and `LHM_AXI_P` (`0x2058`) `BIT(21)==1`, and reads `UAIF2` (`0x18c50c20+0x00..0x0c`) only when `ABOX_BCLK_UAIF2` (`0x2028`) and `RSTNSYNC_UAIF2` (`0x20a0`) `BIT(21)==1`.
+   - **Write guard & auto-unload:** `probe_write=0` by default and any single-register test write (`0x18c50c20` idempotent restore) is compiled out unless `CONFIG_P3S_ABOX_PROBE_ALLOW_WRITE` is defined; `init` logs all lines with `p3s_abox_probe:` and returns `-ENODEV` so nothing stays loaded.
+2. **Build & execute:**
+   - Host cross-build against `/tmp/p3s-v83-out/kbuild`: `make -C /tmp/p3s-v83-out/kbuild M=<build-copy-dir> ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules`
+   - Wrapper script: `p3s-rescue/scripts/p3s-abox-probe.sh` (`--dry-run` default; `--run <target>` copies `.ko`, runs `insmod` over SSH expecting `-ENODEV`, captures `dmesg` delta, and verifies `lsmod` clean).
+
+
 
 
 
