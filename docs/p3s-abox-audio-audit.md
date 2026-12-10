@@ -271,4 +271,17 @@ Supervisor read-only SSH inspection on `mb011` (`v83`, uptime `8 h`, automated w
 - **What this proves:** Both CS35L40 speaker amplifiers are powered, alive on `HSI2C_19`, and identified (`REVID A0`) completely independently of ABOX.
 - **What this does not prove & narrowed blocker:** `/proc/asound/cards` remains empty (no PCM/I2S playback path yet); the sole missing piece for internal speaker audio is the `ABOX`/`UAIF2` I2S backend (`HARX EL2` rejects AP-direct `SET_S2MPU` for `AUD` with `0x702` per §16, and `SYSREG_AUD`/`CMU_AUD` internal audio clocks remain gated on `v83`).
 
+## 18. USB-C Audio Verification Wrapper (`p3s-usb-audio-status.sh`, #60)
+
+While internal speaker playback awaits ABOX/EL2 unblocking, USB-C audio (`CONFIG_SND_USB_AUDIO=y` + `snd-usb-audio`) and BT A2DP remain the active output routes requiring zero ABOX support.
+
+- **Wrapper checks (`p3s-rescue/scripts/p3s-usb-audio-status.sh`, `--dry-run` default, `--run` read-only over SSH):**
+  - Verifies `snd-usb-audio` driver (`/sys/bus/usb/drivers/snd-usb-audio`) and `CONFIG_SND_USB_AUDIO` (`/proc/config.gz` + `dmesg`).
+  - Collects `lsusb` (tolerating absence if `usbutils` is not installed), `max77705-typec` bind + `/sys/class/typec/port0/{data_role,power_role}` + USB role switch, `/proc/asound/cards`, and UID `1000` (`rescue`) PipeWire/WirePlumber `@DEFAULT_AUDIO_SINK@` (read-only, never starting services and tolerating absence).
+- **Status semantics:**
+  - **`USB_AUDIO_READY` (exit `0`):** Kernel USB audio stack is present and at least one ALSA soundcard appears in `/proc/asound/cards`.
+  - **`USB_AUDIO_NO_HW` (exit `0`):** Kernel `snd-usb-audio` and Type-C reporting are healthy, but no USB-C DAC / ALSA soundcard is currently attached (`PENDING_HARDWARE`).
+  - **`USB_AUDIO_FAIL` (exit `1`):** SSH error, remote stage failure (`stage=<name>`), or `snd-usb-audio` absent in kernel.
+
+
 
