@@ -255,7 +255,11 @@ To verify the remaining EL2/CMU_AUD/ABOX/UAIF2 hardware questions on running `v8
    - Host cross-build against `/tmp/p3s-v83-out/kbuild`: `make -C /tmp/p3s-v83-out/kbuild M=<build-copy-dir> ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- modules`
    - Wrapper script: `p3s-rescue/scripts/p3s-abox-probe.sh` (`--dry-run` default; `--run <target>` copies `.ko`, runs `insmod` over SSH expecting `-ENODEV`, captures `dmesg` delta, and verifies `lsmod` clean).
 
+## 16. Measured `p3s_abox_probe` Hardware Outcome on `v83` (`2026-12-10`, #60)
 
+Supervisor execution (`p3s-rescue/scripts/p3s-abox-probe.sh --run 192.168.178.155`, log `audio60-logs/abox-probe/run-20261210T013346Z.log`, `boot_id` `6b117458-22f5-4a56-aa6d-ecbbe43f1a08`, `pstore_before=after=0`, `lsmod` clean, returned `-ENODEV`):
 
-
+- **EL2 S2MPU rejection (`0x702`):** `0xC6000120` = `0x1` (Stage-2 ON), `0xC6000121` = `0x3bffffffffff` (`aud_bit26=1`), and `0xC6000109` = `0x18e1c00079ed5`, whereas `HVC 0xC6000100` (`SET_S2MPU`, `idx=4` `"AUD"`) returned `a0=0x702 a1=0x4` on both `sz=0` (`0, 0, 0`) and valid DRAM `pa=0x000000090e050000` (`sz=0x8000`, `NO_ACCESS`). Unlike `PCIE_GEN2` (`idx=7`), HARX EL2 rejects AP-direct `SET_S2MPU` (`0x702`) for `AUD`, blocking any AP-direct DMA/in-kernel playback path on `v83` without `0xC6000110`/`0xC6000102` (signed Calliope) or EL2 bypass.
+- **CMU_AUD & `SYSREG_AUD` clock gating:** With `pd_aud` ON (`cfg=0x1 sts=0x1`), `cmu_aud` reported `opt=0xf1000000`, `mux_uaif2=0x0`, `div_uaif2=0x7`, gates `aclk/irq/lhm_axi_p/xclk` = `0x00300000`, `uaif2 bclk/rstnsync` = `0x00300000`, `qch_aclk/bclk2` = `0x003f0002`, while `sysreg_aud` reported `bus_drcg_en=0x0` and `memclk=0x0` (internal clocks not ungated on running `v83`).
+- **Guarded ABOX & UAIF2 reads:** `abox[0x18c50000..+0x1c]` read cleanly (`0x41424f58`, `0x03010100`, followed by six zeros; no UAIF identity reported) and `uaif2[0x18c50c20..+0x0c]` read `0x01880010` followed by three zeros.
 
