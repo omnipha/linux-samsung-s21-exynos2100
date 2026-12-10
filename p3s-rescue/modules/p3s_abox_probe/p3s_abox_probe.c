@@ -20,6 +20,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/sizes.h>
+#include <linux/string.h>
 
 #define EXYNOS_HVC_GET_HARX_INFO		0xc6000020UL
 #define EXYNOS_HVC_GET_EL2_LOG_BUF		0xc6000043UL
@@ -32,6 +33,9 @@
 #define EXYNOS_HARX_INFO_SIZE			2UL
 #define EXYNOS_HARX_INFO_RAM_LOG_BASE		3UL
 #define EXYNOS_HARX_INFO_RAM_LOG_SIZE		4UL
+#define EXYNOS_EL2_LOG_SINGLE_MAX_LINES		24U
+#define EXYNOS_EL2_LOG_FULL_MAX_PAGES		64U
+#define EXYNOS_EL2_LOG_FULL_MAX_LINES		4096U
 #define EXYNOS_S2MPU_AUD_IDX			4UL
 #define EXYNOS_S2MPU_NO_ACCESS		0UL
 #define EXYNOS_S2MPU_READ_WRITE		3UL
@@ -83,20 +87,51 @@ module_param(probe_el2_log, bool, 0444);
 MODULE_PARM_DESC(probe_el2_log,
 		 "Query read-only HVC 0xC6000043 EL2 log buffer into a temp page (default 0)");
 
+static bool probe_el2_log_full;
+module_param(probe_el2_log_full, bool, 0444);
+MODULE_PARM_DESC(probe_el2_log_full,
+		 "Repeatedly query read-only HVC 0xC6000043 (arg2=0) up to 256 KiB / 4096 lines (default 0)");
+
 static bool p3s_pa_in_dram_zone(phys_addr_t pa, size_t size)
 {
 	return (pa >= 0x80000000ULL && pa + size <= 0x100000000ULL) ||
 	       (pa >= 0x880000000ULL && pa + size <= 0xc00000000ULL);
 }
 
+static void p3s_dump_el2_log_page(const char *buf, unsigned int *lines,
+				  unsigned int max_lines)
+{
+	size_t i = 0;
+
+	while (i < PAGE_SIZE - 1 && buf[i] && *lines < max_lines) {
+		char line[128];
+		size_t n = 0;
+
+		while (i < PAGE_SIZE - 1 && buf[i] && buf[i] != '\n') {
+			unsigned char c = buf[i++];
+
+			if (n + 1 < sizeof(line) && c >= 0x20 && c < 0x7f)
+				line[n++] = c;
+		}
+		if (buf[i] == '\n')
+			i++;
+		line[n] = '\0';
+		if (n > 0) {
+			pr_info("harx_log[%u]: %s\n", *lines, line);
+			(*lines)++;
+		}
+	}
+}
+
 static void p3s_probe_harx_info(void)
 {
 	struct arm_smccc_res ver = {}, base = {}, sz = {}, lbase = {}, lsz = {};
-	struct page *log_page;
-	char *buf;
+	struct page *log_page, *prev_page = NULL;
+	char *buf, *prev_buf = NULL;
 	phys_addr_t pa;
-	unsigned int lines = 0;
-	size_t i = 0;
+	unsigned int lines = 0, page_idx = 0, max_pages, max_lines;
+	bool has_prev = false;
+	const char *stop_reason = "done";
 
 	arm_smccc_hvc(EXYNOS_HVC_GET_HARX_INFO, EXYNOS_HARX_INFO_VERSION,
 		      0, 0, 0, 0, 0, 0, &ver);
@@ -113,7 +148,7 @@ static void p3s_probe_harx_info(void)
 		EXYNOS_HVC_GET_HARX_INFO,
 		ver.a0, base.a0, sz.a0, lbase.a0, lsz.a0);
 
-	if (!probe_el2_log)
+	if (!probe_el2_log && !probe_el2_log_full)
 		return;
 
 	log_page = alloc_page(GFP_KERNEL | __GFP_ZERO);
@@ -130,36 +165,81 @@ static void p3s_probe_harx_info(void)
 		return;
 	}
 
-	arm_smccc_hvc(EXYNOS_HVC_GET_EL2_LOG_BUF, (unsigned long)pa,
-		      0, 0, 0, 0, 0, 0, &ver);
-	pr_info("hvc get_el2_log(0x%lx, pa=%pa): a0=0x%lx\n",
-		EXYNOS_HVC_GET_EL2_LOG_BUF, &pa, ver.a0);
-
-	if (ver.a0 == 0) {
-		buf = page_address(log_page);
-		buf[PAGE_SIZE - 1] = '\0';
-		while (i < PAGE_SIZE - 1 && buf[i] && lines < 24) {
-			char line[128];
-			size_t n = 0;
-
-			while (i < PAGE_SIZE - 1 && buf[i] && buf[i] != '\n') {
-				unsigned char c = buf[i++];
-
-				if (n + 1 < sizeof(line) && c >= 0x20 && c < 0x7f)
-					line[n++] = c;
-			}
-			if (buf[i] == '\n')
-				i++;
-			line[n] = '\0';
-			if (n > 0) {
-				pr_info("harx_log[%u]: %s\n", lines, line);
-				lines++;
-			}
+	if (probe_el2_log_full) {
+		prev_page = alloc_page(GFP_KERNEL | __GFP_ZERO);
+		if (!prev_page) {
+			pr_info("hvc get_el2_log_full: prev alloc_page failed, skipped\n");
+			__free_page(log_page);
+			return;
 		}
-		if (!lines)
-			pr_info("harx_log: empty\n");
+		prev_buf = page_address(prev_page);
+		max_pages = EXYNOS_EL2_LOG_FULL_MAX_PAGES;
+		max_lines = EXYNOS_EL2_LOG_FULL_MAX_LINES;
+	} else {
+		max_pages = 1;
+		max_lines = EXYNOS_EL2_LOG_SINGLE_MAX_LINES;
 	}
 
+	buf = page_address(log_page);
+	while (page_idx < max_pages) {
+		memset(buf, 0, PAGE_SIZE);
+		/* Ensure zero-fill is visible before EL2 writes into pa */
+		wmb();
+		arm_smccc_hvc(EXYNOS_HVC_GET_EL2_LOG_BUF, (unsigned long)pa,
+			      0, 0, 0, 0, 0, 0, &ver);
+		buf[PAGE_SIZE - 1] = '\0';
+
+		if (page_idx == 0)
+			pr_info("hvc get_el2_log(0x%lx, pa=%pa): a0=0x%lx\n",
+				EXYNOS_HVC_GET_EL2_LOG_BUF, &pa, ver.a0);
+
+		if (ver.a0 != 0) {
+			stop_reason = "hvc_err";
+			if (probe_el2_log_full)
+				pr_info("hvc get_el2_log_full: stopped at page=%u a0=0x%lx\n",
+					page_idx, ver.a0);
+			break;
+		}
+		if (!buf[0]) {
+			stop_reason = "empty";
+			if (probe_el2_log_full)
+				pr_info("hvc get_el2_log_full: stopped at page=%u reason=empty\n",
+					page_idx);
+			break;
+		}
+		if (has_prev && memcmp(buf, prev_buf, PAGE_SIZE) == 0) {
+			stop_reason = "identical_page";
+			pr_info("hvc get_el2_log_full: stopped at page=%u reason=identical_page\n",
+				page_idx);
+			break;
+		}
+		if (prev_buf) {
+			memcpy(prev_buf, buf, PAGE_SIZE);
+			has_prev = true;
+		}
+
+		p3s_dump_el2_log_page(buf, &lines, max_lines);
+		page_idx++;
+
+		if (lines >= max_lines) {
+			stop_reason = "line_cap";
+			break;
+		}
+		if (page_idx >= max_pages) {
+			stop_reason = probe_el2_log_full ? "byte_cap" : "single_page";
+			break;
+		}
+	}
+
+	if (!lines && ver.a0 == 0)
+		pr_info("harx_log: empty\n");
+	if (probe_el2_log_full)
+		pr_info("hvc get_el2_log_full: summary pages=%u lines=%u max_bytes=%zu stop=%s\n",
+			page_idx, lines, (size_t)page_idx * PAGE_SIZE,
+			stop_reason);
+
+	if (prev_page)
+		__free_page(prev_page);
 	__free_page(log_page);
 }
 
@@ -406,8 +486,8 @@ static void p3s_probe_mmio(void)
 
 static int __init p3s_abox_probe_init(void)
 {
-	pr_info("start (probe_write=%u probe_s2mpu_rw=%u probe_el2_log=%u)\n",
-		probe_write, probe_s2mpu_rw, probe_el2_log);
+	pr_info("start (probe_write=%u probe_s2mpu_rw=%u probe_el2_log=%u probe_el2_log_full=%u)\n",
+		probe_write, probe_s2mpu_rw, probe_el2_log, probe_el2_log_full);
 
 	p3s_probe_hvc_queries();
 	p3s_probe_mmio();

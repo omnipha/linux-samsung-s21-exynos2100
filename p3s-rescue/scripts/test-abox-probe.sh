@@ -48,11 +48,17 @@ DRY_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --ko "${MOD_DIR}/p3s_abox_probe.
 grep -q '^DRY_RUN_OK ' <<< "${DRY_OUT}" || fail "missing DRY_RUN_OK: ${DRY_OUT}"
 grep -q 'probe_s2mpu_rw=0' <<< "${DRY_OUT}" || fail "default must pass probe_s2mpu_rw=0"
 grep -q 'probe_el2_log=0' <<< "${DRY_OUT}" || fail "default must pass probe_el2_log=0"
+grep -q 'probe_el2_log_full=0' <<< "${DRY_OUT}" || fail "default must pass probe_el2_log_full=0"
 ok "default --dry-run passes SHA256SUMS without invoking SSH"
 
 DRY_EL2=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --probe-el2-log --ko "${MOD_DIR}/p3s_abox_probe.ko" rescue@10.0.0.2)
 grep -q 'probe_el2_log=1' <<< "${DRY_EL2}" || fail "--probe-el2-log dry-run must pass probe_el2_log=1"
+grep -q 'probe_el2_log_full=0' <<< "${DRY_EL2}" || fail "--probe-el2-log dry-run must keep probe_el2_log_full=0"
 ok "--probe-el2-log --dry-run passes probe_el2_log=1 without invoking SSH"
+
+DRY_EL2_FULL=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --probe-el2-log-full --ko "${MOD_DIR}/p3s_abox_probe.ko" rescue@10.0.0.2)
+grep -q 'probe_el2_log_full=1' <<< "${DRY_EL2_FULL}" || fail "--probe-el2-log-full dry-run must pass probe_el2_log_full=1"
+ok "--probe-el2-log-full --dry-run passes probe_el2_log_full=1 without invoking SSH"
 
 # 3. Fail-closed on SHA-256 mismatch before SSH
 BAD_DIR="${TMPDIR_ROOT}/bad-mod"
@@ -247,7 +253,9 @@ case "\${CMD}" in
 	cat > "${REAL_TMP}/remote/probe.ko"
 	;;
 *"bash -s -- "*)
-	PATH="${FAKEBIN}:\${PATH}" bash -s -- "${REAL_TMP}/remote/probe.ko" 0 0
+	REMOTE_TAIL="\${CMD#*bash -s -- }"
+	eval "set -- \${REMOTE_TAIL}"
+	PATH="${FAKEBIN}:\${PATH}" bash -s -- "${REAL_TMP}/remote/probe.ko" "\${2:-0}" "\${3:-0}" "\${4:-0}"
 	;;
 *)
 	echo "unexpected remote command: \${CMD}" >&2
@@ -263,8 +271,18 @@ grep -q '^PROBE_PASS ' <<< "${PSTORE_OUT}" || fail "expected PROBE_PASS when pst
 grep -q 'pstore_before=0' "${PSTORE_LOG}" || fail "expected pstore_before=0 in log"
 grep -q 'pstore_after=0' "${PSTORE_LOG}" || fail "expected pstore_after=0 in log"
 grep -q 'SUDO: -n find /sys/fs/pstore' "${REAL_TMP}/sudo.log" || fail "expected sudo -n find /sys/fs/pstore to be invoked"
+grep -q 'probe_el2_log_full=0' "${PSTORE_LOG}" || fail "default --run must pass probe_el2_log_full=0 remotely"
 grep -q 'p3s_abox_probe: hvc set_s2mpu_noaccess' "${PSTORE_LOG}" || fail "expected insmod output in dmesg delta"
-ok "unreadable pstore (find rc 1) with real remote script reaches insmod and passes"
+ok "unreadable pstore (find rc 1) with real remote script reaches insmod and passes (default full=0)"
+
+# 6b. --run --probe-el2-log-full forwards probe_el2_log_full=1 to remote sudo insmod
+: > "${REAL_TMP}/sudo.log"
+FULL_LOG="${TMPDIR_ROOT}/logs/el2-full.log"
+FULL_OUT=$(P3S_SSH_CMD="${FAKE_SSH}" "${TARGET}" --run --probe-el2-log-full --ko "${MOD_DIR}/p3s_abox_probe.ko" --log "${FULL_LOG}" rescue@10.0.0.2)
+grep -q '^PROBE_PASS ' <<< "${FULL_OUT}" || fail "expected PROBE_PASS for --probe-el2-log-full: ${FULL_OUT}"
+grep -q 'CMD: .*probe_el2_log_full=1' "${FULL_LOG}" || fail "missing probe_el2_log_full=1 in CMD log: $(cat "${FULL_LOG}")"
+grep -q 'SUDO: -n insmod .*probe_el2_log_full=1' "${REAL_TMP}/sudo.log" || fail "missing probe_el2_log_full=1 in remote sudo insmod args: $(cat "${REAL_TMP}/sudo.log")"
+ok "--run --probe-el2-log-full forwards probe_el2_log_full=1 in fake-ssh remote args"
 
 # 7. Remote stage failure visibility: failing dmesg prints stage and stderr into log
 cat > "${FAKEBIN}/sudo" <<EOF
