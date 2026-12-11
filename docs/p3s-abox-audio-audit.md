@@ -974,6 +974,65 @@ Offline audit of the device's read-only UFS Boot LUN snapshots stored under `/va
 6. **Exact remaining gap (`#60` audit verdict):**
    - Plaintext offline disassembly of `BL31` `0xC2001027` / `0xC200101D` is **blocked by on-flash encryption of `BL31` (`0x36c500..0x386abf`)** in `sboot.bin` / `boot_lun_sdb.img`. Resolving the `UNKNOWN`s requires either a decrypted EL3 RAM dump / vendor EL3 source, or hardware validation after an ABOX driver/staging path with valid signed firmware is prepared.
 
+### 32.12 `PLL_AUD1` `LOCK=0` root cause and guarded-enable plan
+
+Read-only source, firmware (`boot_lun_sdb.img`), and two-sample `v90` hardware audit for `PLL_AUD1` (`§32.11` staging step 1 prerequisite). No register writes, no flash, no reboot.
+
+1. **`CMU_AUD` / `PLL_AUD1` source & DT inventory (`clk-exynos2100.c`, `clk-pll.c`, `exynos2100.dtsi`):**
+   - **DT (`exynos2100.dtsi:142-147, 1363-1372`):** `cmu_aud: clock-controller@18c00000` (`reg = <0x18c00000 0x8000>`, `power-domains = <&pd_aud>`) receives `bus` (`CLK_DOUT_CMU_AUD_BUS=85`, `533` MHz), `cpu` (`CLK_DOUT_CMU_AUD_CPU=84`, `800` MHz), and `oscclk` (`26,000,000` Hz `fixed-clock`). `pd_aud` (`15861880`, `:1241-1250`) has `samsung,always-on;`.
+   - **Register map (`clk-exynos2100.c:1862-1871`, `exynos-pm-domains.c:76`):**
+     - `PLL_LOCKTIME_PLL_AUD1`: `0x0004` (`0x18c00004`).
+     - `PLL_CON0_PLL_AUD1`: `0x0140` (`0x18c00140`; `CLK_MOUT_AUD1_PLL=4`, `MUX_SEL` bit `4`, `BUSY` bit `16`; `{"oscclk", "fout_aud1_pll"}`).
+     - `PLL_CON1..CON9_PLL_AUD1`: `0x0144..0x0164` (`0x0148=CON2`, `0x0158=CON6`, `0x015c=CON7`, `0x0160=CON8`).
+     - `PLL_CON3_PLL_AUD1`: `0x014c` (`0x18c0014c`; `CLK_FOUT_AUD1_PLL=2`, `pll_0822x`: `ENABLE` bit `31`, `LOCK` bit `29`, `MDIV` `[25:16]`, `PDIV` `[13:8]`, `SDIV` `[2:0]`).
+   - **Driver lock path (`clk-exynos2100.c:2178-2183`, `clk-pll.c:73-120, 428-526, 1650-1663`):** Both `CLK_FOUT_AUD0_PLL` and `CLK_FOUT_AUD1_PLL` pass `rate_table = NULL`, so `samsung_clk_register_pll()` binds **`samsung_pll0822x_clk_min_ops`** (`.recalc_rate` ONLY). Mainline Linux never executes `.enable`, `.set_rate`, or `samsung_pll_lock_wait()` (`PLL_TIMEOUT_LOOPS=20000`, `PLL0822X_LOCK_FACTOR=150 * PDIV`).
+   - **Consumers of `PLL_AUD1` (`clk-exynos2100.c:2198-2446`):**
+     - USER muxes (`0x0600, 0x0610, 0x0620`): `CPU_USER=0x10` (`800` MHz), `BUS_USER=0x10` (`533` MHz), `CP_PCMC_USER=0x0` (`oscclk`).
+     - Fixed downstream of `CLK_MOUT_AUD1_PLL` (`0x0140`): `CLK_DOUT_AUD_DMIC1` (`0x181c`) -> `CLK_GOUT_AUD_VTS_DMIC1` (`0x2004`); `CLK_DOUT_AUD_DSIF` (`0x1820`) -> `CLK_MOUT_AUD_DSIF` (`0x1008`) -> `RSTNSYNC_DSIF`/`BCLK_DSIF`.
+     - Optional mux parent (idx `1`): `CLK_MOUT_AUD_CNT` (`0x1000`) and `CLK_MOUT_AUD_UAIF0..6` (`0x100c..0x1024`) -> `ABOX_BCLK_*` / `RSTNSYNC_UAIF*` (all currently `0x0`, selecting `PLL_AUD0`-derived `dout_aud_audif`). `ABOX_CCLK_ASB` (`0x203c`) & `ABOX_CCLK_CA32` (`0x2040`) take `PLL_AUD0` (`dout_aud_cpu_aclk` / `dout_aud_cpu`), NOT `PLL_AUD1`.
+
+2. **Two-sample strictly read-only probe (`p3s_pll_aud1_ro.ko`, `t0` & `t0+31s` + `80s` soak):**
+   - Built out-of-tree against `/proc/config.gz` (`vermagic=7.3.0-p3s-rescue SMP preempt mod_unload aarch64`, `KO_SHA256=5bdc3203d57560ecca004de36958eebf1c8af3c49ee2267c626f2dca60516b21`, `objdump` verified `0` MMIO stores / `0` `smc` / `0` `hvc`), single `ioremap(0x18c00000, 0x8000)`, returning `-ENODEV` at `t0=2026-12-11T01:18:46Z` and `t1=2026-12-11T01:19:17Z`, followed by an `80 s` soak ending `t2=2026-12-11T01:20:37Z` (`log=/var/tmp/p3s/audio60-pll-aud1-ro-20261211T011846Z.log`, `mode 0600`).
+   - **CCF & Guard state (both `t0` and `t1`):** `oscclk=26,000,000 Hz (en=1)`, `cpu=800,000,000 Hz (en=1)`, `bus=533,000,000 Hz (en=1)`, `pd_aud(cfg=0x1 sts=0x1)`, `aclk=0x00300000`, `lhm=0x00300000`.
+   - **Bit-identical `t0` vs `t1` register dump (proving `LOCK=0` is static, not a boot-time race):**
+     - `PLL_AUD0` (`LOCK=1` control): `0x0000=0x000003e8`, `0x0100=0x00000010`, `0x0104=0x10000001`, `0x0108=0x8000000f`, `0x010c=0xa05b0200`, `0x0118=0xa0800000`, `0x011c=0x00008000`, `0x0120=0xbe01540f`.
+     - `PLL_AUD1` (`LOCK=0`): `0x0004=0x000005dc`, `0x0140=0x00000010`, `0x0144=0x10000001`, **`0x0148=0x000000ff`**, **`0x014c=0x80530204` (`EN=1, LOCK=0, M=83, P=2, S=4`)**, `0x0150=0x0000f300`, `0x0154=0x00000000`, `0x0158=0xa0800000`, `0x015c=0x00008000`, `0x0160=0x5e8df941` (`+0x5e8df941/2^32 = +0.369353764` -> `67,737,599.93` Hz fractional), `0x0164=0x01836e21`.
+     - `CMU_AUD` muxes/dividers/gates/QCH: `0x0600=0x10`, `0x0610=0x10`, `0x0620=0x0`, `0x0800=0xf1000000`, `0x0850=0x1`, `0x1000..0x102c=0x0`, `0x181c=0x0`, `0x1820=0x2`, `0x1834=0x7`, `0x2004/200c/2018/201c/2028/203c/2040=0x00300000`, `0x3040=0x003f0002`.
+
+3. **Root-cause synthesis (`S-Boot 0x16acc` + `APM 0x58d78` + `v90` measurements):**
+   - `S-Boot BL2` (`boot_lun_sdb.img:0x16acc..0x16bd8`, called from `0x1786c` <- `0x18020`) programs `PLL_AUD1` with the **exact** measured `LOCKTIME=0x5dc`, `CON6=0xa0800000`, `CON8=0x5e8df941`, `CON3=0x80530204`, `CON7|=0x8000`, polls `CON3[29] (LOCK)` until `1` (`0x16b84`), then writes `CON1=0x10000001` and `CON0|=0x10` (`MUX_SEL=PLL`), leaving `CON2` (`0x18c00148`) untouched (`0x000000ff`).
+   - Meanwhile, `APM` (`boot_lun_sdb.img:0x58d78..0x58e52`) re-initializes **`PLL_AUD0` ONLY** (`0xa8c00100..0xa8c00120`, toggling `CON3[31] 1->0->1`, locking, and explicitly writing **`CON2 = 0x8000000f`** at `0x58e3a`), and has **zero** references to `PLL_AUD1`.
+   - **Why `PLL_AUD1` sits `EN=1, LOCK=0` on `v90`:**
+     - *(Supported)* Any subsequent power/sleep/clock-glitch event after `S-Boot 0x16acc` caused `APM` to relock `PLL_AUD0` (and set `CON2=0x8000000f`), leaving `PLL_AUD1` untouched with `CON3[31]=1` latched (`ENABLE=1`), `CON2=0x000000ff`, `CON0[4]=1` (PLL path selected), and `LOCK=0`; mainline Linux `min_ops` never enables or relocks it, and `pd_aud` (`always-on`) never runs save/restore.
+     - *(Ruled out)* `oscclk` absence (`26` MHz `en=1` feeds locked `PLL_AUD0`), wrong `M/P/S/CON8`/`LOCKTIME` (`0x5dc=1500` cycles, fractional `67.7376` MHz verified by `S-Boot 0x16b84`), or a boot-time lock race (`t0` == `t0+31s` == `§32.9` `56` min earlier).
+     - *(Remaining `UNKNOWN`)* Whether `PLL_AUD1` lost lock due to an unlogged APM/PMU/BL31 idle/clock-freeze event on `CMU_AUD` or requires `CON2` `BIT(31)` (`0x8000000f` vs `0x000000ff`) to relock cleanly after loss of lock.
+
+4. **Derived minimal write & rollback sequence (for next-round guarded probe, NOT executed this round):**
+   - **Pre-write guards:** `pd_aud cfg=1 sts=1`, `pm_runtime_active()` on `15861880.power-domain` & `18c00000.clock-controller`, `oscclk/cpu/bus` active, `0x2010/2058/200c BIT(21)==1`, `readl(0x18c0014c)` still has `BIT(29)==0`. Snapshot `orig_locktime=0x000005dc`, `orig_con0=0x00000010`, `orig_con2=0x000000ff`, `orig_con3=0x80530204`.
+   - **Write sequence (keeping `CON3=0x80530204`, `LOCKTIME=0x5dc`, `CON8=0x5e8df941`):**
+     1. Write `0x18c00140` (`CON0`) = `orig_con0 & ~BIT(4)` (`0x00000000`, switch `MOUT_AUD1_PLL` to `oscclk`); poll `CON0[16]` (`BUSY==0`, timeout `100` us).
+     2. Write `0x18c0014c` (`CON3`) = `orig_con3 & ~BIT(31)` (`0x00530204`, `ENABLE=0` edge per `APM 0x58d84`); `readl` barrier + `udelay(10)`.
+     3. Verify `0x18c00004 == 0x5dc`, `0x18c00158 == 0xa0800000`, `0x18c0015c == 0x8000`, `0x18c00160 == 0x5e8df941`.
+     4. Write `0x18c0014c` (`CON3`) = `0x80530204` (`ENABLE=1, M=83, P=2, S=4`).
+     5. Poll `readl(0x18c0014c) & BIT(29)` (`LOCK==1`) with `udelay(1)` up to `2000` us (`LOCKTIME=1500 @ 26 MHz ~ 57.7 us`; expected readback **`0xa0530204`**).
+     6. **If `LOCK==1`:** write `0x18c00140` (`CON0`) = `orig_con0 | BIT(4)` (`0x00000010`), poll `CON0[16]==0`, verify readback `CON3=0xa0530204`, `CON0=0x10`.
+     7. **If `LOCK` poll times out (`BIT(29)==0` after `2000` us) — Abort & Rollback:** write `0x18c0014c` (`CON3`) = `orig_con3` (`0x80530204`), write `0x18c00140` (`CON0`) = `orig_con0` (`0x00000010`), poll `CON0[16]==0`, verify readback matches initial state (`CON2=0x000000ff` NOT touched in first attempt; evaluate `CON2=0x8000000f` only in a separate reviewed step if step 5 fails).
+
+5. **`PROVEN` vs `UNKNOWN` table and next-round verdicts:**
+
+   | Item | Status | Evidence / Basis |
+   | --- | --- | --- |
+   | `PLL_AUD1` reg offsets, `CON0..CON9` values, `LOCK=0` static (`t0` == `t0+31s` == `56`m) | **`PROVEN`** | `audio60-pll-aud1-ro-20261211T011846Z.log`, `audio60-aud-clk-ro-20261211T002220Z.log` |
+   | Mainline Linux uses `min_ops` (read-only) for `PLL_AUD1` | **`PROVEN`** | `clk-exynos2100.c:2178-2183`, `clk-pll.c:524-526, 1659-1660` (`rate_table=NULL`) |
+   | `S-Boot 0x16acc` programmed `PLL_AUD1` & locked (`BIT(29)=1`); `APM 0x58d78` manages `PLL_AUD0` only + `CON2=0x8000000f` | **`PROVEN`** | `boot_lun_sdb.img` disasm (`0x16acc..0x16bd8`, `0x58d78..0x58e52`) |
+   | Exact event between `S-Boot` and Linux clearing `PLL_AUD1[29]` (`APM`/`PMU 0x36c0..0x3724`/`BL31`) | **`UNKNOWN`** | `BL31` (`0x36c500..0x386abf`) encrypted (`§32.11`); no vendor EL3/APM source |
+   | Hardware effect of `PLL_AUD1 CON2` `0x000000ff` vs `0x8000000f` on relock | **`UNKNOWN`** | Untested on hardware (`APM` writes `0x8000000f` on `PLL_AUD0`, `S-Boot` omits `CON2` on `PLL_AUD1`) |
+
+   - **Next-round verdicts:**
+     - **Guarded single-shot `PLL_AUD1` relock probe (`CON0` -> `0x0`, `CON3` -> `0x00530204` -> `0x80530204` + lock poll + rollback on timeout):** **`RUN (GUARDED)`** — reversible, no gate/MEMPG/ABOX/CON2 writes, proves empirically whether `ENABLE` `0->1` locks `PLL_AUD1` to `0xa0530204`.
+     - **Touching `PLL_AUD0`, `CMU_TOP`, `0x2010..0x20d4` gates, `0x3004..0x309c` `MEMPG`, `SYSREG_AUD_MEMCLK`, `pd_aud` power cycle (`0x15861880`), PMU `0x36c0..0x3724`, `0x18e00000`, `0x18c5xxxx`, `sysmmu@18d50000`, `--do-verify`, `--do-stage2`:** **`DO-NOT-RUN`**.
+
+
 
 
 
