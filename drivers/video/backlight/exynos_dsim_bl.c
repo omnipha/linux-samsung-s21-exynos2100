@@ -136,6 +136,11 @@ module_param(wake_reinit, bool, 0644);
 MODULE_PARM_DESC(wake_reinit,
 		 "Reinitialize DSC/PPS and fresh-boot calibration slices on wake from 0x10 sleep-in (default true)");
 
+static bool wake_swreset = true;
+module_param(wake_swreset, bool, 0644);
+MODULE_PARM_DESC(wake_swreset,
+		 "Issue DCS 0x01 soft-reset before DSC/PPS and 0x11 on wake from 0x10 sleep-in (default true)");
+
 static bool wake_diag_retry = true;
 module_param(wake_diag_retry, bool, 0644);
 MODULE_PARM_DESC(wake_diag_retry,
@@ -575,6 +580,9 @@ static int exynos_dsim_bl_send_dcs(struct exynos_dsim_bl *dsim_bl, u8 cmd)
 	const char *cmd_name;
 
 	switch (cmd) {
+	case MIPI_DCS_SOFT_RESET:
+		cmd_name = "DCS 0x01";
+		break;
 	case MIPI_DCS_SET_DISPLAY_OFF:
 		cmd_name = "DCS 0x28";
 		break;
@@ -1079,6 +1087,32 @@ static int exynos_dsim_bl_wake_on(struct exynos_dsim_bl *dsim_bl, int mode)
 		exynos_dsim_bl_decon_set_mask(dsim_bl, true);
 		dsim_bl->decon_held_masked = true;
 		we_masked = true;
+	}
+
+	/*
+	 * Without a hardware LCD_RESET toggle, s6e3had toggles an internal
+	 * non-DCS-readable analog/gamma state (+100..130 mA yellow-white tint)
+	 * on every 0x10 sleep-in cycle, independent of 0x0F bit 6. Issuing
+	 * DCS 0x01 (SWRESET) while still in sleep-in resets the DDIC state
+	 * machine before re-unlocking keys, DSC/PPS, 0x11, and slice replay.
+	 */
+	if (do_reinit && READ_ONCE(wake_swreset)) {
+		if (use_key1) {
+			r = exynos_dsim_bl_set_keys(dsim_bl, EXYNOS_DSIM_KEY1,
+						    true);
+			if (r)
+				ret = r;
+		}
+		r = exynos_dsim_bl_send_dcs(dsim_bl, MIPI_DCS_SOFT_RESET);
+		if (r)
+			ret = r;
+		if (use_key1) {
+			r = exynos_dsim_bl_set_keys(dsim_bl, EXYNOS_DSIM_KEY1,
+						    false);
+			if (r)
+				ret = r;
+		}
+		msleep(20);
 	}
 
 	if (use_key1) {
@@ -1616,9 +1650,9 @@ static int exynos_dsim_bl_probe(struct platform_device *pdev)
 	debugfs_create_file("tx_journal", 0444, dsim_bl->dbg_dir, dsim_bl,
 			    &tx_journal_fops);
 
-	dev_info(dev, "Exynos DSIM0 DCS 0x51 + 0x28/0x29 backlight ready (dbv %u..%u, default %u, enable=%u, off_mode=%d, wake_diag_retry=%u)\n",
+	dev_info(dev, "Exynos DSIM0 DCS 0x51 + 0x28/0x29 backlight ready (dbv %u..%u, default %u, enable=%u, off_mode=%d, wake_swreset=%u, wake_diag_retry=%u)\n",
 		 dsim_bl->min_dbv, dsim_bl->max_dbv, def_level, enable, off_mode,
-		 READ_ONCE(wake_diag_retry));
+		 READ_ONCE(wake_swreset), READ_ONCE(wake_diag_retry));
 	return 0;
 
 err_pm:
