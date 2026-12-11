@@ -1198,6 +1198,37 @@ Strictly offline disassembly of `/var/tmp/p3s/boot_lun_sdb.img` (`S-Boot v1.5(re
      - Whether resetting `CON1`/`CON7` pre-enable achieves `LOCK=1` or whether an external encrypted-`BL31`/hardware analog state is responsible.
      - **`--do-verify` / `--do-stage2` remain `DO-NOT-RUN`.**
 
+### 32.17 `PLL_AUD1` guarded relock round 4 (`S-Boot` order)
+
+Fourth guarded write round on running `v90` (`7.3.0-p3s-rescue`, no DT/driver change, no flash, no reboot) executing the `§32.16` `S-Boot 0x16acc` sequence (`CON1`/`CON7` cleared pre-enable, `CON7=0x8000` post-`CON3`, `20 ms` lock poll; `log=/var/tmp/p3s/audio60-pll-aud1-r4-20261211T024048Z.log`, `mode 0600`).
+
+1. **Module & Pre-flight check (`p3s_pll_aud1_r4.ko`, `t0=2026-12-11T02:40:49Z`):**
+   - `vermagic=7.3.0-p3s-rescue SMP preempt mod_unload aarch64`, `KO_SHA256=8b66b1a24a84ec71383878f470bce5315a75bb7bb94fa5a27559f99f2a66cb80`, `objdump` verified `str` targets limited strictly to `0x140`/`0x144`/`0x14c`/`0x15c`, single `ioremap(0x18c00000, 0x8000)`, returning `-ENODEV` (`lsmod=0`).
+   - `boot_id == c3ac0d26-ac28-410d-9a86-3a0001496e5c`, **pre-flight delta vs `§32.15` post-state: `0`** (`pd_aud=0x1/0x1`, `PLL_AUD1` `0x004=0x5dc`, `0x140=0x10`, `0x144=0x10000001`, `0x148=0x000000ff`, `0x14c=0x80530204`, `0x15c=0x00008000`, `0x160=0x5e8df941`, `0x164=0x01836e21`; `PLL_AUD0` `0x100=0x10`, `0x108=0x8000000f`, `0x10c=0xa05b0200`; `0x2010/203c/2040/2058=0x00300000`; `0x3040=0x003f0002`).
+
+2. **Guarded `S-Boot` Order Write Sequence (`0x16acc`), Readbacks & Poll (`20 ms`):**
+
+   | Step | `S-Boot` Ref | Register (`0x18c0+`) | Written Value | Readback (`readl`) | Outcome |
+   | --- | --- | --- | --- | --- | --- |
+   | `2a` | `0x16ad4..0x16ae0` | `CON0` (`0x140`) | `0x00000000` | `rb_imm=0x00010000`, `rb_settled=0x00000000` | Mux -> `oscclk` |
+   | `2b` | `APM 0x58d84` | `CON3` (`0x14c`) | `0x00530204` (`+10 us`) | `rb=0x00530204` | Clean `EN=0` edge |
+   | `2c` | Pre-`0x16b88` state | `CON1` (`0x144`) | `0x00000000` | `rb=0x00000000` | Cleared post-lock bits |
+   | `2d` | Pre-`0x16b58` state | `CON7` (`0x15c`) | `0x00000000` | `rb=0x00000000` | Cleared `BIT(15)` pre-`CON3` |
+   | `2e` | `0x16b48..0x16b54` | `CON3` (`0x14c`) | `0x80530204` | `rb=0x80530204` | `EN=1, LOCK=0` |
+   | `2f` | `0x16b58..0x16b60` | `CON7` (`0x15c`) | `0x00008000` | `rb=0x00008000` | Post-`CON3` `BIT(15)=1` |
+   | `2g` | `0x16b80..0x16b84` | `CON3` (`0x14c`) | Poll `5 us` x `4000` (`max 20000 us`) | `locked=0`, `iter_us=20005`, `wall_us=28249`, `con3=0x80530204` | **`TIMEOUT`** (`28.25 ms` wall) |
+   | `2h` | Rollback | `CON7/1/3/0` | `0x8000`, `0x10000001`, `0x80530204`, `0x10` | `rb_con7=0x00008000`, `rb_con1=0x10000001`, `rb_con3=0x80530204`, `rb_con0=0x00000010` (`imm=0x00010010`) | **`ROLLBACK-APPLIED`** |
+   | `2h+` | RO trace | `CON3` (`0x14c`) | `+3ms`, `+10ms`, `post_t0`, `+60s` (`02:41:49Z`) | `0x80530204`, `0x80530204`, `0x80530204`, `0x80530204` | Clean baseline, `0` transients |
+
+3. **Soak / Post-Timeout Verification (`02:41:49Z`, `+60 s`, `mode=0`) & Health:**
+   - All `24` dumped registers match `§32.15` pre-flight (`0` collateral deltas): `PLL_AUD1 CON3=0x80530204` (`LOCK=0`, `67,437,500` Hz int / `67,737,599.93` Hz nominal frac), `CON0=0x10`, `CON1=0x10000001`, `CON2=0x000000ff`, `CON7=0x00008000`, `CON8=0x5e8df941`, `CON9=0x01836e21`; `PLL_AUD0=0xa05b0200` (`LOCK=1`); `0x2010/203c/2040/2058=0x00300000`; `0x3040=0x003f0002`; `pd_aud=0x1/0x1`.
+   - Health: `pstore=0`, `boot_id=c3ac0d26-ac28-410d-9a86-3a0001496e5c`, `dmesg_err=0`, `lsmod=0`.
+
+4. **Verdict (`TIMEOUT-ROLLBACK-APPLIED`) & Cumulative Conclusion (Rounds 1–4):**
+   - **Round 4 Verdict:** **`TIMEOUT-ROLLBACK-APPLIED`**. Replaying `S-Boot 0x16acc`'s exact `CON1`/`CON7` pre-lock clearing and post-`CON3` `CON7=0x8000` sequencing across `28,249 us` (`28.25 ms`, `~490x` `LOCKTIME=1500` cycles) still yielded `LOCK=0`; full rollback restored pre-state cleanly.
+   - **Cumulative conclusion (`§32.13..32.17`):** Four guarded `CMU_AUD` write rounds (`R1`: `CON0/CON3` `2 ms`; `R2`: `CON2=0x8000000f` `2 ms`; `R3`: `CON2` hold `14.27 ms`; `R4`: `S-Boot` `CON1`/`CON7` order `28.25 ms`) ruled out `CMU_AUD` `CON0/1/2/3/7` ordering and poll duration as sufficient to re-lock `PLL_AUD1` on running `v90`. Remaining blockers sit outside standalone `CON0/1/2/3/7` relock (`UNKNOWN` external/analog/PMU/encrypted-`BL31` power/bias state, or hardware idle shutdown of `PLL_AUD1`). Stop further blind `PLL_AUD1` relock rounds (`DO-NOT-RUN`); `--do-verify` / `--do-stage2` remain **`DO-NOT-RUN`** (`PLL_AUD0`-fed ABOX clocks are unaffected).
+
+
 
 
 
