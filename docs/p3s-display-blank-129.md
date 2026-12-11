@@ -116,3 +116,25 @@ Measured/traced end-to-end across kernel, systemd, `keel`, and `deck` sources:
   - `5` (`INPUT_LATE`): `s2mps23-pwrkey` IRQ incremented, but `KEY_POWER` evdev event was absent or `irq_to_input_min_ms > threshold` -> points to **Section 6 Candidate 2 (ACPM `INT1..7` / `STATUS1` polling latency in `s2mps23_acpm_key_irq_thread`)**.
   - `6` (`WAKE_LATE`): `KEY_POWER` evdev event arrived promptly, but `input_to_dpms_ms` or `dpms_to_br_ms` exceeded threshold or wake stayed incomplete -> high `input_to_dpms_ms` points to **Section 6 Candidate 1 (`deck` `on_power_button_pressed` -> `IdleMonitor` -> `gsd-power` -> `keel` `wlr_output_commit_state`)**, while high `dpms_to_br_ms` points to **Section 6 Candidate 3 (`p3s-dpms-bl-sync` / DSIM0 wake wait)**.
   - `7` (`UNTESTED`): unverified evdev/IRQ mapping, failed `EVIOCSCLOCKID(CLOCK_MONOTONIC)`, or unavailable monotonic timing.
+
+## 8. `v90` Sleep-In/Wake Extended Register & S-Boot Audit (Yellow-Tint Drift Isolation, 2026-12-11)
+
+Follow-up investigation on running `v90-slpin-default-129` (`352f6637c`, `off_mode=3`, `wake_reinit=1`, `mask_decon=0`, `boot_id=c3ac0d26-ac28-410d-9a86-3a0001496e5c`) to verify whether any panel DDIC or PMIC write-back drift occurs after `0x10` sleep-in -> `0x11`/`0x29` wake beyond the 50 `dcs_dump` slices:
+
+1. **S-Boot `o3_had_default` Comparison (`/var/tmp/p3s/boot_lun_sdb.img`, `G998BXXSJHZC2`):**
+   - Panel ID `0x04 = 9126e8` (`0xDA..0xDC`) selects `o3_had_default` (`0x2a0808`, ID threshold `0x009026e7`, init sequence `0x2a0af8..0x2a10f8`).
+   - All S-Boot writable configuration parameters (`0x91`, `0x92@0x04=0x1c`, `0x95`, `0x96`, `0xB1@0x0d=0x19`, `0xB9`, `0xBD`, `0xC2`, `0xC5`, `0xC6`, `0xC7`, `0xDD..0xDF`, `0xED`, `0xF2`, `0xF4`) match the live `v90` awake panel state.
+   - `s2dos05` PMIC (`i2c-0` `0-0060`, `vdd1`/`vdd2`/`tsp_io`/`tsp_avdd`/`vdd5`) is configured `regulator-always-on` in `arch/arm64/boot/dts/exynos/exynos2100-p3s.dts:408-453`; `exynos_dsim_bl.c` and `drivers/regulator/s2dos05-regulator.c` perform zero PMIC register changes across blank/wake (`regmap/0-0060/range` exposes `0-0`, `reg 0 = ff`).
+2. **`wake_reinit=0` vs `wake_reinit=1` Drift Isolation (93 Extended DCS Spans + Extended Gamma/mDNIe):**
+   - Temporarily setting `/sys/module/exynos_dsim_bl/parameters/wake_reinit=0` across one `0x10` -> `0x11` cycle (`S0` vs `NO_RI`) confirmed the pre-`751d32c76` (`v87`) register loss: 7 `replay=1` slices dropped (`err_fg_f4` `0xf4@0x2c`: `18->08`, `err_fg_ed` `0xed@0x01`: `4020->0100`, `chg_pump` `0xf4@0x0c`: `c056->8055`, `wacom_2` `0xb9@0x10`: `11->21`, `smooth_dim` `0xc2@0x0d`: `18->14`, `acl_set1` `0xc7@0x291`: `558101294d15->558067294d99`, `acl_set2` `0xc7@0x29f`: `01001f00->00000410`) alongside `self_diag` (`0x0F`: `c0->80`), while skipping `DSC 0x07`, `PPS 0x0A`, `0xC6`/`0xC7`, `0xDD..0xDF`, and `0xF7 0x0F`.
+   - Restoring `wake_reinit=1` returned `50/50` `dcs_dump` parity and `100%` match across all 93 extended DCS spans (`0x04..0xFF`, plus `0xC6@0x40..0x3d0`, `0xC7@0xa0..0x280`, `0xB2@0x80..0xc0`), with zero unexpected deltas after DBV sweeps (`466 -> 150 -> 466`; `idle-dim=false`).
+3. **10-Cycle Sleep-In/Wake Retest (`/var/tmp/p3s/v90-yellow-10x-20261211T040034Z.log`):**
+   - Executed 10 consecutive cycles of `wlr-randr --off` (`15 s` sleep-in hold) -> synthetic `KEY_POWER` (`/dev/uinput`) wake on `v90` (`wake_reinit=1`, `off_mode=3`).
+   - `10/10` cycles entered sleep-in (`0x0A=08`, `0x52=0000`, `bl_power=4`, `decon_te` frozen) and woke cleanly (`0x0A=9f`, `0x52=01d2`, `0x54=28`, `bl_power=0`, `actual_brightness=466`, `wlr=yes`).
+   - `dcs_dump`: `rdiff=0` in `10/10` cycles (`50/50` in even cycles, `49/50` in odd cycles with only dynamic `self_diag 0x0F c0->80`); `1280/1280` `tx_journal` packets `ret=0`.
+   - 93 extended spans: zero drift in gamma (`0xC6`, `0xC7`, `0xB2@0x27..0xc0`), mDNIe (`0xDD..0xDF`), AOR/VINT (`0xC2`, `0xC7`, `0xF4`), or timing registers across all 10 cycles; only expected dynamic fields varied (`0x0F`, `0x45` scan counter, `0xFB@+1` sensor `93->8c..92`, and `0xB2@+18`/`+26` pre-`0x27` 1-LSB status bytes `2f->2e`/`64->63`).
+   - Framebuffer (`grim` PPM, `R>=200 & G>=200`) stayed `B/R=1.000`, `B/G=1.000` (`mean_RGB=253.15..253.32`) across `10/10` wakes.
+4. **Local Build Check & Unprobed Boundaries:**
+   - Host `p3s-rescue/scripts/test-exynos-dsim-bl.sh` passed `19/19`, and local `make ARCH=arm64 W=1 drivers/video/backlight/exynos_dsim_bl.o` compiled cleanly (`0` errors, `0` warnings).
+   - Unprobed without kernel write hooks: S-Boot also unlocks `0xF1 0x5A 0x5A` alongside `0xF0`/`0xFC`, while `0xF1` reads `a5a50000` under `KEY1|KEY2|KEY3` and `0xB5`/`0xB6`/`0xB8`/`0xCA`/`0xCD` read `00*N`; additionally, `grim` measures DRM framebuffer pixels rather than physical OLED light emission. Because `0` DDIC write-back drift was isolated on `v90` (`352f6637c`), no kernel patch or new boot image (`v91`) is needed (`pstore=0`, `dmesg` DSIM/panel/PMIC errors `0`, `idle-delay=uint32 300`).
+
