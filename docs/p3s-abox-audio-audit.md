@@ -1064,6 +1064,41 @@ Single guarded write round executing the `§32.12` `CON0`/`CON3` sequence on run
      - *Remaining `UNKNOWN`s:* (1) `PLL_AUD1 CON2` (`0x18c00148 = 0x000000ff` vs `APM 0x58e3a`'s `CON2 = 0x8000000f` written on `PLL_AUD0` and all `6` other APM PLLs); (2) lock ordering vs `CON1` (`0x18c00144 = 0x10000001`, which `S-Boot 0x16b88` wrote only *after* `LOCK=1`); or (3) an undocumented external analog/refclk/PMU enable needed for `PLL_AUD1` outside `CON0`/`CON3`.
    - **Blocking status:** `--do-verify`, `--do-stage2`, and active ABOX/DMIC1/DSIF use of `PLL_AUD1` remain **`DO-NOT-RUN`** (`PLL_AUD0` `800`/`533`/`1179.648` MHz remains healthy for non-`PLL_AUD1` `CMU_AUD` buses). Any further `PLL_AUD1` write experiment (`CON2=0x8000000f` or `CON1`/`CON7` ordering) requires a dedicated audit and owner go-ahead.
 
+### 32.14 `PLL_AUD1` guarded relock round 2 (`CON2` mirror)
+
+Second guarded write round on running `v90` (`7.3.0-p3s-rescue`, no DT/driver change, no flash, no reboot) testing the `CON2=0x8000000f` hypothesis (`APM 0x58e3a`) prior to `CON0`/`CON3` relock (`log=/var/tmp/p3s/audio60-pll-aud1-r2-20261211T015359Z.log`, `mode 0600`).
+
+1. **Module & Pre-flight check (`p3s_pll_aud1_r2.ko`, `t0=2026-12-11T01:53:59Z`):**
+   - `vermagic=7.3.0-p3s-rescue SMP preempt mod_unload aarch64`, `KO_SHA256=241ad4bbb811cbb7634c62342901c6bd2aef7d0a477c4c9ce7f971e9d25bf00c`, `objdump` verified `str` targets limited exclusively to `0x148`, `0x140`, `0x14c`, single `ioremap(0x18c00000, 0x8000)`, returning `-ENODEV` (`lsmod=0`).
+   - **Pre-flight delta vs `§32.13` post-state:** **`0` deltas** (`pd_aud=0x1/0x1`, `PLL_AUD1`: `0x0004=0x5dc`, `0x0140=0x10`, `0x0144=0x10000001`, `0x0148=0x000000ff`, `0x014c=0x80530204`, `0x0160=0x5e8df941`, `0x0164=0x01836e21`; `PLL_AUD0`: `0x0100=0x10`, `0x0108=0x8000000f`, `0x010c=0xa05b0200`; `0x2010/203c/2040/2058=0x00300000`; `0x3040=0x003f0002`).
+
+2. **Guarded Write Sequence & Per-Write Readbacks:**
+
+   | Step | Register | Written Value | Readback (`readl`) | Outcome |
+   | --- | --- | --- | --- | --- |
+   | `2a` | `CON2` (`0x18c00148`) | `0x8000000f` | `rb=0x8000000f` | Accepted (`CON2` verified writable) |
+   | `2b` | `CON0` (`0x18c00140`) | `0x00000000` | `rb_imm=0x00010000` (`BUSY`), `rb_settled=0x00000000` | Mux switched `PLL->oscclk` |
+   | `2c` | `CON3` (`0x18c0014c`) | `0x00530204` | `rb=0x00530204` (`EN=0`, `+10 us`) | Clean disable edge |
+   | `2d` | `CON3` (`0x18c0014c`) | `0x80530204` | `rb=0x80530204` (`EN=1, LOCK=0`) | Re-enabled at `29261.824500 s` |
+   | `2e` | `CON3` (`0x18c0014c`) | Poll `5 us` x `400` (`max 2000 us`) | `locked=0`, `elapsed_us=2005`, `con3=0x80530204` (`+2817 us` wall) | **`TIMEOUT`** (`BIT(29)=0` at poll end) |
+   | `2g` | `CON3 -> CON0 -> CON2` | `0x80530204`, `0x10`, `0x000000ff` | `rb_con3=0x80530204`, `rb_con0=0x00000010`, `rb_con2=0x000000ff` | **`ROLLBACK-APPLIED`** (`29261.827402 s`) |
+
+3. **Transient `LOCK=1` at `[post_t0]` (`+3133 us`) & Post-State RO Soak (`t0+30s`, `t0+80s`):**
+   - **Critical timing observation (`29261.827633 s`, `231 us` after `2g` rollback, `+3133 us` after `2d`):** `[post_t0]` read **`PLL_AUD1 CON3 = 0xa0530204` (`LOCK = 1`)** with `CON2=0x000000ff` (rollback having already written `CON2=0x000000ff`). By contrast, Round 1 (`§32.13`, `CON2` untouched) still read `0x80530204` (`LOCK=0`) at `+3228 us` (`28369.443245 s`).
+   - **Soak dumps (`t1=01:54:30Z` `+30 s`, `t2=01:55:20Z` `+80 s`, `do_relock=0`):** With `CON2` rolled back to `0x000000ff`, `LOCK=1` did **not** persist: `CON3` returned to **`0x80530204` (`LOCK=0`)** at both `+30 s` and `+80 s`, matching pre-flight with `0` other deltas:
+     - `PLL_AUD1`: `CON0=0x10`, `CON1=0x10000001`, `CON2=0x000000ff`, `CON3=0x80530204` (`fout` nominal formula unchanged: `67,437,500` Hz int / `67,737,599.93` Hz frac), `CON8=0x5e8df941`, `CON9=0x01836e21`.
+     - `PLL_AUD0`: `CON0=0x10`, `CON2=0x8000000f`, `CON3=0xa05b0200` (`LOCK=1`, `1,183,000,000` Hz int), `CON8=0xbe01540f` (unchanged).
+     - Gates/QCH/`pd_aud`: `0x2010/203c/2040/2058=0x00300000`, `0x3040=0x003f0002`, `pd_aud(cfg=0x1, sts=0x1)` (unchanged).
+   - **Health:** `pstore=0`, `boot_id=c3ac0d26-ac28-410d-9a86-3a0001496e5c`, `dmesg_err=0`, `lsmod=0`.
+
+4. **Verdict & Next Step:**
+   - **Round 2 Verdict:** **`TIMEOUT-ROLLBACK-APPLIED`** — `CON2=0x8000000f` write + readback succeeded cleanly, `2e` timed out at `2005 us` (`~2.82 ms` wall), `2g` rolled `CON2` back to `0x000000ff`, `LOCK=1` (`0xa0530204`) briefly asserted `231 us` later (`+3.13 ms`), and unlocked (`0x80530204`) before `t0+30 s`.
+   - **`PROVEN` vs `UNKNOWN`:**
+     - *Proven:* `CON2 (0x18c00148)` is writable to `0x8000000f`; `PLL_AUD1` takes `> 2.82 ms` (`~3.1 ms` observed) to assert `LOCK=1` (`0xa0530204`) when re-enabled via `CON2=0x8000000f` + `CON0=0x0` + `CON3=0x00530204->0x80530204`.
+     - *Remaining `UNKNOWN`s:* (1) exact lock settling time above `2005 us` (`<= 10 ms`?); (2) whether keeping `CON2=0x8000000f` keeps `PLL_AUD1 CON3=0xa0530204` (`LOCK=1`) stable across `+30 s`/`+80 s` instead of dropping back to `LOCK=0`.
+   - **Recommended next round:** **`RUN (GUARDED)`** Round 3 identical to Round 2 (`CON2=0x8000000f` -> `CON0=0x0` -> `CON3=0x00530204->0x80530204`), expanding the `step2e` poll budget from `2000 us` to **`10000 us` (`10 ms`)** so `CON2=0x8000000f` is retained when `LOCK=1` asserts and soak persistence can be directly measured. `--do-verify` / `--do-stage2` remain **`DO-NOT-RUN`**.
+
+
 
 
 
