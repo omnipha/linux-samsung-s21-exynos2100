@@ -1020,6 +1020,7 @@ static void init_bl_dev(struct exynos_dsim_bl *priv, struct backlight_device *bd
 	wake_reinit = true;
 	wake_swreset = true;
 	wake_diag_retry = true;
+	bl_sync = false;
 	bd->ops = &exynos_dsim_bl_ops;
 	bd->data = priv;
 	bd->props.brightness = 466;
@@ -1045,6 +1046,7 @@ int main(void)
 	bool compiled_wake_reinit = wake_reinit;
 	bool compiled_wake_swreset = wake_swreset;
 	bool compiled_wake_diag_retry = wake_diag_retry;
+	bool compiled_bl_sync = bl_sync;
 	int i, rc;
 
 	/* 0. Verify compiled-in production defaults */
@@ -1053,7 +1055,8 @@ int main(void)
 	assert(wake_reinit == true);
 	assert(wake_swreset == true);
 	assert(wake_diag_retry == true);
-	printf("PASS: compiled-in defaults off_mode=3 (KEY1+0x28+0x10) mask_decon=false wake_reinit=true wake_swreset=true wake_diag_retry=true\n");
+	assert(bl_sync == true);
+	printf("PASS: compiled-in defaults off_mode=3 (KEY1+0x28+0x10) mask_decon=false wake_reinit=true wake_swreset=true wake_diag_retry=true bl_sync=true\n");
 
 	/* 1. Blank transition: exactly one 0x28 then DBV 0 */
 	reset_hw();
@@ -1476,6 +1479,7 @@ int main(void)
 		size_t si, off = 0;
 		u8 live_buf[EXYNOS_DSIM_BL_MAX_TX_BYTES];
 		bool saw_10 = false, saw_dsc = false, saw_pps = false, saw_11 = false, saw_29 = false;
+		int idx_51 = -1, idx_f7 = -1, idx_29 = -1;
 
 		reset_hw();
 		init_bl_dev(&priv, &bd, &dev);
@@ -1488,6 +1492,7 @@ int main(void)
 		wake_reinit = compiled_wake_reinit;
 		wake_swreset = compiled_wake_swreset;
 		wake_diag_retry = compiled_wake_diag_retry;
+		bl_sync = compiled_bl_sync;
 		priv.blank_mode = (u8)off_mode;
 		g_hw.allow_sleep_cmds = true;
 
@@ -1526,11 +1531,20 @@ int main(void)
 				 g_hw.pkts[i].dcs_cmd == MIPI_DCS_EXIT_SLEEP_MODE)
 				saw_11 = true;
 			else if (g_hw.pkts[i].dtype == MIPI_DSI_DCS_SHORT_WRITE &&
-				 g_hw.pkts[i].dcs_cmd == MIPI_DCS_SET_DISPLAY_ON)
+				 g_hw.pkts[i].dcs_cmd == MIPI_DCS_SET_DISPLAY_ON) {
 				saw_29 = true;
+				idx_29 = i;
+			} else if (g_hw.pkts[i].dtype == MIPI_DSI_DCS_LONG_WRITE &&
+				   g_hw.pkts[i].payload == expected_dbv_payload(466)) {
+				idx_51 = i;
+			} else if (g_hw.pkts[i].dtype == MIPI_DSI_DCS_LONG_WRITE &&
+				   (g_hw.pkts[i].payload & 0xffffU) == 0x0ff7U) {
+				idx_f7 = i;
+			}
 		}
 		assert(saw_dsc && saw_pps && saw_11 && saw_29);
-		assert(g_hw.pkts[g_hw.num_pkts - 1].payload == expected_dbv_payload(466));
+		assert(idx_51 >= 0 && idx_f7 > idx_51 && idx_29 > idx_f7);
+		assert(priv.current_dbv == 466);
 
 		exynos_dsim_bl_read_dcs_locked(&priv, 0x0f, 1, &res);
 		assert(res.ret == 0 && res.data[0] == 0xc0);
@@ -1735,7 +1749,90 @@ int main(void)
 		printf("PASS: wake_swreset=1 sends 0x01 before DSC/PPS/0x11, clears 0x10-toggled state and keeps 0x0F=0xC0 across 10 cycles\n");
 	}
 
-	printf("ALL_TESTS_PASSED (22)\n");
+	/* 19. bl_sync=1 (#142) wraps every brightness level with KEY1/KEY2, ELVSS, Normal WRCTRLD, DBV-dependent VAINT, IRC, ACL, and 0xF7 0x0F latch */
+	{
+		static const u32 levels[] = { 100, 124, 129, 300, 500, 700, 1000, 1400, 1700, 1960, 2047 };
+		u8 boot_vaint = 0, boot_elvss = 0, boot_wrctrld = 0, boot_acl = 0;
+		u8 vaint_live = 0xff, wrctrld_live = 0, elvss_live = 0, acl_live = 0;
+		size_t li;
+
+		reset_hw();
+		init_bl_dev(&priv, &bd, &dev);
+		panel_model_init();
+		off_mode = DSIM_BL_OFF_KEY_28_10;
+		wake_reinit = true;
+		wake_swreset = true;
+		bl_sync = true;
+		g_hw.allow_sleep_cmds = true;
+
+		/* Capture fresh boot snapshot and record its baseline register values */
+		assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2, true) == 0);
+		assert(exynos_dsim_bl_read_span_locked(&priv, 0xf4, 0x0050, 1, &boot_vaint));
+		assert(exynos_dsim_bl_read_span_locked(&priv, 0xc2, 0x0011, 1, &boot_elvss));
+		assert(exynos_dsim_bl_read_span_locked(&priv, 0x54, 0x0000, 1, &boot_wrctrld));
+		assert(exynos_dsim_bl_read_span_locked(&priv, 0x56, 0x0000, 1, &boot_acl));
+		assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2, false) == 0);
+		assert(boot_vaint != 0x00);
+
+		bd.props.power = FB_BLANK_POWERDOWN;
+		assert(exynos_dsim_bl_update_status(&bd) == 0);
+		bd.props.power = FB_BLANK_UNBLANK;
+		bd.props.brightness = 466;
+		assert(exynos_dsim_bl_update_status(&bd) == 0);
+
+		for (li = 0; li < ARRAY_SIZE(levels); li++) {
+			u32 lvl = levels[li];
+			int k, idx_51 = -1, idx_53 = -1, idx_f7 = -1;
+			bool saw_k1_on = false, saw_k2_on = false, saw_k1_off = false, saw_k2_off = false;
+
+			g_hw.num_pkts = 0;
+			bd.props.brightness = (int)lvl;
+			assert(exynos_dsim_bl_update_status(&bd) == 0);
+			assert(priv.current_dbv == lvl);
+			assert(g_hw.panel_keys == 0);
+
+			for (k = 0; k < g_hw.num_pkts; k++) {
+				u32 p = g_hw.pkts[k].payload;
+
+				if (g_hw.pkts[k].dtype != MIPI_DSI_DCS_LONG_WRITE)
+					continue;
+				if (p == 0x00a5a59fU)
+					saw_k1_on = true;
+				else if (p == 0x005a5af0U)
+					saw_k2_on = true;
+				else if (p == 0x005a5a9fU)
+					saw_k1_off = true;
+				else if (p == 0x00a5a5f0U)
+					saw_k2_off = true;
+				else if (p == expected_dbv_payload(lvl))
+					idx_51 = k;
+				else if ((p & 0xffU) == MIPI_DCS_WRITE_CONTROL_DISPLAY)
+					idx_53 = k;
+				else if ((p & 0xffffU) == 0x0ff7U)
+					idx_f7 = k;
+			}
+			assert(saw_k1_on && saw_k2_on && saw_k1_off && saw_k2_off);
+			assert(idx_51 > 0 && idx_53 > idx_51 && idx_f7 > idx_53);
+
+			/* Verify panel register model state after each brightness level */
+			assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2, true) == 0);
+			assert(exynos_dsim_bl_read_span_locked(&priv, 0xf4, 0x0050, 1, &vaint_live));
+			assert(exynos_dsim_bl_read_span_locked(&priv, 0xc2, 0x0011, 1, &elvss_live));
+			assert(exynos_dsim_bl_read_span_locked(&priv, 0x54, 0x0000, 1, &wrctrld_live));
+			assert(exynos_dsim_bl_read_span_locked(&priv, 0x56, 0x0000, 1, &acl_live));
+			assert(exynos_dsim_bl_set_keys(&priv, EXYNOS_DSIM_KEY1 | EXYNOS_DSIM_KEY2, false) == 0);
+
+			assert(vaint_live == (lvl <= EXYNOS_DSIM_BL_VAINT_LOW_MAX ? 0x00 : boot_vaint));
+			assert(elvss_live == boot_elvss);
+			assert((wrctrld_live & 0xc0) == 0);
+			assert(wrctrld_live == (boot_wrctrld & ~0xc0));
+			assert(acl_live == boot_acl);
+		}
+		assert(g_hw.mutex_depth == 0);
+		printf("PASS: bl_sync=1 sends full s6e3had set_bl sequence (0x51/ELVSS/WRCTRLD/VAINT/IRC/ACL/0xF7) across 100..2047\n");
+	}
+
+	printf("ALL_TESTS_PASSED (23)\n");
 	return 0;
 }
 EOF
