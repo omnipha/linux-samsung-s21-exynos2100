@@ -1267,4 +1267,26 @@ Strictly offline, read-only audit of `/var/tmp/p3s/boot_lun_sdb.img` (`S-Boot v1
 5. **Verdict (`BLOCKED-BL31-OPAQUE`):**
    - **Verdict:** **`BLOCKED-BL31-OPAQUE`**. Plaintext `BL2` (`0x16acc`), `APM`, and `S-Boot` contain **zero** hidden `CMU_AUD`/`PD_AUD`/`SYSREG_AUD`/`DTPMU` power, bias, or reset-enable writes for `PLL_AUD1` beyond the `CON0/1/2/3/6/7/8/LOCKTIME` sequence already tested to failure across `§32.13..32.17`, and Linux has no skipped driver/DT power/clock/regulator step (`oscclk=26 MHz` ON, `pd_aud=1/1`, `CLK_IGNORE_UNUSED`, no idle shutdown). Whatever analog/PMU/fractional/EL3 state gates `PLL_AUD1` lock after `BL2` sits outside plaintext bootloader code and outside Linux-reachable registers (encrypted `BL31` `0x36c500..0x386abf` / analog silicon path). **Lane closed (`PLL_AUD1` relock / `--do-verify` / `--do-stage2` remain `DO-NOT-RUN`).**
 
+### 32.19 Host-I2S audit for dual `cs35l40@40/@41` (`#60` / `#68` unblock gate)
+
+Read-only mainline DT/driver/clock/pinctrl audit of whether any vendor-free host I2S controller exists on Exynos 2100 (`p3s` / `v90`) without ABOX / Calliope / vendor `abox` driver (`boot_id=c3ac0d26-ac28-410d-9a86-3a0001496e5c`, `kernel=7.3.0-p3s-rescue`, zero phone writes, zero module loads).
+
+1. **Mainline DT, clock, USI, and driver audit (`samsung-i2s`, `CMU_PERIC*`, `USI`):**
+   - **I2S controller nodes (`arch/arm64/boot/dts/exynos/exynos2100.dtsi`):** `0` `samsung,*-i2s` (`i2s0..i2s3`) DT nodes exist on Exynos 2100. Only `abox_uaif2: audio-controller@18c50c20` (`compatible = "samsung,exynos2100-abox-uaif"`, `power-domains = <&pd_aud>`, `status = "disabled"`) exists.
+   - **Driver match (`sound/soc/samsung/i2s.c:1706-1728`, `/proc/config.gz`):** `exynos_i2s_match[]` binds only `samsung,s3c6410-i2s`, `samsung,s5pv210-i2s`, `samsung,exynos5420-i2s`, `samsung,exynos7-i2s`, `samsung,exynos7-i2s1`, and `tesla,fsd-i2s` — `0` `exynos2100` match. On `v90`, `CONFIG_SND_SAMSUNG_*` and `CONFIG_SND_SOC_SAMSUNG_P3S_CS35L40` are unset (`CONFIG_SND_SOC_CS35L41_LIB=y`, `CONFIG_SND_SOC_CS35L41=y`, `CONFIG_SND_SOC_CS35L41_I2C=y` only).
+   - **PERIC CMUs (`drivers/clk/samsung/clk-exynos2100.c`, `exynos2100.dtsi`):** Only `cmu_peric0@10400000`, `cmu_peric1@10700000`, and `cmu_peric2@11d00000` exist (`CMU_PERIC3` does not exist). None expose I2S/audio clocks: `CMU_PERIC0` exposes `USI00..05` + `USI_I2C` + GPIO/SYSREG/BUS gates; `CMU_PERIC1` (`lines 1666-1732`) exposes `UART_BT`, GPIO, CMU/D_TZPC/SYSREG/BUS gates; `CMU_PERIC2` (`lines 1740-1855`) exposes `USI_I2C`/`USI09_I2C`, GPIO, CMU/D_TZPC/SYSREG/BUS gates. All UAIF clocks (`CLK_MOUT_AUD_UAIF0..6`, `CLK_DOUT_AUD_UAIF0..6`, `CLK_GOUT_AUD_ABOX_BCLK_UAIF0..6`, `CLK_GOUT_AUD_RSTNSYNC_UAIF0..6`) reside in `cmu_aud@18c00000`.
+   - **USI modes (`include/dt-bindings/soc/samsung,exynos-usi.h:12-18`):** `USI_MODE_{NONE,UART,SPI,I2C,I2C1,I2C0_1,UART_I2C1}` (`0..6`) only — `0` I2S mode.
+
+2. **Physical I2S & pinctrl wiring (`cs35l40@40/@41`):**
+   - **Pinctrl (`exynos2100.dtsi:546-568`, `pinctrl_peric1@10730000`):** Defines `aud_i2s0_bus`/`idle` (`gpb0-0..3`, `pin-function = <2>`/`<0>`, `0` DT consumers) and `aud_i2s2_bus`/`idle` (`gpb2-0..3`, `pin-function = <2>`/`<0>`, referenced solely by `abox_uaif2@18c50c20` at `lines 1405-1406`). External I2S/TDM pads (`gpb0`/`gpb2` `func=2`) mux directly to `ABOX` (`UAIF0`/`UAIF2`) hardware pins, with no standalone `samsung-i2s` block behind them.
+   - **Amplifier wiring (`exynos2100-p3s.dts:645-760`, `sound/soc/samsung/p3s_cs35l40.c:124-150`, `§2` vendor `p3s_eur_openx_w01_r22.dts`):** `cs35l40_bot: cs35l40@40` and `cs35l40_rcv: cs35l40@41` sit on `hsi2c_19` (`PERIC2`), with resets `gpb1-0`/`gpb1-3` and IRQ `gpm16-0`; `/sound` (`compatible = "samsung,exynos2100-p3s-audio"`, `status = "disabled"`, `DSP_A | NB_NF | CBC_CFC`) wires `cpu { sound-dai = <&abox_uaif2>; }` exclusively to `abox_uaif2` (`0x18c50c20`, matching vendor `unbound_prince` `uaif2`).
+
+3. **Live RO check & health:**
+   - **Candidate probe:** Skipped per audit gate (`0` non-ABOX host-I2S controller/clock/USI candidate found in Steps 1–2; prior live RO captures in `§32.9`/`§32.18` already documented `pd_aud` ON, `CMU_AUD` gates `0x203c`/`0x2040=0x00300000`, `fout_aud1_pll LOCK=0`).
+   - **Health:** `pstore=0`, `lsmod` clean (`0` `p3s_*` modules), `dmesg_err=0`, `boot_id=c3ac0d26-ac28-410d-9a86-3a0001496e5c`.
+
+4. **Verdict (`NO_VENDOR_FREE_HOST_I2S`):**
+   - **Verdict:** **`NO_VENDOR_FREE_HOST_I2S`**. Exynos 2100 (`p3s`) has no standalone `samsung-i2s`, `CMU_PERIC*`, or `USI` I2S controller/clock path; `gpb2-0..3` (`aud_i2s2_bus`) connects the dual `cs35l40@40/@41` amplifiers solely to `ABOX UAIF2` (`0x18c50c20`). `#68` stays blocked alongside `#60`/`#67` (neither ABOX/Calliope nor a vendor-free host I2S alternative is viable).
+
+
 
