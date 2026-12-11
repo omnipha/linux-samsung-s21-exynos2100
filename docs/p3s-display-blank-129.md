@@ -163,3 +163,29 @@ Follow-up on `v90-slpin-default-129` (`352f6637c`) after the owner reproduced ye
 5. **OOT Module Build Recursion Note (`#137` follow-up):**
    - Passing `clean modules` with `-j4` via `p3s-oot-module-build.sh -O /tmp/p3s-kbuild-v90 -M /tmp/p3s-dpu-ro-out` triggers Linux 7.3 Kbuild `outputmakefile` (`Makefile:687-729`), which overwrote `/tmp/p3s-dpu-ro-out/Makefile` with a `309`-byte `export KBUILD_EXTMOD_OUTPUT` + `include .../Makefile` wrapper and created `source -> .`, causing `scripts/Makefile.build obj=.` to recurse infinitely (`684` procs). Using a `Kbuild` file (never `Makefile`) or avoiding combined `clean modules` in `-j4` prevents Kbuild from clobbering `obj-m`.
 
+## 10. `v91` Flash, Soak2 & `C03` Triage (`#139`, 2026-12-11)
+
+Verification results on flashed `v91` (`[V91_PACKAGE_139]`, `[V91_FLASH_RESULT_139]`, `[V91_SOAK_139_FAIL]`, `[V91_SOAK2_139]` in `/var/tmp/p3s/RESULT.txt`):
+
+1. **Image & Boot State:**
+   - Kernel: `7.3.0-p3s-rescue #1 SMP PREEMPT 1796984434 aarch64`, commit `a9b9a8adc2cec5e2a56c8e7345e902b173581458`, `boot_id=634e08e4-12dd-4b70-af6a-11c6e725a8ae`.
+   - `boot.img` (`67108864` B, `/dev/sda13` boot partition only): SHA-256 `92deba12435f84fa81e78be57574f4d404d9967c00fc1fc09431a4ed3f639065` (`Image` `924c6c2e...`, `exynos2100-p3s.dtb` `595772c3...`, `initramfs.cpio.gz` `8f32c51f...`; rollback `/var/tmp/p3s/boot-v85-known-good.img` `20113ca3...`).
+   - Parameters: `off_mode=3`, `wake_reinit=Y`, `wake_diag_retry=Y`, `pstore=0`, `dmesg_err=53` (early boot only, `0` new, `dsim_err=0`), `lsmod_p3s=0`, `git_clean=yes`.
+2. **Post-Flash 20-Cycle Verification (`[V91_FLASH_RESULT_139]`, `/tmp/v91-step3.log`):**
+   - `20/20` wakes (`odd=10, even=10`): `0x0F=c0` (`10/10` odd, `10/10` even), `dcs_dump=50/50 MATCH` across all `20/20` (`odd_vs_even_diff=0`, `tx_nonzero=0`).
+   - `grim` (`rg>=230`, `n=1119..1126` after `BASELINE`): `R/G=1.0000`, `B/G=1.0000`, `yellow_flag=NO` (`0/20`).
+3. **Initial 60x Short-Cycle Stop & `C03` Triage (`[V91_SOAK_139_FAIL]`, `/tmp/v91-soak2-triage.log`):**
+   - `[V91_SOAK_139_FAIL]` stopped at `C03/60` (`odd=2, even=1`): `0x0F=c0` (`3/3`), `dcs_dump=50/50 MATCH` (`mismatches=0`), `tx_journal=7672` (`nonzero_ret=0`), `dmesg_new_err=0`, while `grim` jumped `n=1060..1064` -> `n=18949` (`R=247.93 G=246.67 B=239.04`, `R/G=1.0051`, `B/G=0.9691`, `yellow_flag=YES`).
+   - Triage verdict (`CONTENT_IN_FRAME`, `/tmp/v91-soak2-triage.log`): reproduced `n != baseline` and `yellow_flag=YES` at ~1.2s post `wlr-randr --on`; full-frame `grim` PPMs showed `(0,0,0)` output for ~0.4–2.0s followed by transient `keel`/`deck` wake fade-in and dock/favorite-icon artwork (`y=2600..3199`, e.g. `rgb(255,239,76)` at `(748,2825)`, plus `y=0..399` top bar/card) before settling (`ALL=(75.32,33.05,62.14)`, `rg230 n=1147`, `R/G=1.0000`, `B/G=1.0000`), with `night-light-enabled=false`, `ScreenSaver.GetActive=false`, `0x0F=c0c0c0c0`.
+4. **Content-Controlled 60x Short-Cycle Soak (`[V91_SOAK2_139]`, `/tmp/v91-soak2-step2.log`):**
+   - Forced fullscreen neutral Gtk4 pattern (`rgb(245,245,245)`) on `wayland-0` (`1.2s` `wlr-randr --off` -> `--on`) and verified `n=657463` in `[650000..657875]` on all `60/60` cycles (`odd=30, even=30`).
+   - `0x0F=c0`: odd `30/30`, even `30/30`.
+   - `grim`: odd `R=245.00 G=245.00 B=245.00 R/G=1.0000 B/G=1.0000 yellow=0/30`; even `R=245.00 G=245.00 B=245.00 R/G=1.0000 B/G=1.0000 yellow=0/30`.
+   - End checks: `dcs_dump=50/50 MATCH` (`mismatches=0`), `DMESG_NEW_LINES=0`, `DMESG_NEW_ERR=0`.
+5. **6x 300s Idle-Blank Soak (`[V91_SOAK2_139]`, `/tmp/v91-soak2-idle*.log`):**
+   - `6/6` cycles via `p3s-rescue/scripts/p3s-blank-cycles.sh --run --host rescue@localhost --cycles 1 --blank-secs 300`: `BLANK_CYCLES_RESULT=PASS` (`dpms_ms=81..88`, `br_ms=81..184`, `dcs_new_errs=0`; 1 initial attempt interrupted at `12:14` by external physical touch `+69` / pwrkey `+8`, post-wake `0x0F=c0`, `50/50 MATCH`).
+   - Post-wake across all `6/6` cycles: `0x0F=c0c0c0c0` (`6/6`), `dcs_dump=50/50 MATCH` (`mismatches=0`), `real_drift=0`, `gamma_shift=0`, `tx_journal total=35122` (`ring_nonzero_ret=0`).
+6. **Remaining Open Point (`verdict=PASS_PENDING_OWNER_VISUAL_CONFIRMATION`):**
+   - Automated framebuffer (`grim`) and DDIC register checks are green, but `grim` cannot observe physical OLED emission. Issue `#139` remains **OPEN** until the owner visually confirms **10 neutral wakes on `v91`** (see `p3s-rescue/docs/owner-139-wake-check.md`).
+
+
