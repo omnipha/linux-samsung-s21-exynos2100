@@ -835,4 +835,52 @@ Supervisor read-only `insmod` on running `v83` (`p3s-abox-probe.sh --run --probe
    | `--do-verify` (`0xC6000110`) | **`DO-NOT-RUN`** | Even though `/lib/firmware/calliope_sram.bin` is a valid signed `83,968`-byte payload matching HARX's `0x210` footer and `0x20000` `fw_mem_size` passes `0x802`/`0x803`, `v90` lacks ABOX clocks (`bus`/`audif`/`CCLK_ASB`/`MEMPG_CON`), SRAM zeroing/staging lifecycle, and BL31 `0xC2001027`/`0xC200101D` verification. |
    | `--do-stage2` (`0xC6000102`) | **`DO-NOT-RUN`** | Standalone fails `0x804` (`verified == 0`); if run after `0xC6000110`, opens stage-2 S2MPU (`0x18d71000`) while Calliope CA32 reset, `abox-gic`, `sysmmu_aud`, and unverified DRAM blobs remain unconfigured. |
 
+### 32.9 AUD clock/reset bring-up inventory on `v90`
+
+1. **Phase A source & live-tree inventory (`drivers/clk/samsung/clk-exynos2100.c`, `include/dt-bindings/clock/samsung,exynos2100-cmu.h`, `drivers/pmdomain/samsung/exynos-pm-domains.c`, `/sys/kernel/debug/clk/clk_summary`):**
+   - **`CMU_TOP` AUD feeds (`exynos2100.dtsi:1363-1372`, `cmu_aud` at `0x18c00000` size `0x8000`, attached to `pd_aud` `power-domain@15861880`):**
+     - CPU feed: `CLK_MOUT_CMU_AUD_CPU` (`80`, `0x1008`) -> `CLK_GOUT_CMU_AUD_CPU` (`82`, `0x200c` bit `21`, `CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED`) -> `CLK_DOUT_CMU_AUD_CPU` (`84`, `0x1804`); active on `v90` at `800,000,000` Hz (`enable_cnt=1`, held by `devm_clk_get_enabled(dev, "cpu")` at `clk-exynos2100.c:2579`).
+     - BUS feed: `CLK_MOUT_CMU_AUD_BUS` (`81`, `0x1070`) -> `CLK_GOUT_CMU_AUD_BUS` (`83`, `0x2044` bit `21`, `CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED`) -> `CLK_DOUT_CMU_AUD_BUS` (`85`, `0x1808`); also active on `v90` at `533,000,000` Hz (`enable_cnt=1`, held by `aud_cmu_info.clk_name = "bus"`).
+   - **`PLL_AUD0` / `PLL_AUD1` (`pll_0822x`, min_ops read-only integer calculation):**
+     - `PLL_AUD0` (`CLK_FOUT_AUD0_PLL=1`): `LOCKTIME=0x0000`, `CON0=0x0100` (`CLK_MOUT_AUD0_PLL=3`, mux bit `4`), `CON3=0x010c` (`ENABLE` bit `31`, `LOCK` bit `29`, `MDIV` `[25:16]`, `PDIV` `[13:8]`, `SDIV` `[2:0]`), plus `CON1..CON9` (`0x0104, 0x0108, 0x0110..0x0124`; `CON8=0x0120` fractional for `1179.648` MHz). Integer `min_ops` reports `1,183,000,000` Hz (`HW_ENABLED`, CCF `enable_cnt=0`).
+     - `PLL_AUD1` (`CLK_FOUT_AUD1_PLL=2`): `LOCKTIME=0x0004`, `CON0=0x0140` (`CLK_MOUT_AUD1_PLL=4`, mux bit `4`), `CON3=0x014c`, plus `CON1..CON9` (`0x0144, 0x0148, 0x0150..0x0164`; `CON8=0x0160` fractional for `67.7376` MHz). Integer `min_ops` reports `67,437,500` Hz (`HW_ENABLED`, CCF `enable_cnt=0`).
+   - **USER / internal muxes & dividers:** `CLK_MOUT_AUD_CPU_USER` (`5`, `0x0600`), `CLK_MOUT_AUD_BUS_USER` (`6`, `0x0610`), `CLK_MOUT_AUD_CP_PCMC_USER` (`7`, `0x0620`), `CLK_MOUT_AUD_CPU` (`9`, `0x1004`), `CLK_MOUT_AUD_BUS` (`18`, `0x102c`), `CLK_MOUT_AUD_UAIF2` (`13`, `0x1014`), `CLK_DOUT_AUD_AUDIF` (`20`, `0x1800`, `394.333` MHz), `CLK_DOUT_AUD_BUS` (`21`, `0x1804`, `147.875` MHz), `CLK_DOUT_AUD_BUSP` (`22`, `0x1808`, `49.292` MHz), `CLK_DOUT_AUD_CPU` (`29`, `0x1824`, `147.875` MHz), `CLK_DOUT_AUD_CPU_ACLK` (`24`, `0x1810`, `73.9375` MHz), `CLK_DOUT_AUD_CPU_PCLKDBG` (`25`, `0x1814`, `18.484` MHz), `CLK_DOUT_AUD_UAIF2` (`33`, `0x1834`, `49.292` MHz).
+   - **Gates & Q-channel:** All `69` `aud_gate_clks[]` (bit `21`, `clk-exynos2100.c:2311-2511`) carry **`CLK_IGNORE_UNUSED`**, including `ABOX_ACLK` (`45`, `0x2010`), `ACLK_IRQ` (`46`, `0x2014`), `BCLK_UAIF0..6` (`49..55`, `0x2020..0x2038`), `ABOX_CCLK_ASB` (`56`, `0x203c`), `ABOX_CCLK_CA32` (`57`, `0x2040`), `ABOX_CCLK_DAP` (`58`, `0x2044`), `ABOX_SCLK` (`59`, `0x2048`), `LHM_AXI_P` (`63`, `0x2058`), `LHS_AXI_D` (`64`, `0x205c`), `RSTNSYNC_BUSP/BUSD/CPU0_SW_RESET/CPU1_SW_RESET/CPU_ACLK/CPU_CLKIN/CPU_PCLKDBG/UAIF2` (`69..76, 81`, `0x2070..0x208c, 0x20a0`), `SMMU_CLK_S1/S2` (`86/87`, `0x20b4/0x20b8`), and `AD_APB_SMMU_PCLKM` (`60`, `0x204c`). Probe (`exynos2100_enable_qch()`, `:2532-2551, 2614-2616`) sets `QCH_CLOCK_REQ` (`BIT(1)`) and clears `QCH_ENABLE` (`BIT(0)`) across all `39` `aud_qch_regs[]`, including `DMYQCH_CON_ABOX_QCH_CPU` (`0x3000`), `QCH_CON_ABOX_QCH_ACLK` (`0x301c`), and `QCH_CON_ABOX_QCH_CCLK_ASB` (`0x3040`).
+   - **`MEMPG_CON_ABOX_*` candidate offsets (`UNVERIFIED` bit names):** `clk-exynos2100.c` has **zero** `MEMPG_*` macros. Set-differencing `exynos2100_aud_cmu_offs[]` (`exynos-pm-domains.c:96-103`, `52` offsets in `0x3000..0x30f8`) against the `39` `QCH_CON_*` registers in `aud_qch_regs[]` yields `13` non-QCH `0x30xx` candidate offsets: **`0x3004, 0x3008, 0x300c, 0x3010, 0x307c, 0x3080, 0x3084, 0x3088, 0x308c, 0x3090, 0x3094, 0x3098, 0x309c`** (`UNVERIFIED`).
+   - **Consumer driver absence:** No ABOX driver (`abox.c`, `abox_core.c`, `abox.h`, `abox_gic.c`, `abox_rdma.c`) exists in mainline `sound/soc/samsung/`; `abox_uaif2` (`exynos2100.dtsi:1396`) and `sysmmu_aud` (`exynos2100.dtsi:1380`) remain `status = "disabled"`. Active clock/gate control beyond CCF/PD boot defaults must stay spike-only until an ABOX driver lands.
+
+2. **Phase B strictly read-only probe measurement (`p3s_aud_clk_ro.ko`, `mb011`, `v90`):**
+   - Built out-of-tree against `/proc/config.gz` (`vermagic=7.3.0-p3s-rescue SMP preempt mod_unload aarch64`, `SHA256=e4256f95ab0f822d0e1913fccf6ba0cbe0f3028e5cf8971a0b13ff5a5ff25ba7`) with **zero** `writel`/`iowrite`/`arm_smccc` paths, guarded identically to `p3s_abox_probe` (`15861880.power-domain` + `18c00000.clock-controller` `pm_runtime_active()`, `pd_aud` `cfg/sts BIT(0)==1`), single `ioremap(0x18c00000, 0x4000)` (`<= 0x8000`), returning `-ENODEV` (`insmod` rc=`1`, `lsmod=none`, log `/var/tmp/p3s/audio60-aud-clk-ro-20261211T002220Z.log`, mode `0600`), followed by a `> 80 s` soak (`pstore=0`, `boot_id=c3ac0d26-ac28-410d-9a86-3a0001496e5c`, `dmesg_faults=0`).
+   - **Measured register values on running `v90`:**
+
+     | Block / Register | Offset(s) | Measured Value | Decoded State (`v90`) |
+     |---|---|---|---|
+     | `pd_aud` PMU (`0x15861880`) | `+0x00 / +0x04` | `0x00000001 / 0x00000001` | **ON** (`pm_genpd`: active) |
+     | `PLL_AUD0` (`LOCKTIME/CON0/CON3/CON8`) | `0x0000 / 0x0100 / 0x010c / 0x0120` | `0x000003e8 / 0x00000010 / 0xa05b0200 / 0xbe01540f` | **ON & LOCKED** (`ENABLE=1, LOCK=1, MUX=PLL, M=91 P=2 S=0`) |
+     | `PLL_AUD1` (`LOCKTIME/CON0/CON3/CON8`) | `0x0004 / 0x0140 / 0x014c / 0x0160` | `0x000005dc / 0x00000010 / 0x80530204 / 0x5e8df941` | **ON, `LOCK=0`** (`ENABLE=1, BIT(29)=0, MUX=PLL, M=83 P=2 S=4`) |
+     | `PLL_CON0_MUX_CPU_USER / BUS_USER / CP_PCMC_USER` | `0x0600 / 0x0610 / 0x0620` | `0x00000010 / 0x00000010 / 0x00000000` | `CMU_AUD_CPU` (`800` MHz) & `BUS` (`533` MHz) selected; `CP_PCMC` `oscclk` |
+     | `CMU_CTRL_OPT` | `0x0800` | `0xf1000000` | `MEM_PWR_GATING` (`BIT(24)`) `= 1` |
+     | `MUX_AUD_{CPU,UAIF2,BUS}` | `0x1004 / 0x1014 / 0x102c` | `0x00000000 / 0x00000000 / 0x00000000` | Rooted on `PLL_AUD0` dividers |
+     | `DIV_AUD_{AUDIF,BUS,BUSP,ACLK,DBG,CPU,UAIF2}` | `0x1800..0x1834` | `0x2 / 0x7 / 0x2 / 0x1 / 0x7 / 0x7 / 0x7` | Matches live `clk_summary` ratios (`394.3 / 147.9 / 49.3 / 73.9 / 18.5 / 147.9 / 49.3` MHz) |
+     | `CLK_CON_GAT_ABOX_CCLK_ASB` (`56`) | `0x203c` | `0x00300000` | **UNGATED / ON** (`BIT(21)=1, BIT(20)=1`; CCF `enable_cnt=0`) |
+     | `CLK_CON_GAT_ABOX_CCLK_CA32` (`57`) | `0x2040` | `0x00300000` | **UNGATED / ON** (`BIT(21)=1, BIT(20)=1`; CCF `enable_cnt=0`) |
+     | All other measured `CMU_AUD` gates (`19` regs) | `0x2010..0x20d4` | `0x00300000` (each) | **ALL UNGATED / ON** (`ACLK, IRQ, UAIF2, DAP, SCLK, AXI_P/D, RSTNSYNC_*, SMMU_S1/S2, XCLK`) |
+     | `QCH_CON_ABOX_QCH_{ACLK,CCLK_ASB}` / `DMYQCH_CPU` | `0x301c / 0x3040 / 0x3000` | `0x003f0002 / 0x003f0002 / 0x00000002` | `QCH_ENABLE=0`, `QCH_CLOCK_REQ=1` (`exynos2100_enable_qch()`) |
+     | Derived `MEMPG` / non-QCH subset (`13` regs, `UNVERIFIED`) | `0x3004..0x3010`, `0x307c..0x309c` | `0x00010000` (all `13`) | Identical boot default `0x00010000` (`BIT(16)=1`) |
+     | `sysreg_aud` (`BUS_DRCG_EN / MEMCLK`) | `0x18c10104 / 0x18c10108` | `0x00000000 / 0x00000000` | DRCG off; `MEMCLK_EN=0` (SRAM clocks active) |
+
+3. **Ordered minimal prerequisite list for `--do-verify` & active gate enablement:**
+   1. **`pd_aud` + `CMU_TOP` `"cpu"`/`"bus"` (`CLK_DOUT_CMU_AUD_CPU=84`, `CLK_DOUT_CMU_AUD_BUS=85`):** **Measured ON** (`pm_runtime` active, `800`/`533` MHz, `enable_cnt=1`). No change needed.
+   2. **`PLL_AUD0` (`0x0100/0x010c/0x0120`):** **Measured ON & LOCKED** (`0xa05b0200`). Consumer `set_rate` later requires PLL rate tables / DT/driver.
+   3. **`PLL_AUD1` (`0x014c`):** **Measured `ENABLE=1, LOCK=0` (`0x80530204`).** Verify/re-lock before UAIF/44.1 kHz audio rates (DT/driver PLL table; risk: bad rate/clock glitch if mutated mid-transfer).
+   4. **`SYSREG_AUD_MEMCLK` (`0x18c10108=0x0`):** **Measured ON/ungated.** Keep `0x0` (`1` gates SRAM -> bus hang/SError risk).
+   5. **`CMU_AUD` ABOX/ASB/CA32/AXI/SMMU/RSTNSYNC gates (`45..87`, `0x2010..0x20d4`):** **Measured ON (`0x00300000`, `BIT(21)=1`)** via `sboot` + `CLK_IGNORE_UNUSED`, though deviceless in CCF (`enable_cnt=0`). Consumer tracking (`clk_prepare_enable`) requires an ABOX DT/driver or spike `of_clk_get`; risk: disabling/toggling gates with active bus/DSP causes AXI stall/SError.
+   6. **`aud_qch_regs` (`0x3000..0x30f8`) & `MEMPG` subset (`0x3004..0x3010, 0x307c..0x309c`, `UNVERIFIED`):** `QCH` already `CLOCK_REQ=1`; `MEMPG` reads `0x00010000` (`UNVERIFIED` fields). Keep unmodified unless vendor ABOX PM/power-gating sequence is ported (premature SRAM power-gating risks data loss / bus hang).
+   7. **BL31 / ABOX non-clock blockers (`first prerequisite`):** Even though `CCLK_ASB` (`0x203c`) & `CCLK_CA32` (`0x2040`) are already ON in hardware, **offline TF-A BL31 audit of `0xC2001027` / `0xC200101D` on physical SRAM `0x18e00000`** is the **first prerequisite that must land**, paired with full SRAM zeroing (`0x18e00000..+0x20000`), `ABOX_ARAM_CTRL` / PMU core reset (`0x36c0..0x3724`), `abox-gic`, and `sysmmu@18d50000`.
+
+4. **Verdicts (`v90`):**
+   - **Phase B probe (`p3s_aud_clk_ro.ko`):** **RAN & PASSED** (read-only, `-ENODEV`, `> 80 s` soak, `pstore=0`, `boot_id` unchanged, `0` faults).
+   - **Actively enabling `CCLK_ASB` (`0x203c`) / `CCLK_CA32` (`0x2040`) gates now:** **`DO-NOT-RUN`** — both hardware gates already read `0x00300000` (`ON`) with `CLK_IGNORE_UNUSED`; writing/toggling them without an ABOX consumer driver, `PLL_AUD1` lock (`BIT(29)=0`), and offline BL31 `0xC2001027`/`0xC200101D` verification adds risk without unblocking `--do-verify`.
+
+
 
