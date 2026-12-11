@@ -12,7 +12,7 @@
 # Options:
 #   --dry-run          Run staleness check and print planned build/deploy without mutating
 #   --debs-root PATH   Parent directory holding omnipha-debs-vN
-#                      (default: /home/gregor/phone-second-life-data/mb011/build)
+#                      (default: ${P3S_DATA_ROOT:-/home/user/phone-second-life-data}/mb011/build)
 #   --target HOST      Target device SSH host/IP (default: 192.168.178.155)
 #   --skip-accept      Pass --no-accept to deploy-omnipha-debs.sh
 #   --user USER        Optional SSH user forwarded to deploy-omnipha-debs.sh
@@ -31,12 +31,14 @@
 set -uo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=p3s-data-root.sh
+. "${SCRIPT_DIR}/p3s-data-root.sh"
 BUILD_BIN="${P3S_BUILD_OMNIPHA_DEBS_CMD:-${SCRIPT_DIR}/build-omnipha-debs.sh}"
 DEPLOY_BIN="${P3S_DEPLOY_OMNIPHA_DEBS_CMD:-${SCRIPT_DIR}/deploy-omnipha-debs.sh}"
 
 DRY_RUN=0
 SKIP_ACCEPT=0
-DEBS_ROOT="${P3S_DEBS_ROOT:-/home/gregor/phone-second-life-data/mb011/build}"
+DEBS_ROOT="${P3S_DEBS_ROOT:-$(p3s_mb011_path "build")}"
 TARGET="${P3S_SSH_HOST:-192.168.178.155}"
 SSH_USER="${P3S_SSH_USER:-}"
 KNOWN_HOSTS="${P3S_SSH_KNOWN_HOSTS:-}"

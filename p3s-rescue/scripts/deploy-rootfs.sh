@@ -12,9 +12,11 @@ export PATH="/usr/sbin:/sbin:/usr/bin:/bin:${PATH}"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 RESCUE_DIR=$(cd -- "${SCRIPT_DIR}/.." && pwd)
-DEFAULT_IMG="/home/gregor/phone-second-life-data/mb011/images/v21-phosh-pixman/rootfs.img"
+# shellcheck source=p3s-data-root.sh
+. "${SCRIPT_DIR}/p3s-data-root.sh"
+DEFAULT_IMG="$(p3s_mb011_path "images/v21-phosh-pixman/rootfs.img")"
 if [ ! -f "${DEFAULT_IMG}" ]; then
-    DEFAULT_IMG="/home/gregor/phone-second-life-data/mb011/build/p3s-root.img"
+    DEFAULT_IMG="$(p3s_mb011_path "build/p3s-root.img")"
 fi
 IMAGE="${P3S_ROOTFS_IMAGE:-${DEFAULT_IMG}}"
 HOST="${P3S_SSH_HOST:-172.16.42.2}"

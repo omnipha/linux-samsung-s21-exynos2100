@@ -13,7 +13,9 @@ set -euo pipefail
 export PATH="/usr/sbin:/sbin:/usr/bin:/bin:${PATH}"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
-TREE="${P3S_OMNIPHA_TREE:-/home/gregor/phone-second-life-data/mb011/build/omnipha-opt}"
+# shellcheck source=p3s-data-root.sh
+. "${SCRIPT_DIR}/p3s-data-root.sh"
+TREE="${P3S_OMNIPHA_TREE:-$(p3s_mb011_path "build/omnipha-opt")}"
 SSH_USER="${P3S_SSH_USER:-rescue}"
 SSH_CMD="${P3S_SSH_CMD:-ssh}"
 RSYNC_CMD="${P3S_RSYNC_CMD:-rsync}"

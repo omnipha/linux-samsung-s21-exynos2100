@@ -33,7 +33,7 @@
 #   --check-only       Fetch origin/main and compare only; exit 0 if UP_TO_DATE,
 #                      exit 10 if an update or revision bump is needed
 #   --debs-root PATH   Parent directory holding omnipha-debs-vN
-#                      (default: /home/gregor/phone-second-life-data/mb011/build)
+#                      (default: ${P3S_DATA_ROOT:-/home/user/phone-second-life-data}/mb011/build)
 #   --headless-e2e     Run test-omnipha-headless-e2e.sh on the staged .debs before
 #                      finalizing omnipha-debs-v(N+1) and printing BUILD_READY (default off)
 #   -h, --help         Show this help
@@ -48,13 +48,15 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=p3s-data-root.sh
+. "${SCRIPT_DIR}/p3s-data-root.sh"
 CHECK_ONLY=0
 HEADLESS_E2E=0
-DEBS_ROOT="${P3S_DEBS_ROOT:-/home/gregor/phone-second-life-data/mb011/build}"
+DEBS_ROOT="${P3S_DEBS_ROOT:-$(p3s_mb011_path "build")}"
 DECK_REPO="${P3S_DECK_REPO:-${HOME}/github_repos/deck}"
 KEEL_REPO="${P3S_KEEL_REPO:-${HOME}/github_repos/keel}"
 RUDDER_REPO="${P3S_RUDDER_REPO:-${HOME}/github_repos/rudder}"
-CHROOT_DIR="${P3S_CHROOT_DIR:-/home/gregor/phone-second-life-data/mb011/build/omnipha-chroot}"
+CHROOT_DIR="${P3S_CHROOT_DIR:-$(p3s_mb011_path "build/omnipha-chroot")}"
 BUILD_JOBS="${P3S_BUILD_JOBS:-6}"
 BUILD_COMPONENT_CMD="${P3S_BUILD_COMPONENT_CMD:-}"
 HEADLESS_E2E_CMD="${P3S_HEADLESS_E2E_CMD:-${SCRIPT_DIR}/test-omnipha-headless-e2e.sh}"

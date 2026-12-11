@@ -46,7 +46,10 @@ if [ "${P3S_AMP_SOURCE_ONLY:-0}" = "1" ]; then
 	return 0 2>/dev/null || exit 0
 fi
 
-DEFAULT_LOG_DIR="/home/gregor/phone-second-life-data/mb011/build/audio60-logs/amp-status"
+# shellcheck source=p3s-data-root.sh
+. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/p3s-data-root.sh"
+
+DEFAULT_LOG_DIR="$(p3s_mb011_path "build/audio60-logs/amp-status")"
 LOG_DIR="${P3S_AMP_STATUS_LOG_DIR:-${DEFAULT_LOG_DIR}}"
 TARGET_ARG="${P3S_SSH_HOST:-192.168.178.155}"
 TARGET_SET=0

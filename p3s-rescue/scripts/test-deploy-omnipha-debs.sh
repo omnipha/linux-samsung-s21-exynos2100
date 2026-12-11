@@ -6,6 +6,8 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=p3s-data-root.sh
+. "${SCRIPT_DIR}/p3s-data-root.sh"
 TARGET="${SCRIPT_DIR}/deploy-omnipha-debs.sh"
 
 TMPDIR_ROOT=$(mktemp -d /tmp/p3s-test-deploy-debs.XXXXXX)
@@ -864,7 +866,7 @@ ok "e2e deploy->accept passes with deploy restart only and fails on extra greetd
 
 if [ -n "${P3S_REAL_TX_ROOT:-}" ]; then
     REAL_ROOT="${P3S_REAL_TX_ROOT}"
-    REAL_DEBS="${P3S_REAL_TX_DEBS:-/home/gregor/phone-second-life-data/mb011/build/omnipha-debs}"
+    REAL_DEBS="${P3S_REAL_TX_DEBS:-$(p3s_mb011_path "build/omnipha-debs")}"
     [ -d "${REAL_ROOT}" ] || fail "P3S_REAL_TX_ROOT not found: ${REAL_ROOT}"
     [ "$(id -u)" -eq 0 ] || fail "P3S_REAL_TX_ROOT requires root (run with sudo -n env P3S_REAL_TX_ROOT=...)"
 
@@ -987,7 +989,7 @@ EOF
         "${TARGET}" --debs-dir "${REAL_DEBS}" --host tx-chroot --user root --rollback >/dev/null
 
     # 6d. Real pre-apt symbol/RUNPATH check rejects broken omnipha-debs-v6 BEFORE apt-get install, leaving stock phoc/phosh intact
-    BROKEN_DEBS="${P3S_REAL_TX_BROKEN_DEBS:-/home/gregor/phone-second-life-data/mb011/build/omnipha-debs-v6}"
+    BROKEN_DEBS="${P3S_REAL_TX_BROKEN_DEBS:-$(p3s_mb011_path "build/omnipha-debs-v6")}"
     if [ -d "${BROKEN_DEBS}" ]; then
         : > "${REAL_ROOT}/tmp/tx-systemctl.log"
         if REAL_SYM_FAIL=$(P3S_SSH_CMD="${REAL_SSH}" P3S_PROC_DIR=/opt/tx-proc P3S_DEPLOY_WAIT_SECS=2 \

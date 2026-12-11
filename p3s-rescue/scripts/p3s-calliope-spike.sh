@@ -35,7 +35,10 @@
 
 set -euo pipefail
 
-DEFAULT_KO="/home/gregor/phone-second-life-data/mb011/build/audio60-logs/calliope-spike/p3s_calliope_spike.ko"
+# shellcheck source=p3s-data-root.sh
+. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/p3s-data-root.sh"
+
+DEFAULT_KO="$(p3s_mb011_path "build/audio60-logs/calliope-spike/p3s_calliope_spike.ko")"
 KO_PATH="${P3S_CALLIOPE_SPIKE_KO:-${DEFAULT_KO}}"
 TARGET_ARG="${P3S_SSH_HOST:-192.168.178.155}"
 TARGET_SET=0

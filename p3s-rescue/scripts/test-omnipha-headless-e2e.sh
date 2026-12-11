@@ -25,15 +25,23 @@
 #   --debs-dir PATH    Directory containing packaged keel/deck/rudder .deb files
 #   --cycles N         Number of 2-output off/on cycles in Phase B (default: 7)
 #   --chroot PATH      Debian 13 arm64 chroot directory
-#                      (default: /home/gregor/phone-second-life-data/mb011/build/omnipha-chroot)
+#                      (default: ${P3S_DATA_ROOT:-/home/user/phone-second-life-data}/mb011/build/omnipha-chroot)
 #   --log-dir PATH     Optional directory to save component logs (keel/deck/rudder)
 #   -h, --help         Show this help
 
 set -euo pipefail
 
+SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=p3s-data-root.sh
+. "${SCRIPT_DIR}/p3s-data-root.sh"
+
 DEBS_DIR="${P3S_OMNIPHA_DEBS_DIR:-}"
 CYCLES=7
-CHROOT_DIR="${P3S_CHROOT_DIR:-/home/gregor/phone-second-life-data/mb011/build/omnipha-chroot}"
+CHROOT_DIR="${P3S_CHROOT_DIR:-$(p3s_mb011_path "build/omnipha-chroot")}"
+CHROOT_EXPLICIT=0
+DEBS_EXPLICIT=0
+[ -n "${DEBS_DIR}" ] && DEBS_EXPLICIT=1
+[ -n "${P3S_CHROOT_DIR:-}" ] && CHROOT_EXPLICIT=1
 LOG_DIR=""
 
 usage() {
@@ -49,22 +57,40 @@ require_arg() {
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--debs-dir) require_arg $# "$1"; DEBS_DIR="$2"; shift 2 ;;
+	--debs-dir) require_arg $# "$1"; DEBS_DIR="$2"; DEBS_EXPLICIT=1; shift 2 ;;
 	--cycles)   require_arg $# "$1"; CYCLES="$2"; shift 2 ;;
-	--chroot)   require_arg $# "$1"; CHROOT_DIR="$2"; shift 2 ;;
+	--chroot)   require_arg $# "$1"; CHROOT_DIR="$2"; CHROOT_EXPLICIT=1; shift 2 ;;
 	--log-dir)  require_arg $# "$1"; LOG_DIR="$2"; shift 2 ;;
 	-h|--help)  usage; exit 0 ;;
 	*)          echo "ERROR: unknown argument: $1" >&2; exit 2 ;;
 	esac
 done
 
-[ -n "${DEBS_DIR}" ] || { echo "ERROR: --debs-dir is required" >&2; exit 2; }
-[ -d "${DEBS_DIR}" ] || { echo "ERROR: --debs-dir does not exist: ${DEBS_DIR}" >&2; exit 1; }
 case "${CYCLES}" in
 	''|*[!0-9]*) echo "ERROR: invalid --cycles value '${CYCLES}'" >&2; exit 2 ;;
 esac
 [ "${CYCLES}" -ge 1 ] || { echo "ERROR: --cycles must be >= 1 (got ${CYCLES})" >&2; exit 2; }
-[ -d "${CHROOT_DIR}" ] || { echo "ERROR: chroot directory not found: ${CHROOT_DIR}" >&2; exit 1; }
+if [ -z "${DEBS_DIR}" ]; then
+	DEFAULT_DEBS="$(p3s_mb011_path "build/omnipha-debs")"
+	if [ -d "${DEFAULT_DEBS}" ] && [ -d "${CHROOT_DIR}" ]; then
+		DEBS_DIR="${DEFAULT_DEBS}"
+	else
+		echo "SKIP: missing --debs-dir or host chroot (${CHROOT_DIR})"
+		exit 0
+	fi
+fi
+if [ "${DEBS_EXPLICIT}" -eq 1 ] && [ ! -d "${DEBS_DIR}" ]; then
+	echo "ERROR: --debs-dir does not exist: ${DEBS_DIR}" >&2
+	exit 1
+fi
+if [ ! -d "${CHROOT_DIR}" ]; then
+	if [ "${CHROOT_EXPLICIT}" -eq 1 ]; then
+		echo "ERROR: chroot directory not found: ${CHROOT_DIR}" >&2
+		exit 1
+	fi
+	echo "SKIP: missing arm64 chroot directory (${CHROOT_DIR})"
+	exit 0
+fi
 
 mapfile -t DEB_FILES < <(find "${DEBS_DIR}" -maxdepth 1 -type f -name '*.deb' ! -name '*-dbgsym_*' ! -name '*-dev_*' ! -name '*-doc_*' | sort)
 [ "${#DEB_FILES[@]}" -gt 0 ] || { echo "ERROR: no runtime .deb packages found in ${DEBS_DIR}" >&2; exit 1; }

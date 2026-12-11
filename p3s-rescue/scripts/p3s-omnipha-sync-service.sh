@@ -21,9 +21,11 @@
 set -uo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=p3s-data-root.sh
+. "${SCRIPT_DIR}/p3s-data-root.sh"
 SYNC_BIN="${P3S_OMNIPHA_SYNC_CMD:-${SCRIPT_DIR}/p3s-omnipha-sync.sh}"
 SSH_CMD="${P3S_SSH_CMD:-ssh}"
-DEBS_ROOT="${P3S_DEBS_ROOT:-/home/gregor/phone-second-life-data/mb011/build}"
+DEBS_ROOT="${P3S_DEBS_ROOT:-$(p3s_mb011_path "build")}"
 TARGET="${P3S_SSH_HOST:-192.168.178.155}"
 SSH_USER="${P3S_SSH_USER:-rescue}"
 KNOWN_HOSTS="${P3S_SSH_KNOWN_HOSTS:-}"

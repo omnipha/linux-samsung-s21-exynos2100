@@ -13,7 +13,9 @@
 set -Eeuo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
-DEBS_DIR="${P3S_OMNIPHA_DEBS_DIR:-/home/gregor/phone-second-life-data/mb011/build/omnipha-debs}"
+# shellcheck source=p3s-data-root.sh
+. "${SCRIPT_DIR}/p3s-data-root.sh"
+DEBS_DIR="${P3S_OMNIPHA_DEBS_DIR:-$(p3s_mb011_path "build/omnipha-debs")}"
 HOST="${P3S_SSH_HOST:-192.168.178.155}"
 USER="${P3S_SSH_USER:-rescue}"
 KNOWN_HOSTS="${P3S_SSH_KNOWN_HOSTS:-}"

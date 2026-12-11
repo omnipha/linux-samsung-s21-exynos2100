@@ -6,8 +6,10 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=p3s-data-root.sh
+. "${SCRIPT_DIR}/p3s-data-root.sh"
 TARGET="${SCRIPT_DIR}/p3s-panel-accept.sh"
-V82_LOG="${P3S_V82_FAIL_LOG:-/home/gregor/phone-second-life-data/mb011/images/v82-panel-mm/acceptance/device-v82-no-drm.log}"
+V82_LOG="${P3S_V82_FAIL_LOG:-$(p3s_mb011_path "images/v82-panel-mm/acceptance/device-v82-no-drm.log")}"
 
 TMPDIR_ROOT=$(mktemp -d /tmp/p3s-test-panel-accept.XXXXXX)
 trap 'rm -rf "${TMPDIR_ROOT}"' EXIT
@@ -62,19 +64,36 @@ CAP_OUT=$("${TARGET}" --fixture "${TMPDIR_ROOT}/captured.log")
 grep -q 'PANEL_ACCEPT_PASS' <<< "${CAP_OUT}" || fail "positive captured log fixture failed: ${CAP_OUT}"
 ok "positive single-file capture fixture passes"
 
-# 4. Negative fixture: real v82 failure log MUST FAIL
-if [ ! -r "${V82_LOG}" ]; then
-	fail "required v82 negative fixture not readable: ${V82_LOG}"
+# 4. Negative fixture: real v82 failure log (or equivalent synthetic v82 fixture when host log is absent) MUST FAIL
+V82_INPUT="${V82_LOG}"
+V82_LABEL="device-v82-no-drm.log"
+if [ ! -r "${V82_INPUT}" ]; then
+	echo "NOTE: host v82 negative fixture absent (${V82_LOG}); generating synthetic v82-no-drm fixture"
+	V82_INPUT="${TMPDIR_ROOT}/synth-v82-no-drm.log"
+	V82_LABEL="synthetic v82-no-drm"
+	cat > "${V82_INPUT}" <<'EOF'
+===UPTIME===
+245
+===DT===
+71 158
+===DRI===
+DRI_NONE
+===DRM-DMESG===
+[    1.234567] platform chosen:framebuffer: deferred probe pending
+===WLR-RANDR===
+WLR_RANDR_UNAVAILABLE rt_dir=/run/user/1000 wl_sock=none
+===PROC-EXES===
+EOF
 fi
-if V82_OUT=$("${TARGET}" --fixture "${V82_LOG}" 2>&1); then
-	fail "v82 failure log (${V82_LOG}) unexpectedly PASSED"
+if V82_OUT=$("${TARGET}" --fixture "${V82_INPUT}" 2>&1); then
+	fail "v82 failure log (${V82_INPUT}) unexpectedly PASSED"
 fi
 grep -q 'PANEL_ACCEPT_FAIL' <<< "${V82_OUT}" || fail "v82 failure output missing PANEL_ACCEPT_FAIL: ${V82_OUT}"
 grep -q 'FAIL: \[dri_card\]' <<< "${V82_OUT}" || fail "v82 failure missed missing /dev/dri/card*: ${V82_OUT}"
 grep -q 'FAIL: \[chosen_framebuffer_deferred\]' <<< "${V82_OUT}" || fail "v82 failure missed deferred probe pending: ${V82_OUT}"
 grep -q 'FAIL: \[wlr_randr_mm\]' <<< "${V82_OUT}" || fail "v82 failure missed missing wlr-randr: ${V82_OUT}"
 grep -q 'FAIL: \[omnipha_usr_procs\]' <<< "${V82_OUT}" || fail "v82 failure missed missing /usr processes: ${V82_OUT}"
-ok "negative fixture device-v82-no-drm.log fails as expected on dri/deferred/wlr-randr/procs"
+ok "negative fixture ${V82_LABEL} fails as expected on dri/deferred/wlr-randr/procs"
 
 # 5. Targeted per-check negative controls
 check_neg_case() {

@@ -16,10 +16,13 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 RESCUE_DIR=$(cd -- "${SCRIPT_DIR}/.." && pwd)
 REPO_DIR=$(cd -- "${RESCUE_DIR}/.." && pwd)
 
+# shellcheck source=p3s-data-root.sh
+. "${SCRIPT_DIR}/p3s-data-root.sh"
+
 OUTDIR="${P3S_OUTDIR:-/tmp/p3s-out}"
-STOCK_BOOT="${P3S_STOCK_BOOT:-/home/gregor/phone-second-life-data/mb011/parts-twrp-20261205/boot.img}"
+STOCK_BOOT="${P3S_STOCK_BOOT:-$(p3s_mb011_path "parts-twrp-20261205/boot.img")}"
 HANDOFF_NAME=""
-HANDOFF_ROOT="${P3S_HANDOFF_ROOT:-/home/gregor/phone-second-life-data/mb011/images}"
+HANDOFF_ROOT="${P3S_HANDOFF_ROOT:-$(p3s_mb011_path "images")}"
 HANDOFF_DIR=""
 
 HEADER_VERSION="${P3S_HEADER_VERSION:-3}"

@@ -11,7 +11,9 @@ export PATH="/usr/sbin:/sbin:/usr/bin:/bin:${PATH}"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 RESCUE_DIR=$(cd -- "${SCRIPT_DIR}/.." && pwd)
-IMAGE="${1:-${P3S_ROOTFS_OUTDIR:-/home/gregor/phone-second-life-data/mb011/build}/p3s-root.img}"
+# shellcheck source=p3s-data-root.sh
+. "${SCRIPT_DIR}/p3s-data-root.sh"
+IMAGE="${1:-${P3S_ROOTFS_OUTDIR:-$(p3s_mb011_path "build")}/p3s-root.img}"
 
 # shellcheck source=p3s-resolve-authkeys.sh
 . "${SCRIPT_DIR}/p3s-resolve-authkeys.sh"

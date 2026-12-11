@@ -25,13 +25,16 @@ export PATH="/usr/sbin:/sbin:/usr/bin:/bin:${PATH}"
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 RESCUE_DIR=$(cd -- "${SCRIPT_DIR}/.." && pwd)
 
-OUTDIR="${P3S_ROOTFS_OUTDIR:-/home/gregor/phone-second-life-data/mb011/build}"
+# shellcheck source=p3s-data-root.sh
+. "${SCRIPT_DIR}/p3s-data-root.sh"
+
+OUTDIR="${P3S_ROOTFS_OUTDIR:-$(p3s_mb011_path "build")}"
 IMAGE_SIZE_G="${P3S_ROOTFS_SIZE_G:-6}"
 IMAGE_NAME="${P3S_ROOTFS_IMAGE_NAME:-p3s-root.img}"
 SUITE="${P3S_DEBIAN_SUITE:-trixie}"
 MIRROR="${P3S_DEBIAN_MIRROR:-http://deb.debian.org/debian}"
 DEFAULT_OMNIPHA="${P3S_DEFAULT_OMNIPHA:-1}"
-OMNIPHA_DEBS_DIR="${P3S_OMNIPHA_DEBS_DIR:-/home/gregor/phone-second-life-data/mb011/build/omnipha-debs}"
+OMNIPHA_DEBS_DIR="${P3S_OMNIPHA_DEBS_DIR:-$(p3s_mb011_path "build/omnipha-debs")}"
 
 # shellcheck source=p3s-resolve-authkeys.sh
 . "${SCRIPT_DIR}/p3s-resolve-authkeys.sh"
