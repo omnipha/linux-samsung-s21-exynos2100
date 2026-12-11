@@ -1133,6 +1133,72 @@ Third guarded write round on running `v90` (`7.3.0-p3s-rescue`, no DT/driver cha
      2. Missing SoC PMU / analog `PLL_AUD1` bias/power control bit outside `CMU_AUD` (`0x1586xxxx` / encrypted `BL31`), or `PLL_AUD1` hardware/fractional block shutdown outside `pd_aud`.
    - **`--do-verify` / `--do-stage2` status:** remain **`DO-NOT-RUN`** (`PLL_AUD0` `800/533/1179.648` MHz unaffected; `PLL_AUD1` consumers `DMIC1`/`DSIF`/`UAIF*` unused).
 
+### 32.16 `PLL_AUD1` `S-Boot` init-order audit (offline)
+
+Strictly offline disassembly of `/var/tmp/p3s/boot_lun_sdb.img` (`S-Boot v1.5(release):Athens-RP1A-1A19R1-1-gbfac7c7`, `G998BXXSJHZC2`, `mode 0600`) cross-checked against the latest saved `v90` `CMU_AUD` read-only dump (`/var/tmp/p3s/audio60-pll-aud1-r3-20261211T020904Z.log`, `lsmod=0`, plus `/sys/kernel/debug/clk/clk_summary`). Zero probe modules built/loaded; zero phone writes.
+
+1. **`S-Boot` caller chain & `PLL_AUD1` function (`0x16acc..0x16bd8`):**
+   - Call chain in `BL2` (`boot_lun_sdb.img`): `0x17eb0` -> `bl 0x17974` (`"APM "` bring-up) -> `0x18020`: `bl 0x17864` -> `0x1786c`: `bl 0x16acc` (`PLL_AUD1` + `CMU_AUD` init; zero other callers).
+   - **Exact program-order write sequence (`0x16acc..0x16bd8`):**
+
+     | Order | Insn Addr | Register (`MMIO`) | Operation / Value | Phase vs `LOCK` Wait |
+     | --- | --- | --- | --- | --- |
+     | `1` | `0x16ad4..0x16ae0` | `CON0` (`0x18c00140`) | `val &= ~0x10` (`MUX_SEL = oscclk`) | Pre-lock |
+     | `2` | `0x16ae4..0x16af4` | `CON6` (`0x18c00158`) | `val \|= 0x80000000` | Pre-lock |
+     | `3` | `0x16af8..0x16b0c` | `CON6` (`0x18c00158`) | `if ([0x31a40]!=0) val &= ~0x00700000` (`0xff` -> taken -> `0xa0800000`) | Pre-lock |
+     | `4` | `0x16b10..0x16b30` | `LOCKTIME` (`0x18c00004`) | `= 0x000005dc` (`1500` cycles) | Pre-lock |
+     | `5` | `0x16b34..0x16b40` | `CON8` (`0x18c00160`) | `= 0x5e8df941` (`+0.369353764` frac -> `67.7376` MHz) | Pre-lock |
+     | `6` | `0x16b48..0x16b54` | `CON3` (`0x18c0014c`) | `= 0x80530204` (`EN=1, M=83, P=2, S=4`) | Enable write |
+     | `7` | `0x16b58..0x16b60` | `CON7` (`0x18c0015c`) | `val \|= 0x00008000` (after `CON3`, *before* `LOCK` wait) | Pre-lock (post-`CON3`) |
+     | `8` | `0x16b64..0x16b6c` | `DIV` (`0x18c01800..1850`) | `bl 0x16a90` (`0x30528`, `16` non-`0xffff` entries: `0x1800=2`, `180c=3`, `1818=3`, `181c=0`, `1820=2`, `1828..1844=7`, `1848=4`, `184c=0x3a`, `1850=0x17`) | Pre-lock |
+     | `9` | `0x16b70..0x16b7c` | `MUX` (`0x18c01000..1030`) | `bl 0x16a60` (`0x30558`, `11` non-`0xff` entries, all `0x00`) | Pre-lock |
+     | `10` | `0x16b80..0x16b84` | `CON3` (`0x18c0014c`) | **Busy poll:** `ldr w0,[x8]; tbz w0,#29,0x16b80` (unbounded, no timeout) | **`LOCK` wait** |
+     | `11` | `0x16b88..0x16bb4` | `CON1` (`0x18c00144`) | `(old & 0xcffffffc) \| 0x10000001` (`0x10000001`) | **Post-lock only** |
+     | `12` | `0x16bb8..0x16bc0` | `CON0` (`0x18c00140`) | `val \|= 0x10` (`MUX_SEL = fout_aud1_pll`) | **Post-lock only** |
+     | `13` | `0x16bc4..0x16bd0` | `CMU_CTRL_OPT` (`0x18c00800`) | `val \|= 0xf1000000` | **Post-lock only** |
+
+   - **Never written by `0x16acc`:** `CON2` (`0x148`), `CON4` (`0x150`), `CON5` (`0x154`), `CON9` (`0x164`).
+   - **`LOCK` wait bound & ordering:** `0x16b80..0x16b84` (`ldr w0, [x8]; tbz w0, #29, 0x16b80`) is an **unbounded infinite spin** (zero cycle cap, zero timeout). Crucially, `LOCK` wait runs **after** `CON7 |= 0x8000` (`0x16b60`, which itself executes after `CON3=0x80530204`) and strictly **before** `CON1 = 0x10000001` (`0x16b88`). (`APM 0x58d78` for `PLL_AUD0` follows the exact same `CON3 -> CON7|=0x8000 -> LOCK wait -> CON0|=0x10 -> CON1=0x10000001 -> CON2=0x8000000f` ordering, adding a leading `CON3 &= ~BIT(31)` at `0x58d84`.)
+
+2. **Plaintext full-image PMU / analog bias / external write search (`boot_lun_sdb.img`):**
+   - `A64 0x18c0..0x18cf`: only the `7` `MOVZ+MOVK` hits inside `0x16acc` (`0` hits in `SYSREG_AUD` `0x18c1xxxx`, `0` hits in `ABOX` `0x18c5xxxx`, `0` hits `>= 0x0e0000`).
+   - `A64 0x11c0..0x11cf`: **`0` hits**.
+   - `A64 0x1586xxxx` (`156` total hits across `0x000000..0x036000` and `0x0e0000..0x36c500`): **`0` hits** in `BLK_AUD` PMU (`0x15861880..18ff` or `0x158618xx`), **`0` hits** in `0x158636c0..0x3740` (`0` hits for `MOVZ 0x1586<<16` + `ADD #0x880/0x884/0x8a0`). Non-AUD PMU hits are `ALIVE`/`APM`/other blocks (`0x15860404`, `0x15860714..0a08`, `0x15861220..1244`, `0x15863620`, `0x15863760`, etc.).
+   - `A64 0x1000..0x100f` (`65` hits): MCT (`0x10040100`/`0240`) and GPIO/ALIVE (`0x1000xxxx`/`0x1005xxxx`); no AUD/PLL hits.
+   - `APM (0x036000..0x098000)`: `0xa8c00000..0850` (`0x58e58..0x58ea0`) manages **`PLL_AUD0` ONLY** + `CMU_AUD` dividers (`0x5cb60..0x5cb70`), `0` `PLL_AUD1` (`0xa8c00140..0164`) refs; `0xa58618xx` hits (`0x5a29c`: `0xa58618a0`; `0x81ef0..0x82324`: `0xa5861810/1820/1824`) do not touch `0xa5861880` (`pd_aud`).
+   - **Finding:** **None found** — zero plaintext `PLL_AUD1`-specific PMU/analog writes exist outside `0x18c00000` (if any exist at runtime, they would reside inside encrypted `BL31` `0x36c500..0x386abf` or `ACP/hardware` POR state).
+
+3. **Linux-vs-`S-Boot` `PLL_AUD1` register cross-check (`audio60-pll-aud1-r3-20261211T020904Z.log`, `ro_soak`):**
+
+   | Offset (`0x18c0+`) | S-Boot Lock-Time (`0x16b80`) | S-Boot Post-Init (`0x16bd0`) | Live `v90` (`ro_soak`) | Delta vs Pre-Lock / Role |
+   | --- | --- | --- | --- | --- |
+   | `0x0004` (`LOCKTIME`) | `0x000005dc` | `0x000005dc` | `0x000005dc` | Match |
+   | `0x0140` (`CON0`) | `0x00000000` (`oscclk`) | `0x00000010` (`PLL`) | `0x00000010` | Post-init match |
+   | **`0x0144` (`CON1`)** | **POR / un-ORed (`& 0xcffffffc`)** | `0x10000001` | **`0x10000001`** | **ALREADY SET BEFORE LOCK IN ROUNDS 1-3** |
+   | `0x0148` (`CON2`) | `0x000000ff` (untouched) | `0x000000ff` (untouched) | `0x000000ff` | Match (`APM` sets `0x8000000f` on `AUD0` post-lock) |
+   | `0x014c` (`CON3`) | `0x80530204` -> `0xa0530204` | `0xa0530204` (`LOCK=1`) | `0x80530204` (`LOCK=0`) | **`BIT(29)=0` unlocked** |
+   | `0x0158` (`CON6`) | `0xa0800000` | `0xa0800000` | `0xa0800000` | Match |
+   | **`0x015c` (`CON7`)** | `0x00000000` at `CON3` -> `\|= 0x8000` | `0x00008000` | **`0x00008000`** | **ALREADY SET BEFORE `CON3` IN ROUNDS 1-3** |
+   | `0x0160` (`CON8`) | `0x5e8df941` | `0x5e8df941` | `0x5e8df941` | Match |
+
+4. **Derived Round-4 Candidate Order (`CON1`/`CON7` pre-lock reset + `S-Boot` sequence):**
+   - **Snapshot for rollback:** `orig_con0=0x10`, `orig_con1=0x10000001`, `orig_con3=0x80530204`, `orig_con7=0x00008000` (`CON2=0x000000ff` kept; assert `LOCKTIME=0x5dc`, `CON6=0xa0800000`, `CON8=0x5e8df941`, `pd_aud=1/1`).
+   - **Candidate sequence (bounded, reversible, NOT executed this round):**
+     1. `CON0 (0x140) -> 0x00000000` (`oscclk`; poll `BUSY[16]==0`).
+     2. `CON3 (0x14c) -> 0x00530204` (`EN=0` clean disable edge, `+10 us`).
+     3. `CON1 (0x144) -> 0x00000000` (`orig_con1 & 0xcffffffc` -> restore pre-lock `CON1`).
+     4. `CON7 (0x15c) -> 0x00000000` (`orig_con7 & ~0x8000` -> clear `BIT(15)` before `CON3` enable).
+     5. `CON3 (0x14c) -> 0x80530204` (`EN=1`, `0x16b54`).
+     6. `CON7 (0x15c) -> 0x00008000` (`|= 0x8000` post-enable / pre-poll per `0x16b5c`).
+     7. Poll `CON3[29]` every `5 us` up to `20000 us` (`20 ms`).
+     8. **On `LOCK=1` (`0xa0530204`):** `CON1 (0x144) -> 0x10000001` (`0x16bb4`), then `CON0 (0x140) -> 0x00000010` (`0x16bc0`, poll `BUSY==0`).
+     9. **On timeout:** restore `CON7 -> 0x00008000`, `CON1 -> 0x10000001`, `CON3 -> 0x80530204`, `CON0 -> 0x00000010` (`+` verify readbacks).
+   - **Explicit `UNKNOWN`s until a future Round-4 assignment authorizes hardware testing:**
+     - Exact bit-level hardware semantics of `CON1=0x10000001`, `CON7=0x8000`, and `CON2=0x000000ff` vs `0x8000000f` (no TRM in tree).
+     - Whether resetting `CON1`/`CON7` pre-enable achieves `LOCK=1` or whether an external encrypted-`BL31`/hardware analog state is responsible.
+     - **`--do-verify` / `--do-stage2` remain `DO-NOT-RUN`.**
+
+
 
 
 
