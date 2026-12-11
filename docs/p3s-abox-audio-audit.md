@@ -925,6 +925,56 @@ Supervisor read-only `insmod` on running `v83` (`p3s-abox-probe.sh --run --probe
      # Scan sboot.bin for BL31 SMC dispatch (0xC2001027 / 0xC200101D via MOVZ+MOVK or le32) and disassemble with aarch64-linux-gnu-objdump
      ```
 
+### 32.11 Local boot-LUN S-Boot / BL31 audit of 0xC2001027 / 0xC200101D
+
+Offline audit of the device's read-only UFS Boot LUN snapshots stored under `/var/tmp/p3s/` (`mode 0600`, `root:root`; no register writes, no `insmod`, no flash, no reboot).
+
+1. **Snapshot triage (`/var/tmp/p3s/boot_lun_sdc.img` vs `/var/tmp/p3s/boot_lun_sdb.img`):**
+   - `/var/tmp/p3s/boot_lun_sdc.img` (`4,194,304` B, `nz=946,678`, `sha256=51ea6a97892c47011e3dbdf0c4a08c916b5b1ab8a23dd418d902c013021e0833`, no GPT): starts with ASCII `"VDDCALFW=REV0004"` (`0x000000..`) and contains zero `BL31` / `EL3` / `ABOX` strings — **DISCARDED** as a `BL31` source.
+   - `/var/tmp/p3s/boot_lun_sdb.img` (`4,194,304` B, `nz=2,381,083`, `sha256=2527eff3c3a2fce4407eb3f85adeedd23494691aea47038e6471829f5c7e6c92`, no GPT): Boot LUN 1 raw `S-Boot` / `BL31` image matching `G998BXXSJHZC2`.
+   - `SignerVer03` / `AVB0` trailer metadata (`0x3abfff..0x3ad3ff`):
+     - `0x3abfff`: `"+SM-G998B"`, `0x3ac009`: `"EVT01"`, `0x3ac020`: `"SignerVer03"`, `0x3ac030`: `"107295426R"`, `0x3ac040`: `"G998BXXSJHZC2"`, `0x3ac060`: `"20260309200332"`, `0x3ac070`: `"SM-G998B_EUR_XX_EKEY0"`, `0x3ac090`/`0x3ac0a0`: `"SRPTH19D019"`, `0x3ac0b0..0x3ac0c5`: `"usr\0frp\0mrk\0sboot.bin"` (`"sboot.bin"` at `0x3ac0bc`), `0x3ad000`: `"AVB0"` (`avbtool 1.1.0`, `"bootloader"` at `0x3ad3c4`).
+
+2. **`BL31` container location & encryption boundary (`0x36be14..0x386dff`):**
+   - Header / signature prefix: `0x36be14..0x36bfff` (`492` B), followed by container header `<3I>` at `0x36c000` (`0x0001a000`, `0x00000310`, `0x06c00000`; load base `0xbff80000` via literal pool at `0x36c314`).
+   - **Plaintext `BL31` early-entry stub (`0x36c020..0x36c4ff`, `1,248` B):** AArch64 reset vector at `0x36c020`, `sctlr_el3=0x30c50830`, `vbar_el3` target `0x385000` (offset in image), `scr_el3=0x238`, `mdcr_el3=0x18000`, version string `"v1.5(release):Athens-RP1A-1A19R1-1-gbfac7c7"` / `"Built : 16:37:57, Sep  3 2024"`, and early CPU/PMU (`0x15860804` / `0x15861000` at `0x36c4f0`, `0xbffff02c` at `0x36c4f8`) bootstrap `0x36c350..0x36c4eb`, branching to encrypted `bl 0x3813e4`.
+   - **Encrypted `BL31` runtime body (`0x36c500..0x386abf`, `0x1a5c0` = `107,968` B):** uniform high-entropy ciphertext (`7.949..7.960` bits/byte across every `4 KiB` block), covering the entire EL3 runtime, exception vector table (`vbar_el3@0x385000`), and all `SMC` dispatchers/handlers (decrypted at boot by SoC hardware crypto before entering `BL31`). Followed by `91` plaintext `64`-bit `0xbff96fb8..0xbffabae8` pointers at `0x386ac8..0x386d98`.
+
+3. **Full-image `SMC` & MMIO scan (`0xC2001027` / `0xC200101D` / ABOX bases):**
+   - `le32 0xC2001027`, `le32 0xC200101D`, `le32 0x18C50000`, `le32 0x18CF0000`, `le32 0x18D50000`, `le32 0x158636C0`: **`0` hits** across all `4,194,304` B.
+   - `le32 0x18E00000`: **`1` false-positive** unaligned slice at `0x2f8b06` (overlapping `64`-bit `S-Boot` VA `0xe81318e0` + trailing upper `0x0000` inside an `S-Boot` PMU table entry next to `0x16e00000` and `0x15860000`/`0x3104`).
+   - `MOVZ+MOVK 0xC200xxxx`: **`52` hits**, **all** inside plaintext `S-Boot` (`0x0f6a2c..0x180cf0`), **`0` hits** `>= 0x1e0000`, and **`0` plaintext hits** for `0xC2001027` anywhere in the LUN. `S-Boot` (`0x214fa9` `"EL3 Monitor information:"`, `0x242f98` `"S-BOOT # "`, `0x224d48..0x224ec8` `DBG_NFO_MEMPG_CON_*` `TREX_AUD_22` / `ABOX_*` / `SMMU_AUD_13`) only issues **`0xC200101D`** CM/crypto requests via `smc #0` (`0x0f6088`) — e.g. `0x0f6a2c` (`x1=3` CM set key / `erase=5`) and `0x180cf0` (`x1=0x10`).
+   - Because `S-Boot` is an `SMC` caller and `BL31` `0x36c500..0x386abf` is encrypted on disk, **only the `harx.bin` EL2 caller-side argument contract (`§32.10`) is statically known** for the ABOX pair:
+     - `0xC2001027` (EL2 caller `0x58a0..0x58b8` via `0x59e8`/`smc #0`): `x0=0xC2001027`, `x1=pa(buf)`, `x2=size` (`w2=3` in caller — exact EL3 `x1..x4` semantics inside `BL31` remain `UNKNOWN`).
+     - `0xC200101D` (EL2 caller `0x5970..0x5988`): `x0=0xC200101D`, `x1=arg1` (`w1=22` vs `S-Boot` `x1=3`/`0x10`), `x2=pa`, `x3=size` (`fw_bin_size-0x200` / footer `0x210` in HARX sub-check — EL3 internal behavior remains `UNKNOWN`).
+
+4. **`PROVEN` vs `UNKNOWN` matrix (`boot_lun_sdb.img` + `§32.7..32.10` combined):**
+
+   | Question | Status | Evidence (`boot_lun_sdb.img` / `§32.7..32.10`) |
+   | --- | --- | --- |
+   | Physical location & version of `BL31` | **`PROVEN YES`** | `0x36c000` (`0x1a000` hdr / `0xbff80000` base), `"v1.5(release):Athens-RP1A-1A19R1-1-gbfac7c7"`, `G998BXXSJHZC2` (`0x3ac040`) |
+   | Why `0xC2001027`/`0xC200101D` handlers are absent in plaintext scans | **`PROVEN YES`** | `BL31` runtime body (`0x36c500..0x386abf`, `ent=7.949..7.960`, covering `vbar_el3@0x385000`) is encrypted on disk; `S-Boot` has only callers |
+   | `BL31` `0xC2001027` / `0xC200101D` read/write of physical SRAM `0x18e00000` | **`UNKNOWN`** | Handler body encrypted in `0x36c500..0x386abf` (no direct MMIO proof in static image; caller only at `harx.bin` `0x58a0`/`0x5970`) |
+   | `BL31` zeroing of `0x18e00000..+0x20000` | **`UNKNOWN`** | Handler body encrypted (not performed by `harx.bin` or `uh.bin` per `§32.10`) |
+   | `BL31` writes to `ABOX_ARAM_CTRL` (`0x18c5xxxx`), PMU reset (`0x36c0..0x3724`), `abox-gic@18cf0000`, `sysmmu@18d50000` | **`UNKNOWN`** | Handler body encrypted (`0` `le32` hits in plaintext `S-Boot`/`BL31` stub; `0` hits in `harx.bin`/`uh.bin`) |
+   | Offline `sboot.bin.lz4` from `mb005` tar resolves the `UNKNOWN`s? | **`PROVEN NO`** | Flashable `sboot.bin` stores the same encrypted `BL31` payload flashed into Boot LUN 1 (`boot_lun_sdb.img`) |
+
+5. **Ordered minimal staging lifecycle & risk table (before `HVC 0xC6000110` / `0xC6000102` / `--do-verify`):**
+   1. **`pd_aud` + `CMU_AUD` clocks (`0x18c00000`) & `PLL_AUD0`/`PLL_AUD1`:** `v90` `CMU_AUD` gates `0x203c`/`0x2040` already read `0x00300000` (`§32.9`), but `PLL_AUD1` `LOCK=0`; keep clocks/PLL validated before touching `0x18e00000`.
+   2. **ABOX reset / GIC / `sysmmu@18d50000` / `ABOX_ARAM_CTRL` (`0x18c5xxxx`) prep (`UNKNOWN` if done by kernel vs `BL31`):** requires Exynos ABOX/IOMMU initialization state before execution; `BL31` assistance cannot be verified statically.
+   3. **Pre-zeroing & DMA-coherent DRAM staging buffer (`83,968` B signed `calliope_sram.bin`):** `HVC 0xC6000110` hashes/verifies from DRAM (`fw_bin`, `fw_bin_size`, footer `0x210`) via EL3 (`0xC2001027` -> `0xC200101D`) before SRAM copy to `0x18e00000` (`§32.8`: current `/lib/firmware/calliope_sram.bin` has no valid `0x210` Samsung signature and is `20.5 x 4 KiB` unaligned, so `--do-verify` would fail `0x802`/`0x803`/`-EPERM`).
+   4. **Post-verify `HVC 0xC6000102` S2MPU protection + CA32 core release:** **`--do-verify` and `--do-stage2` remain `DO-NOT-RUN`**.
+
+   | Failure / Mis-ordered Step | Hardware Risk |
+   | --- | --- |
+   | Access `0x18e00000` / `0x18c5xxxx` / `0x18cf0000` with `pd_aud` or `CMU_AUD` gated | Fabric hang / async `SError` (Data Abort) |
+   | Call `HVC 0xC6000110` with unsigned/unaligned `83,968` B payload | `0x802`/`0x803` alignment fault or EL3 `0xC2001027`/`0xC200101D` rejection (or `EL3 abort` if unmapped PA/secure violation) |
+   | Call `0xC2001027`/`0xC200101D` outside HARX/EL2 expectation or before ABOX reset/GIC prep | Unaudited `BL31` fault / SoC watchdog reset (`EL3 abort`) |
+
+6. **Exact remaining gap (`#60` audit verdict):**
+   - Plaintext offline disassembly of `BL31` `0xC2001027` / `0xC200101D` is **blocked by on-flash encryption of `BL31` (`0x36c500..0x386abf`)** in `sboot.bin` / `boot_lun_sdb.img`. Resolving the `UNKNOWN`s requires either a decrypted EL3 RAM dump / vendor EL3 source, or hardware validation after an ABOX driver/staging path with valid signed firmware is prepared.
+
+
 
 
 
