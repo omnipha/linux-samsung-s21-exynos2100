@@ -1098,6 +1098,42 @@ Second guarded write round on running `v90` (`7.3.0-p3s-rescue`, no DT/driver ch
      - *Remaining `UNKNOWN`s:* (1) exact lock settling time above `2005 us` (`<= 10 ms`?); (2) whether keeping `CON2=0x8000000f` keeps `PLL_AUD1 CON3=0xa0530204` (`LOCK=1`) stable across `+30 s`/`+80 s` instead of dropping back to `LOCK=0`.
    - **Recommended next round:** **`RUN (GUARDED)`** Round 3 identical to Round 2 (`CON2=0x8000000f` -> `CON0=0x0` -> `CON3=0x00530204->0x80530204`), expanding the `step2e` poll budget from `2000 us` to **`10000 us` (`10 ms`)** so `CON2=0x8000000f` is retained when `LOCK=1` asserts and soak persistence can be directly measured. `--do-verify` / `--do-stage2` remain **`DO-NOT-RUN`**.
 
+### 32.15 `PLL_AUD1` guarded relock round 3 (`CON2` hold, `10 ms` poll)
+
+Third guarded write round on running `v90` (`7.3.0-p3s-rescue`, no DT/driver change, no flash, no reboot) expanding the Round-2 lock poll window to `10000 us` while holding `CON2=0x8000000f` (`log=/var/tmp/p3s/audio60-pll-aud1-r3-20261211T020904Z.log`, `mode 0600`).
+
+1. **Module & Pre-flight check (`p3s_pll_aud1_r3.ko`, `t0=2026-12-11T02:09:04Z`):**
+   - `vermagic=7.3.0-p3s-rescue SMP preempt mod_unload aarch64`, `KO_SHA256=f26381c5686d57bcb9e3782532e8329bc1105b98cbebce4e7e8d5aa45d347189`, `objdump` verified `str` targets limited strictly to `0x148`/`0x140`/`0x14c`, single `ioremap(0x18c00000, 0x8000)`, returning `-ENODEV` (`lsmod=0`).
+   - `boot_id == c3ac0d26-ac28-410d-9a86-3a0001496e5c`, **pre-flight delta vs `§32.14` post-state: `0`** (`pd_aud=0x1/0x1`, `PLL_AUD1` `0x0004=0x5dc`, `0x0140=0x10`, `0x0144=0x10000001`, `0x0148=0x000000ff`, `0x014c=0x80530204`, `0x0160=0x5e8df941`, `0x0164=0x01836e21`; `PLL_AUD0` `0x0100=0x10`, `0x0108=0x8000000f`, `0x010c=0xa05b0200`; `0x2010/203c/2040/2058=0x00300000`; `0x3040=0x003f0002`).
+
+2. **Guarded Write Sequence, `10 ms` Poll & Post-Rollback Characterization:**
+
+   | Step | Register | Action / Poll | Readback (`readl`) | Outcome |
+   | --- | --- | --- | --- | --- |
+   | `2a` | `CON2` (`0x18c00148`) | `-> 0x8000000f` | `rb=0x8000000f` | Accepted |
+   | `2b` | `CON0` (`0x18c00140`) | `-> 0x00000000` | `rb_imm=0x00010000`, `rb_settled=0x00000000` | Mux switched to `oscclk` |
+   | `2c` | `CON3` (`0x18c0014c`) | `-> 0x00530204` (`+10 us`) | `rb=0x00530204` | Clean `EN=0` edge |
+   | `2d` | `CON3` (`0x18c0014c`) | `-> 0x80530204` | `rb=0x80530204` | `EN=1`, `LOCK=0` |
+   | `2e` | `CON3` (`0x18c0014c`) | Poll `5 us` x `2000` (`max 10000 us`) | `locked=0`, `iter_us=10005`, `wall_us=14266`, `con3=0x80530204` | **`TIMEOUT`** (`BIT(29)=0` entire `14.27 ms`) |
+   | `2g` | `CON3 -> CON0 -> CON2` | `0x80530204`, `0x10`, `0x000000ff` | `rb_con3=0x80530204`, `rb_con0=0x00000010`, `rb_con2=0x000000ff` | **`ROLLBACK-APPLIED`** |
+   | `2g+` | `CON3` RO trace | `+3ms`, `+10ms`, `post_t0`, `+60s` (`02:10:05Z`) | `0x80530204`, `0x80530204`, `0x80530204`, `0x80530204` | Clean baseline, no transient |
+
+3. **Soak / Post-Timeout Verification (`02:10:05Z`, `+60 s`, `mode=0`) & Health:**
+   - All `24` dumped `CMU_AUD` / `PLL_AUD0` / `PLL_AUD1` / gate / `QCH` / `pd_aud` registers matched `§32.14` pre-flight (`0` deltas): `PLL_AUD1 CON3=0x80530204` (`LOCK=0`, `67,437,500` Hz int / `67,737,599.93` Hz nominal frac), `CON2=0x000000ff`, `CON8=0x5e8df941`, `CON9=0x01836e21`; `PLL_AUD0=0xa05b0200` (`LOCK=1`); `0x2010/203c/2040/2058=0x00300000`; `0x3040=0x003f0002`; `pd_aud=0x1/0x1`.
+   - Health: `pstore=0`, `boot_id=c3ac0d26-ac28-410d-9a86-3a0001496e5c`, `dmesg_err=0`, `lsmod=0`.
+
+4. **Verdict & Structural Conclusions (`TIMEOUT-ROLLBACK-APPLIED`):**
+   - **Verdict:** **`TIMEOUT-ROLLBACK-APPLIED`**. Holding `CON2=0x8000000f` with `CON0=oscclk` and toggling `CON3` `0x00530204 -> 0x80530204` across `14,266 us` (`14.27 ms`, `~247x` `LOCKTIME=1500` cycles) did **not** lock `PLL_AUD1`, and Round 2's single transient `0xa0530204` post-`2g` did not reproduce during `14.27 ms` or at `+3ms` / `+10ms` / `+60s`.
+   - **Hypotheses ruled out across Rounds 1-3:**
+     1. `2000 us` vs `10000 us` (`14.27 ms` wall) poll budget shortage (`§32.15`).
+     2. `CON2` `0x000000ff` vs `0x8000000f` alone (`§32.14`/`§32.15`).
+     3. Stale `CON3[31]=1` enable latch (`§32.13`).
+   - **Remaining `UNKNOWN`s for `PLL_AUD1` `LOCK=1`:**
+     1. `CON1` (`0x18c00144 = 0x10000001`, written *post-lock* by `S-Boot 0x16b88`) or `CON7` (`0x15c` DSM bit `15`) ordering relative to `CON3` enable.
+     2. Missing SoC PMU / analog `PLL_AUD1` bias/power control bit outside `CMU_AUD` (`0x1586xxxx` / encrypted `BL31`), or `PLL_AUD1` hardware/fractional block shutdown outside `pd_aud`.
+   - **`--do-verify` / `--do-stage2` status:** remain **`DO-NOT-RUN`** (`PLL_AUD0` `800/533/1179.648` MHz unaffected; `PLL_AUD1` consumers `DMIC1`/`DSIF`/`UAIF*` unused).
+
+
 
 
 
