@@ -882,5 +882,49 @@ Supervisor read-only `insmod` on running `v83` (`p3s-abox-probe.sh --run --probe
    - **Phase B probe (`p3s_aud_clk_ro.ko`):** **RAN & PASSED** (read-only, `-ENODEV`, `> 80 s` soak, `pstore=0`, `boot_id` unchanged, `0` faults).
    - **Actively enabling `CCLK_ASB` (`0x203c`) / `CCLK_CA32` (`0x2040`) gates now:** **`DO-NOT-RUN`** — both hardware gates already read `0x00300000` (`ON`) with `CLK_IGNORE_UNUSED`; writing/toggling them without an ABOX consumer driver, `PLL_AUD1` lock (`BIT(29)=0`), and offline BL31 `0xC2001027`/`0xC200101D` verification adds risk without unblocking `--do-verify`.
 
+### 32.10 Offline BL31 audit of `0xC2001027`/`0xC200101D` and SRAM staging lifecycle
+
+1. **Partition scan & location of TF-A `BL31` (`read-only`, no `insmod`, no flash/reboot):**
+   - **Scanned `/dev/disk/by-partlabel/` images in private non-git `/var/tmp/harx-priv/` (`dir 0700`, `file 0600`):**
+     - `harx` (`/dev/sda8`, `3,145,728` B, `sha256=5564dcb1f59c4a66a4c69f7042fb30ee14c97a31ba5a77427c4a08612e1dc21e`, `53,302` non-zero B, `last_nz=0x2fffe4`): `"Exynos_H-Arx"` at `0x10`, EL2 hypervisor (`sctlr_el2`, `hcr_el2`, `vtcr_el2`, `esr_el2`). Its `"bl31_platform_setup"` (`0xc000`, xref `0x4a8..0x4b0`) and `" 0x%lx at EL3!"` (`0xebcf`, xref `0x7d04`) strings belong to EL2 init/panic diagnostics, **not** an EL3 monitor.
+     - `uh` (`/dev/sda9`, `2,097,152` B, `sha256=267985b8a6ae40eca690ed55aaf064d87a9fdadbd43723836ac5e054c88cf352`, `72,132` non-zero B, `last_nz=0x16e88`): `"GREENTEA"` header (`0x00`), `"harx_rlp"` (`0x1044`), and `RKP_*` strings (`0x1300e+`) — EL2 RKP runtime plug-in, **not** BL31.
+     - `blcmd` (`/dev/sda12`, `65,536` B, `sha256=de2f2560...`), `uhcfg` (`/dev/sda10`, `4,194,304` B, `sha256=bb9f8df6...`), `bota` (`/dev/sda7`, `41,943,040` B, `sha256=80a37211...`): **all `0` non-zero bytes** (`100%` zero-filled; temporary copies removed).
+   - **Result — `BL31` EL3 monitor is NOT in `/dev/sda` `harx`/`uh`/`blcmd`/`uhcfg`/`bota` partitions:** TF-A `BL31` resides inside Samsung `sboot.bin` (`BL_G998BXXSJHZC2_*.tar.md5`, corresponding to the `4 MiB` UFS boot LUNs `sdb`/`sdc` shown by `lsblk`, not present under `/dev/disk/by-partlabel/*` or `/home/user`).
+
+2. **All `0xC2001027` / `0xC200101D` & `SMC` references found in `harx.bin` and `uh.bin` (disassembly `MOVZ`+`MOVK` and `le32` scan):**
+   - Zero `le32` literals of `0xC2001027` or `0xC200101D` exist in `harx.bin` or `uh.bin`. Both binaries contain **callers (`smc #0`) into EL3 BL31 only**, never the EL3 SMC dispatch handlers:
+     - **`harx.bin` (`2` total `smc #0` instructions at `0x9aa8` [via `0x9aa4: dsb sy; smc #0; ret`] and `0xa0e8`):**
+       - **`0xC2001027` caller at `0x58a0..0x58b8` (inside `0xC6000110` `0x565c..0x5a94`):** `x0=0xc2001027`, `x1=x19` (`384`-byte `dc civac`-cleaned struct: `[+0x00]=3, [+0x04]=2, [+0x08]=fw_base, [+0x10]=fw_bin_size-0x200, [+0x18]=x21 (64 B, dc ivac), [+0x20]=0x40`), `x2=w24` (`3` if `fw_base < 1 GiB` e.g. `0x18e00000`, else `2`), `x3=0`, `x4=0`.
+       - **`0xC200101D` caller #1 at `0x1998..0x19b0` (EL2 plug-in secure-boot verify after `SMC 0x820003fe` at `0x1960..0x1978`):** `x0=0xc200101d`, `x1=0x7`, `x2=x22` (`192`-byte `dc civac`-cleaned struct), `x3=0`, `x4=0`.
+       - **`0xC200101D` caller #2 at `0x5970..0x5988` (inside `0xC6000110` `0x565c..0x5a94`):** `x0=0xc200101d`, `x1=[x29,#108]` (`22` if `fw_base < 1 GiB`, else `21`), `x2=x24=x19+0x180` (`192`-byte `dc civac`-cleaned struct: `[+0x38]=fw_base+fw_bin_size-0x210, [+0x40]=0x210, [+0x48..+0x87]=x21 (64 B), [+0x90..+0x99]="ABOX"`), `x3=0`, `x4=0`.
+     - **`uh.bin` (`1` total `smc #0` instruction at `0xd1d0`):**
+       - **`0xC200101D` caller at `0xd1b4..0xd1d0`:** `w0=0xc200101d`, `w1=0xc`, `x2=sp+0x40` (`0xc0` B `dc civac`-cleaned struct), `x3=0`.
+
+3. **Hardware touch evidence (`PROVEN` in EL2 vs. `UNKNOWN` in missing BL31):**
+
+   | Target / behavior | EL2 status (`harx.bin` / `uh.bin`) | EL3 status (`BL31`, `sboot.bin` absent) |
+   |---|---|---|
+   | Direct read/write of `0x18e00000..+0x20000` | **`PROVEN NO`:** EL2 never reads/writes `0x18e00000`; `0x18e00000` is passed dynamically as `fw_base` inside descriptors `x19`/`x24` | **`UNKNOWN`:** `0xC2001027` (`w2=3`) needs SRAM access to hash `[0x18e00000..+0x14600)`; EL3 MMU map & `w2=3`/`w1=22` semantics unverified |
+   | Pre-zeroing `0x18e00000..+0x20000` | **`PROVEN NO`:** HARX does not zero SRAM (`0x565c..0x5a94`, `0x5460..0x55ac`) | **`UNKNOWN`:** must be done by NS-EL1 (`abox_core` `memset_io(0)`) unless BL31 clears tail `[0x14800..0x20000)` |
+   | `ABOX_ARAM_CTRL` (`0x18c5xxxx`), PMU reset `0x36c0..0x3724`, `abox-gic@18cf0000`, `sysmmu@18d50000`/`0x18d60000` | **`PROVEN NO` in ABOX HVCs:** zero `0x18c5`/`0x18cf`/`0x18d5`/`0x18d6`/`0x158636c0` constants in `harx.bin`/`uh.bin` (only `0x15860990` at `0x9bb8` and boot sysmmu init at `0x618`) | **`UNKNOWN`:** whether `0xC2001027`/`0xC200101D` touch only crypto/SRAM vs any ABOX/SYSMMU secure register is unverified without BL31 |
+
+4. **Ordered minimal staging lifecycle & risk table for `83,968`-byte signed `calliope_sram.bin`:**
+   1. **Power & clocks (`v90` `§32.9`):** `pd_aud` ON (`0x1`), `CMU_TOP` `cpu`/`bus` ON (`800`/`533` MHz), `SYSREG_AUD_MEMCLK=0x0`, `CMU_AUD` gates (`0x2010..0x20d4`) = `0x00300000`; resolve `PLL_AUD1` lock (`BIT(29)` of `0x18c0014c = 0` on `v90`) before UAIF audio.
+   2. **Quiesce & full SRAM pre-zero (`[0x18e00000..0x18e20000)`):** Ensure Calliope CA32 cores remain in reset (`PMU 0x36c0..0x3724`), then zero the entire `0x20000`-byte (`128 KiB`) window to clear the boot-resident AArch64 stub (`§12`) across the whole tail `[0x18e14800..0x18e20000)`. *Risk if omitted:* leftover stub code stays inside the stage-2 unlocked ABOX SRAM window.
+   3. **Stage signed payload + ordering barrier:** `memcpy_toio(ioremap(0x18e00000, 0x20000), calliope_sram.bin, 83968)` followed by `wmb()` / `dsb sy`. *Risk if Device writes aren't drained:* BL31 reads stale SRAM contents (`digest`/`sig` mismatch).
+   4. **Authenticate (`HVC 0xC6000110(4, 0x18e00000, 0x14800, 0x20000)`):** HARX blacklists `[0x18e00000..0x18e20000)` in other subsystems' S2MPU PTs (`0x520c`), invokes EL3 `0xC2001027` (`len=0x14600`) and `0xC200101D` (`footer=0x18e145f0`, `len=0x210`), and on `0` caches `64` B at `0xc002a3b0` + sets `sub[4].verified=1`. *Risk before BL31 audit:* EL3 External Abort / SError / bus hang if BL31 lacks `0x18e00000` EL3 mapping or expects unverified clock/cache state; blacklist lock (`0x809`/`0x706`/`0x707`) if `0x5324` rollback fails.
+   5. **Unlock Stage-2 (`HVC 0xC6000102(4, 0, 0, 0)`):** Programs `s2[26]` stage-2 PT and writes `0x18d71000 = 3`.
+   6. **Post-stage2 ABOX bringup (driver scope):** Configure `ABOX_ARAM_CTRL`, `sysmmu@18d50000`, `abox-gic@18cf0000`, stage DRAM payloads, and deassert Calliope CA32 resets via PMU `0x36c0..0x3724`.
+
+5. **Exact missing artifact & acquisition path (`do-verify` remains `DO-NOT-RUN`):**
+   - **Missing artifact:** TF-A **`BL31`** image inside **`sboot.bin`** (`BOOTLOADER` in `BL_G998BXXSJHZC2_*.tar.md5`, `10,936,433` B, stored on `mb005:/home/user/mb011-stock/SM-G998B_5_20260310114221_btvwlikit9_fac.zip` per `§32.6`; also flashed on the device's `4 MiB` UFS boot LUNs `sdb`/`sdc`).
+   - **Offline acquisition & inspection path (run on host with `BL` tar, no SSH from `mb011`):**
+     ```bash
+     ssh mb005 'unzip -p /home/user/mb011-stock/SM-G998B_5_20260310114221_btvwlikit9_fac.zip "BL_G998BXXSJHZC2_*.tar.md5"' \
+       | tar -xOf - sboot.bin.lz4 | lz4 -d > sboot.bin && chmod 0600 sboot.bin
+     # Scan sboot.bin for BL31 SMC dispatch (0xC2001027 / 0xC200101D via MOVZ+MOVK or le32) and disassemble with aarch64-linux-gnu-objdump
+     ```
+
+
 
 
