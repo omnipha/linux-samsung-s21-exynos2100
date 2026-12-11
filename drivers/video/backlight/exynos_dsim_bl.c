@@ -136,6 +136,11 @@ module_param(wake_reinit, bool, 0644);
 MODULE_PARM_DESC(wake_reinit,
 		 "Reinitialize DSC/PPS and fresh-boot calibration slices on wake from 0x10 sleep-in (default true)");
 
+static bool wake_diag_retry = true;
+module_param(wake_diag_retry, bool, 0644);
+MODULE_PARM_DESC(wake_diag_retry,
+		 "Retry DCS 0x11 sleep-out once if 0x0F self_diag functionality bit 6 clears (default true)");
+
 static bool read_lp = true;
 module_param(read_lp, bool, 0644);
 MODULE_PARM_DESC(read_lp, "Use LP CMD_LPDT mode for DCS readback (default true)");
@@ -1024,6 +1029,42 @@ static int exynos_dsim_bl_replay_slices(struct exynos_dsim_bl *dsim_bl)
 	return ret;
 }
 
+static int exynos_dsim_bl_verify_wake_diag(struct exynos_dsim_bl *dsim_bl)
+{
+	struct exynos_dsim_bl_read_res diag;
+	int ret = 0, r;
+
+	exynos_dsim_bl_read_dcs_locked(dsim_bl, MIPI_DCS_GET_DIAGNOSTIC_RESULT,
+				       1, &diag);
+	if (diag.ret || !diag.ecc_ok || diag.err_report || diag.data_len < 1)
+		return 0;
+	if ((diag.data[0] & 0xc0) == 0xc0)
+		return 0;
+
+	/*
+	 * s6e3had flips 0x0F bit 6 (0x80 <-> 0xC0) across repeated 0x10->0x11
+	 * transitions without a hardware reset; re-issuing 0x11 + slice replay
+	 * while DECON0 is masked and before 0x29 restores 0x0F=0xC0 on every wake.
+	 */
+	r = exynos_dsim_bl_send_dcs(dsim_bl, MIPI_DCS_EXIT_SLEEP_MODE);
+	if (r)
+		ret = r;
+	msleep(120);
+	r = exynos_dsim_bl_replay_slices(dsim_bl);
+	if (r)
+		ret = r;
+
+	exynos_dsim_bl_read_dcs_locked(dsim_bl, MIPI_DCS_GET_DIAGNOSTIC_RESULT,
+				       1, &diag);
+	if (!diag.ret && diag.ecc_ok && !diag.err_report &&
+	    diag.data_len >= 1 && (diag.data[0] & 0xc0) != 0xc0)
+		dev_warn_ratelimited(dsim_bl->dev,
+				     "DSIM0 self_diag 0x0F remained 0x%02x after 0x11 re-sync\n",
+				     diag.data[0]);
+
+	return ret;
+}
+
 static int exynos_dsim_bl_wake_on(struct exynos_dsim_bl *dsim_bl, int mode)
 {
 	bool sleep_mode = (mode == DSIM_BL_OFF_28_10 || mode == DSIM_BL_OFF_KEY_28_10);
@@ -1079,6 +1120,11 @@ static int exynos_dsim_bl_wake_on(struct exynos_dsim_bl *dsim_bl, int mode)
 		r = exynos_dsim_bl_replay_slices(dsim_bl);
 		if (r)
 			ret = r;
+		if (READ_ONCE(wake_diag_retry)) {
+			r = exynos_dsim_bl_verify_wake_diag(dsim_bl);
+			if (r)
+				ret = r;
+		}
 		r = exynos_dsim_bl_set_keys(dsim_bl,
 					    EXYNOS_DSIM_KEY2 | EXYNOS_DSIM_KEY3,
 					    false);
@@ -1570,8 +1616,9 @@ static int exynos_dsim_bl_probe(struct platform_device *pdev)
 	debugfs_create_file("tx_journal", 0444, dsim_bl->dbg_dir, dsim_bl,
 			    &tx_journal_fops);
 
-	dev_info(dev, "Exynos DSIM0 DCS 0x51 + 0x28/0x29 backlight ready (dbv %u..%u, default %u, enable=%u, off_mode=%d)\n",
-		 dsim_bl->min_dbv, dsim_bl->max_dbv, def_level, enable, off_mode);
+	dev_info(dev, "Exynos DSIM0 DCS 0x51 + 0x28/0x29 backlight ready (dbv %u..%u, default %u, enable=%u, off_mode=%d, wake_diag_retry=%u)\n",
+		 dsim_bl->min_dbv, dsim_bl->max_dbv, def_level, enable, off_mode,
+		 READ_ONCE(wake_diag_retry));
 	return 0;
 
 err_pm:

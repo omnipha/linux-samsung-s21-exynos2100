@@ -138,3 +138,28 @@ Follow-up investigation on running `v90-slpin-default-129` (`352f6637c`, `off_mo
    - Host `p3s-rescue/scripts/test-exynos-dsim-bl.sh` passed `19/19`, and local `make ARCH=arm64 W=1 drivers/video/backlight/exynos_dsim_bl.o` compiled cleanly (`0` errors, `0` warnings).
    - Unprobed without kernel write hooks: S-Boot also unlocks `0xF1 0x5A 0x5A` alongside `0xF0`/`0xFC`, while `0xF1` reads `a5a50000` under `KEY1|KEY2|KEY3` and `0xB5`/`0xB6`/`0xB8`/`0xCA`/`0xCD` read `00*N`; additionally, `grim` measures DRM framebuffer pixels rather than physical OLED light emission. Because `0` DDIC write-back drift was isolated on `v90` (`352f6637c`), no kernel patch or new boot image (`v91`) is needed (`pstore=0`, `dmesg` DSIM/panel/PMIC errors `0`, `idle-delay=uint32 300`).
 
+## 9. Alternating Wake Yellow Tint & Self-Diag `0x0F` Investigation (`#139`, 2026-12-11)
+
+Follow-up on `v90-slpin-default-129` (`352f6637c`) after the owner reproduced yellowish-white output on every 2nd short `KEY_POWER` off/on (`2 s`) wake:
+
+1. **20-Cycle Short `KEY_POWER` (`2 s`) Reproduction (`/var/tmp/p3s/repro139-20x-20261211T093923Z.log`):**
+   - `20/20` consecutive `2 s` `KEY_POWER` blank/wake cycles completed (`tx=91` per cycle: `7` blank + `84` wake, `0` non-zero `ret`; `s2dos05` rails constant: `vdd1=1800000`, `vdd2=1800000`, `vdd5=3000000`).
+   - Exact odd/even alternation: `10/10` `ODD` wakes (`C01, C03..C19`) landed on `0x0F=0xc0` (`dcs_dump 50/50 MATCH`); `10/10` `EVEN` wakes (`C02, C04..C20`) landed on `0x0F=0x80` (`dcs_dump 49/50`, only `self_diag 0x0f DIFF@0x00(c0!=80)`).
+   - Zero other odd/even deltas across all `243` readable `0x00..0xFF` DCS registers (skipping action opcodes), extended `0xB2@0x10..0x30` (`1a01d201d20207012e008400f900`), `0xFB`, `0x54=28`, `0x56=02`, `decon_trig=0x00003061`, or `tx_journal` timing/FIFO/INTSRC sequences.
+2. **Root-Cause Ablation Across `off_mode`, `wake_reinit`, and `mask_decon`:**
+   - `off_mode=0` (`0x28`/`0x29`) and `off_mode=1` (`KEY1+0x28`/`0x29`): `0x0F` remained constant across `4/4` cycles (`0x80`), never toggling bit 6.
+   - `off_mode=3` with `wake_reinit=0`: `0x0F` still toggled bit 6 on every `0x11` (`c0 -> 00 -> c0 -> 00` / `80 -> 40 -> 80 -> 40`).
+   - `off_mode=3` with `mask_decon=1`: `0x0F` still toggled `c0 <-> 80` across `4/4` cycles (ruling out a DECON0 TE frame race during `0x11..0x29`).
+   - `off_mode=2` (`KEY1` locked so `0x10` left `0x0A=0x9f`): `wake_on` `0x11` still toggled `0x0F` `c0 <-> 80`.
+   - Conclusion: `s6e3had` flips `0x0F` bit 6 (`Functionality Detection`, `0x40`) on every `MIPI_DCS_EXIT_SLEEP_MODE` (`0x11`) when woken repeatedly without hardware `LCD_RESET`.
+3. **Causal Test (`/var/tmp/p3s/causal139-20261211T101633Z.log`):**
+   - `0x0F` (`MIPI_DCS_GET_DIAGNOSTIC_RESULT`) is a read-only DCS command (`replay=false`); `exynos-dsim-backlight` debugfs has no arbitrary DCS write path (`dcs_reg` issues `0x06` reads only).
+   - Triggering guarded `off_mode=2` `wake_on()` (`0x11` re-sync on `0x0A=0x9f` via `bl_power=4->0`) after an even wake (`0x0F=0x80`) flipped live hardware `0x0F` back to `0xC0`.
+   - `grim` framebuffer stats before (`0x0F=0x80`) and after (`0x0F=0xC0`) were byte-identical (`all 1440x3198 R=75.32 G=33.05 B=62.14 R/G=2.2791 B/G=1.8804`; `br150_n=563 R=252.58 G=252.58 B=252.58 R/G=1.0000 B/G=1.0000`), confirming `grim` reads pre-DDIC DRM memory and cannot observe hardware panel yellow tint. The next standard `off_mode=3` blank/wake toggled `0x0F` back `0xc0 -> 0x80` (`dcs_dump 49/50`).
+4. **Fix Candidate & Build/Test Verification (`NEEDS_BOOT_IMAGE`):**
+   - Updated `drivers/video/backlight/exynos_dsim_bl.c` (`wake_diag_retry=true` default, `exynos_dsim_bl_verify_wake_diag()`): after `exynos_dsim_bl_replay_slices()` (while `DECON0` TE remains masked and before `0x29` `SET_DISPLAY_ON`), reads `0x0F`; if `(diag.data[0] & 0xc0) != 0xc0`, issues one bounded `0x11` + `msleep(120)` + `exynos_dsim_bl_replay_slices()` retry and re-verifies `0x0F`.
+   - Compiled `O=/tmp/p3s-kbuild-v90 ARCH=arm64 W=1 drivers/video/backlight/exynos_dsim_bl.o` (`46184` bytes, `0` errors, `0` warnings) and passed `p3s-rescue/scripts/test-exynos-dsim-bl.sh` (`21/21 PASS`, including 10-cycle odd/even `0x11` bit-6 toggle self-healing before `0x29` and zero-retry no-op when `0x0F == 0xC0`).
+   - Because `CONFIG_BACKLIGHT_EXYNOS_DSIM=y` is built-in, a new `boot.img` (`v91`) + owner 10x short off/on verification is required (`NEEDS_BOOT_IMAGE`; not flashed in this run).
+5. **OOT Module Build Recursion Note (`#137` follow-up):**
+   - Passing `clean modules` with `-j4` via `p3s-oot-module-build.sh -O /tmp/p3s-kbuild-v90 -M /tmp/p3s-dpu-ro-out` triggers Linux 7.3 Kbuild `outputmakefile` (`Makefile:687-729`), which overwrote `/tmp/p3s-dpu-ro-out/Makefile` with a `309`-byte `export KBUILD_EXTMOD_OUTPUT` + `include .../Makefile` wrapper and created `source -> .`, causing `scripts/Makefile.build obj=.` to recurse infinitely (`684` procs). Using a `Kbuild` file (never `Makefile`) or avoiding combined `clean modules` in `-j4` prevents Kbuild from clobbering `obj-m`.
+
