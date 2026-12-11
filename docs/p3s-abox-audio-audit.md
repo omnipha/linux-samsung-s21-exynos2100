@@ -1288,5 +1288,22 @@ Read-only mainline DT/driver/clock/pinctrl audit of whether any vendor-free host
 4. **Verdict (`NO_VENDOR_FREE_HOST_I2S`):**
    - **Verdict:** **`NO_VENDOR_FREE_HOST_I2S`**. Exynos 2100 (`p3s`) has no standalone `samsung-i2s`, `CMU_PERIC*`, or `USI` I2S controller/clock path; `gpb2-0..3` (`aud_i2s2_bus`) connects the dual `cs35l40@40/@41` amplifiers solely to `ABOX UAIF2` (`0x18c50c20`). `#68` stays blocked alongside `#60`/`#67` (neither ABOX/Calliope nor a vendor-free host I2S alternative is viable).
 
+### 32.20 Guarded out-of-tree module build (`#137`)
+
+1. **Incident (`#137`, `2026-12-11 00:25 UTC`, ad-hoc `p3s_aud_clk_ro.ko` / `p3s_pll_aud1_r3.ko` builds):**
+   - Running `make -C <kbuild> O=/tmp/p3s-kbuild M=/tmp/p3s-aud-clk-ro clean modules -j8` when `M` and `O` resolve to the same directory (`KBUILD_EXTMOD == KBUILD_EXTMOD_OUTPUT` in `Makefile:687-705`) overwrites `Makefile` with the Kbuild wrapper and creates/re-enters a self-referential `source -> .` symlink, spawning unbounded `Makefile.build obj=.` recursion (`~1800` idle `make` processes, `0` `.ko` produced for `54` min until manual `pkill`).
+
+2. **Guarded entry point (`p3s-rescue/scripts/p3s-oot-module-build.sh`):**
+   - Accepts `<module-src-dir>` (positional or `--mod-dir`) and optional `clean` / `modules` targets (default `modules`), with separate external `-O` (`--kbuild`, default `/tmp/p3s-kbuild-v90` if present else `/tmp/p3s-oot-kbuild`) and `-M` (`--mod-out`, default `/tmp/p3s-oot-mod-<name>`).
+   - **Pre-`make` hard-fail guards (`exit 1`, zero `make` spawned):**
+     1. Rejects `O` or `M` resolving inside the git repo working tree or kernel source tree.
+     2. Rejects `M == O` (exact canonical match or symlink alias) and overlapping/nested `O`/`M` subpaths.
+     3. Rejects self-referential `source -> .` symlinks in `module-source`, `M`, or `O` (and any `source` entry or Kbuild-generated `export KBUILD_OUTPUT`/`KBUILD_EXTMOD_OUTPUT` wrapper `Makefile` in `module-source`/`M`).
+   - **Staging & dry-run:** `--dry-run` validates all guards and prints the exact `OOT_MAKE_CMD:` without modifying directories or running `make`. Normal builds stage regular module files (`*.c`, `*.h`, `*.S`, `Makefile`, `Kbuild`) into `M` without creating a `source` symlink and invoke `make -C <ksrc> ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- O=<O> M=<M> -j<J> <targets>`.
+
+3. **Regression tests (`p3s-rescue/scripts/test-oot-module-build.sh`):**
+   - Uses an injected fake `make` binary (`P3S_OOT_MAKE_CMD`) so every guard failure verifies both non-zero exit and zero `make` invocations (any removed guard fails loudly). Covers CLI checks, `M == O` (direct, symlink alias, nested), `source -> .` in `M` and `module-src`, generated wrapper `Makefile` in `M`, repo-tree `M`/`O`, `--dry-run` side-effect-free command output, and clean source staging (`ALL_TESTS_PASSED (12)`).
+
+
 
 
