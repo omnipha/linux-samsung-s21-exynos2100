@@ -1362,6 +1362,17 @@ config RTC_DRV_SC27XX
 	  This driver can also be built as a module. If so, the module
 	  will be called rtc-sc27xx.
 
+config RTC_DRV_S2MPS23_ACPM
+	tristate "Samsung S2MPS23 ACPM PMIC RTC"
+	depends on OF
+	depends on EXYNOS_ACPM_PROTOCOL || COMPILE_TEST
+	help
+	  If you say yes here you will get support for the RTC integrated in
+	  the Samsung S2MPS23 PMIC accessed over the Exynos ACPM IPC protocol.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called rtc-s2mps23-acpm.
+
 config RTC_DRV_SPEAR
 	tristate "SPEAR ST RTC"
 	depends on PLAT_SPEAR || COMPILE_TEST

@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * RTC driver for Samsung S2MPS23 PMIC accessed over Exynos ACPM IPC.
+ *
+ * Copyright (C) 2026 omnipha
+ */
+
+#include <linux/bitops.h>
+#include <linux/delay.h>
+#include <linux/device.h>
+#include <linux/err.h>
+#include <linux/firmware/samsung/exynos-acpm-protocol.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/rtc.h>
+
+#define S2MPS23_ACPM_DEFAULT_CHAN	2
+#define S2MPS23_ACPM_RTC_TYPE		2
+#define S2MPS23_ACPM_SPEEDY_CHAN	0
+
+#define S2MPS23_RTC_REG_CTRL		0x00
+#define S2MPS23_RTC_REG_UPDATE		0x02
+#define S2MPS23_RTC_REG_SEC		0x05
+
+#define S2MPS23_RTC_CNT_REGS		7
+#define S2MPS23_RTC_IDX_SEC		0
+#define S2MPS23_RTC_IDX_MIN		1
+#define S2MPS23_RTC_IDX_HOUR		2
+#define S2MPS23_RTC_IDX_WEEK		3
+#define S2MPS23_RTC_IDX_DAY		4
+#define S2MPS23_RTC_IDX_MON		5
+#define S2MPS23_RTC_IDX_YEAR		6
+
+#define S2MPS23_RTC_BCD_EN_MASK		BIT(0)
+#define S2MPS23_RTC_MODEL24_MASK	BIT(1)
+
+#define S2MPS23_RTC_RUDR_MASK		BIT(0)
+#define S2MPS23_RTC_WUDR_MASK		BIT(1)
+#define S2MPS23_RTC_FREEZE_MASK		BIT(2)
+#define S2MPS23_RTC_AUDR_MASK		BIT(4)
+#define S2MPS23_RTC_UPDATE_MASK		(S2MPS23_RTC_RUDR_MASK | \
+					 S2MPS23_RTC_WUDR_MASK | \
+					 S2MPS23_RTC_FREEZE_MASK | \
+					 S2MPS23_RTC_AUDR_MASK)
+
+#define S2MPS23_RTC_SEC_MASK		0x7f
+#define S2MPS23_RTC_MIN_MASK		0x7f
+#define S2MPS23_RTC_HOUR_MASK		0x1f
+#define S2MPS23_RTC_HOUR_PM_MASK	BIT(6)
+#define S2MPS23_RTC_WEEK_MASK		0x7f
+#define S2MPS23_RTC_DAY_MASK		0x1f
+#define S2MPS23_RTC_MON_MASK		0x0f
+#define S2MPS23_RTC_YEAR_MASK		0x7f
+
+struct s2mps23_rtc {
+	struct device *dev;
+	struct rtc_device *rtc;
+	struct acpm_handle *acpm;
+	unsigned int acpm_chan_id;
+	u8 update_reg_keep;
+};
+
+static int s2mps23_rtc_read_reg(struct s2mps23_rtc *priv, u8 reg, u8 *val)
+{
+	return priv->acpm->ops->pmic.read_reg(priv->acpm, priv->acpm_chan_id,
+						S2MPS23_ACPM_RTC_TYPE, reg,
+						S2MPS23_ACPM_SPEEDY_CHAN, val);
+}
+
+static int s2mps23_rtc_write_reg(struct s2mps23_rtc *priv, u8 reg, u8 val)
+{
+	return priv->acpm->ops->pmic.write_reg(priv->acpm, priv->acpm_chan_id,
+						 S2MPS23_ACPM_RTC_TYPE, reg,
+						 S2MPS23_ACPM_SPEEDY_CHAN, val);
+}
+
+static int s2mps23_rtc_bulk_read(struct s2mps23_rtc *priv, u8 reg, u8 count,
+				 u8 *buf)
+{
+	return priv->acpm->ops->pmic.bulk_read(priv->acpm, priv->acpm_chan_id,
+						 S2MPS23_ACPM_RTC_TYPE, reg,
+						 S2MPS23_ACPM_SPEEDY_CHAN,
+						 count, buf);
+}
+
+static int s2mps23_rtc_bulk_write(struct s2mps23_rtc *priv, u8 reg, u8 count,
+				  const u8 *buf)
+{
+	return priv->acpm->ops->pmic.bulk_write(priv->acpm, priv->acpm_chan_id,
+						  S2MPS23_ACPM_RTC_TYPE, reg,
+						  S2MPS23_ACPM_SPEEDY_CHAN,
+						  count, buf);
+}
+
+static int s2mps23_rtc_update_wait(struct s2mps23_rtc *priv, u8 update_mask)
+{
+	int ret;
+
+	ret = s2mps23_rtc_write_reg(priv, S2MPS23_RTC_REG_UPDATE,
+				    priv->update_reg_keep | update_mask);
+	if (ret)
+		return ret;
+
+	usleep_range(1000, 1500);
+	return 0;
+}
+
+static void s2mps23_rtc_regs_to_tm(const u8 regs[S2MPS23_RTC_CNT_REGS],
+				   struct rtc_time *tm)
+{
+	u8 wday = regs[S2MPS23_RTC_IDX_WEEK] & S2MPS23_RTC_WEEK_MASK;
+
+	tm->tm_sec = regs[S2MPS23_RTC_IDX_SEC] & S2MPS23_RTC_SEC_MASK;
+	tm->tm_min = regs[S2MPS23_RTC_IDX_MIN] & S2MPS23_RTC_MIN_MASK;
+	tm->tm_hour = regs[S2MPS23_RTC_IDX_HOUR] & S2MPS23_RTC_HOUR_MASK;
+	tm->tm_wday = wday ? fls(wday) - 1 : 0;
+	tm->tm_mday = regs[S2MPS23_RTC_IDX_DAY] & S2MPS23_RTC_DAY_MASK;
+	tm->tm_mon = (regs[S2MPS23_RTC_IDX_MON] & S2MPS23_RTC_MON_MASK) - 1;
+	tm->tm_year = (regs[S2MPS23_RTC_IDX_YEAR] & S2MPS23_RTC_YEAR_MASK) + 100;
+	tm->tm_yday = 0;
+	tm->tm_isdst = 0;
+}
+
+static int s2mps23_rtc_tm_to_regs(const struct rtc_time *tm,
+				  u8 regs[S2MPS23_RTC_CNT_REGS])
+{
+	if (tm->tm_year < 100 || tm->tm_year > 199)
+		return -EINVAL;
+	if (tm->tm_mon < 0 || tm->tm_mon > 11)
+		return -EINVAL;
+	if (tm->tm_mday < 1 || tm->tm_mday > 31)
+		return -EINVAL;
+	if (tm->tm_wday < 0 || tm->tm_wday > 6)
+		return -EINVAL;
+	if (tm->tm_hour < 0 || tm->tm_hour > 23)
+		return -EINVAL;
+	if (tm->tm_min < 0 || tm->tm_min > 59)
+		return -EINVAL;
+	if (tm->tm_sec < 0 || tm->tm_sec > 59)
+		return -EINVAL;
+
+	regs[S2MPS23_RTC_IDX_SEC] = tm->tm_sec;
+	regs[S2MPS23_RTC_IDX_MIN] = tm->tm_min;
+	regs[S2MPS23_RTC_IDX_HOUR] = tm->tm_hour;
+	if (tm->tm_hour >= 12)
+		regs[S2MPS23_RTC_IDX_HOUR] |= S2MPS23_RTC_HOUR_PM_MASK;
+	regs[S2MPS23_RTC_IDX_WEEK] = BIT(tm->tm_wday);
+	regs[S2MPS23_RTC_IDX_DAY] = tm->tm_mday;
+	regs[S2MPS23_RTC_IDX_MON] = tm->tm_mon + 1;
+	regs[S2MPS23_RTC_IDX_YEAR] = tm->tm_year - 100;
+
+	return 0;
+}
+
+static int s2mps23_rtc_read_time(struct device *dev, struct rtc_time *tm)
+{
+	struct s2mps23_rtc *priv = dev_get_drvdata(dev);
+	u8 regs[S2MPS23_RTC_CNT_REGS];
+	int ret;
+
+	ret = s2mps23_rtc_update_wait(priv, S2MPS23_RTC_RUDR_MASK);
+	if (ret)
+		return ret;
+
+	ret = s2mps23_rtc_bulk_read(priv, S2MPS23_RTC_REG_SEC,
+				    S2MPS23_RTC_CNT_REGS, regs);
+	if (ret)
+		return ret;
+
+	s2mps23_rtc_regs_to_tm(regs, tm);
+	return rtc_valid_tm(tm);
+}
+
+static int s2mps23_rtc_set_time(struct device *dev, struct rtc_time *tm)
+{
+	struct s2mps23_rtc *priv = dev_get_drvdata(dev);
+	u8 regs[S2MPS23_RTC_CNT_REGS];
+	int ret;
+
+	ret = s2mps23_rtc_tm_to_regs(tm, regs);
+	if (ret)
+		return ret;
+
+	ret = s2mps23_rtc_bulk_write(priv, S2MPS23_RTC_REG_SEC,
+				     S2MPS23_RTC_CNT_REGS, regs);
+	if (ret)
+		return ret;
+
+	return s2mps23_rtc_update_wait(priv, S2MPS23_RTC_WUDR_MASK);
+}
+
+static const struct rtc_class_ops s2mps23_rtc_ops = {
+	.read_time = s2mps23_rtc_read_time,
+	.set_time = s2mps23_rtc_set_time,
+};
+
+static int s2mps23_rtc_init_hw(struct s2mps23_rtc *priv)
+{
+	u8 upd, ctrl, ctrl_want;
+	int ret;
+
+	ret = s2mps23_rtc_read_reg(priv, S2MPS23_RTC_REG_UPDATE, &upd);
+	if (ret)
+		return ret;
+
+	/*
+	 * Preserve non-update bits in S2MPS23_RTC_REG_UPDATE (power/SMPL status
+	 * bits owned by firmware) and clear any stale RUDR/WUDR/FREEZE/AUDR bits.
+	 */
+	priv->update_reg_keep = upd & ~S2MPS23_RTC_UPDATE_MASK;
+	if (upd & S2MPS23_RTC_UPDATE_MASK) {
+		ret = s2mps23_rtc_write_reg(priv, S2MPS23_RTC_REG_UPDATE,
+					    priv->update_reg_keep);
+		if (ret)
+			return ret;
+		usleep_range(1000, 1500);
+	}
+
+	/* Ensure binary + 24-hour mode without altering WTSR/SMPL/CAPSEL. */
+	ret = s2mps23_rtc_read_reg(priv, S2MPS23_RTC_REG_CTRL, &ctrl);
+	if (ret)
+		return ret;
+
+	ctrl_want = (ctrl & ~S2MPS23_RTC_BCD_EN_MASK) |
+		    S2MPS23_RTC_MODEL24_MASK;
+	if (ctrl != ctrl_want) {
+		ret = s2mps23_rtc_write_reg(priv, S2MPS23_RTC_REG_CTRL,
+					    ctrl_want);
+		if (ret)
+			return ret;
+
+		ret = s2mps23_rtc_update_wait(priv, S2MPS23_RTC_AUDR_MASK);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
+}
+
+static int s2mps23_rtc_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct s2mps23_rtc *priv;
+	u32 acpm_chan = S2MPS23_ACPM_DEFAULT_CHAN;
+	int ret;
+
+	if (!dev->parent || !dev->parent->parent ||
+	    !dev->parent->parent->of_node)
+		return -ENODEV;
+
+	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
+	if (!priv)
+		return -ENOMEM;
+
+	priv->dev = dev;
+	if (dev->parent->of_node)
+		of_property_read_u32(dev->parent->of_node,
+				     "acpm-ipc-channel", &acpm_chan);
+	priv->acpm_chan_id = acpm_chan;
+
+	priv->acpm = devm_acpm_get_by_node(dev, dev->parent->parent->of_node);
+	if (IS_ERR(priv->acpm))
+		return dev_err_probe(dev, PTR_ERR(priv->acpm),
+				     "failed to acquire ACPM handle\n");
+
+	if (!priv->acpm->ops || !priv->acpm->ops->pmic.read_reg ||
+	    !priv->acpm->ops->pmic.write_reg ||
+	    !priv->acpm->ops->pmic.bulk_read ||
+	    !priv->acpm->ops->pmic.bulk_write)
+		return -EINVAL;
+
+	ret = s2mps23_rtc_init_hw(priv);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to initialize S2MPS23 RTC\n");
+
+	platform_set_drvdata(pdev, priv);
+
+	priv->rtc = devm_rtc_allocate_device(dev);
+	if (IS_ERR(priv->rtc))
+		return PTR_ERR(priv->rtc);
+
+	priv->rtc->ops = &s2mps23_rtc_ops;
+	priv->rtc->range_min = RTC_TIMESTAMP_BEGIN_2000;
+	priv->rtc->range_max = RTC_TIMESTAMP_END_2099;
+	clear_bit(RTC_FEATURE_ALARM, priv->rtc->features);
+	set_bit(RTC_FEATURE_NEED_WEEK_DAY, priv->rtc->features);
+
+	return devm_rtc_register_device(priv->rtc);
+}
+
+static const struct of_device_id s2mps23_rtc_of_match[] = {
+	{ .compatible = "samsung,s2mps23-acpm-rtc" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, s2mps23_rtc_of_match);
+
+static struct platform_driver s2mps23_rtc_driver = {
+	.probe = s2mps23_rtc_probe,
+	.driver = {
+		.name = "s2mps23-acpm-rtc",
+		.of_match_table = s2mps23_rtc_of_match,
+	},
+};
+module_platform_driver(s2mps23_rtc_driver);
+
+MODULE_DESCRIPTION("Samsung S2MPS23 ACPM RTC driver");
+MODULE_LICENSE("GPL");

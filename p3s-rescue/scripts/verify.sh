@@ -2297,6 +2297,28 @@ else
 	bad "vmlinux missing s2mps23_acpm_key driver symbols"
 fi
 
+section "S2MPS23 PMIC RTC via ACPM (#143)"
+require_cfg RTC_CLASS y
+require_cfg RTC_HCTOSYS y
+require_cfg RTC_SYSTOHC y
+require_cfg RTC_INTF_SYSFS y
+require_cfg RTC_INTF_PROC y
+require_cfg RTC_INTF_DEV y
+require_cfg RTC_DRV_S2MPS23_ACPM y
+if grep -q 's2mps23-rtc' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'compatible = "samsung,s2mps23-acpm-rtc"' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB wires &main_pmic/s2mps23-rtc (samsung,s2mps23-acpm-rtc)"
+else
+	bad "DTB S2MPS23 RTC node mismatch"
+fi
+if grep -q "s2mps23_rtc_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "s2mps23_rtc_read_time" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "s2mps23_rtc_set_time" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes s2mps23_rtc probe/read_time/set_time symbols"
+else
+	bad "vmlinux missing s2mps23_rtc driver symbols"
+fi
+
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"

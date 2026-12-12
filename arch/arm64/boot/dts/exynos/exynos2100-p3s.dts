@@ -715,6 +715,10 @@
 		};
 	};
 
+	s2mps23_rtc: s2mps23-rtc {
+		compatible = "samsung,s2mps23-acpm-rtc";
+	};
+
 	regulators {
 		/* #65 Schritt 2 (v72): isolated vdd_ldo2 in Always-ON (0x03), no cs35l41/gpb1 */
 		vdd_ldo2: ldo2 {
