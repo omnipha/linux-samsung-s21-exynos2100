@@ -337,6 +337,13 @@
 				samsung,pin-drv = <0>;
 			};
 
+			hsi2c_6_bus: hsi2c-6-bus-pins {
+				samsung,pins = "gpp3-0", "gpp3-1";
+				samsung,pin-function = <2>;
+				samsung,pin-pud = <0>;
+				samsung,pin-drv = <0>;
+			};
+
 			hsi2c_8_bus: hsi2c-8-bus-pins {
 				samsung,pins = "gpp4-0", "gpp4-1";
 				samsung,pin-function = <2>;
@@ -401,6 +408,35 @@
 				clock-names = "hsi2c", "hsi2c_pclk";
 				pinctrl-names = "default";
 				pinctrl-0 = <&hsi2c_2_bus>;
+				clock-frequency = <400000>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+		};
+
+		usi_6: usi@105b00c0 {
+			compatible = "samsung,exynos850-usi";
+			reg = <0x105b00c0 0x20>;
+			samsung,sysreg = <&sysreg_peric0 0x1c>;
+			samsung,mode = <USI_MODE_I2C>;
+			clocks = <&cmu_peric0 CLK_GOUT_PERIC0_USI03_PCLK>,
+				 <&cmu_peric0 CLK_GOUT_PERIC0_USI03_IPCLK>;
+			clock-names = "pclk", "ipclk";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges;
+			status = "disabled";
+
+			hsi2c_6: i2c@105b0000 {
+				compatible = "samsung,exynosautov9-hsi2c";
+				reg = <0x105b0000 0xc0>;
+				interrupts = <GIC_SPI 522 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&cmu_peric0 CLK_GOUT_PERIC0_USI03_IPCLK>,
+					 <&cmu_peric0 CLK_GOUT_PERIC0_USI03_PCLK>;
+				clock-names = "hsi2c", "hsi2c_pclk";
+				pinctrl-names = "default";
+				pinctrl-0 = <&hsi2c_6_bus>;
 				clock-frequency = <400000>;
 				#address-cells = <1>;
 				#size-cells = <0>;

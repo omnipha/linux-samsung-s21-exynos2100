@@ -621,6 +621,16 @@ config TCS3472
 	  This driver can also be built as a module.  If so, the module
 	  will be called tcs3472.
 
+config TSL2510
+	tristate "AMS TSL2510 ambient light sensor"
+	depends on I2C
+	help
+	  Say Y here if you want to build a driver for the AMS TSL2510
+	  ambient light sensor with clear and wideband channels.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called tsl2510.
+
 config SENSORS_TSL2563
 	tristate "TAOS TSL2560, TSL2561, TSL2562 and TSL2563 ambient light sensors"
 	depends on I2C

@@ -489,6 +489,22 @@
 	};
 };
 
+&usi_6 {
+	status = "okay";
+};
+
+&hsi2c_6 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	als_rear: light-sensor@29 {
+		compatible = "ams,tsl2510";
+		reg = <0x29>;
+		vdd-supply = <&vdd_ldo27>;
+		vddio-supply = <&vdd_ldo26>;
+	};
+};
+
 &usi_8 {
 	status = "okay";
 };
@@ -741,6 +757,14 @@
 
 		usb_ldo12: ldo12 {
 			regulator-name = "vdd18_usb";
+		};
+
+		vdd_ldo26: ldo26 {
+			regulator-name = "vdd_ldo26";
+		};
+
+		vdd_ldo27: ldo27 {
+			regulator-name = "vdd_ldo27";
 		};
 	};
 };

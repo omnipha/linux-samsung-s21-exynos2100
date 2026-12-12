@@ -2341,6 +2341,24 @@ else
 	bad "vmlinux missing exynos_acpm_tmu driver symbols"
 fi
 
+section "IIO ambient light sensor (#140)"
+require_cfg IIO y
+require_cfg TSL2510 y
+if grep -q 'usi@105b00c0' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'i2c@105b0000' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'light-sensor@29' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'compatible = "ams,tsl2510"' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB exposes usi_6/hsi2c_6 and ams,tsl2510 light-sensor@29"
+else
+	bad "DTB missing usi_6/hsi2c_6 or ams,tsl2510 node"
+fi
+if grep -q "tsl2510_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "tsl2510_read_raw" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes tsl2510 probe/read_raw symbols"
+else
+	bad "vmlinux missing tsl2510 driver symbols"
+fi
+
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"
