@@ -10,3 +10,12 @@ config EXYNOS_THERMAL
 	  the TMU, reports temperature and handles cooling action if defined.
 	  This driver uses the Exynos core thermal APIs and TMU configuration
 	  data from the supported SoCs.
+
+config EXYNOS_ACPM_THERMAL
+	tristate "Exynos ACPM thermal management unit driver"
+	depends on THERMAL_OF
+	depends on EXYNOS_ACPM_PROTOCOL
+	help
+	  If you say yes here you get support for reading SoC thermal zones
+	  via the Samsung Exynos ACPM (Alive Clock and Power Manager) IPC
+	  protocol on SoCs such as Exynos2100.

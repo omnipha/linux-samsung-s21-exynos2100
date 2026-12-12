@@ -698,6 +698,14 @@
 	};
 };
 
+&acpm_ipc {
+	acpm_tmu: thermal-sensor {
+		compatible = "samsung,exynos2100-acpm-tmu";
+		acpm-ipc-channel = <9>;
+		#thermal-sensor-cells = <1>;
+	};
+};
+
 /* Voltages are kept as programmed by OTP / bootloader */
 &main_pmic {
 	s2mps23_keys: s2mps23-keys {
@@ -760,6 +768,32 @@
 
 		codec {
 			sound-dai = <&cs35l40_bot 0>, <&cs35l40_rcv 0>;
+		};
+	};
+
+	thermal-zones {
+		big-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&acpm_tmu 0>;
+		};
+
+		mid-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&acpm_tmu 1>;
+		};
+
+		little-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&acpm_tmu 2>;
+		};
+
+		gpu-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&acpm_tmu 3>;
 		};
 	};
 };

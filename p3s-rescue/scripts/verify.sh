@@ -2319,6 +2319,28 @@ else
 	bad "vmlinux missing s2mps23_rtc driver symbols"
 fi
 
+section "Exynos ACPM TMU thermal (#141)"
+require_cfg THERMAL y
+require_cfg THERMAL_HWMON y
+require_cfg THERMAL_OF y
+require_cfg EXYNOS_ACPM_THERMAL y
+if grep -q 'thermal-sensor' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'compatible = "samsung,exynos2100-acpm-tmu"' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'big-thermal' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'mid-thermal' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'little-thermal' "${OUTDIR}/verify-dtb.dts" \
+   && grep -q 'gpu-thermal' "${OUTDIR}/verify-dtb.dts"; then
+	ok "DTB wires &acpm_ipc/thermal-sensor and thermal-zones (big/mid/little/gpu)"
+else
+	bad "DTB Exynos ACPM TMU or thermal-zones node mismatch"
+fi
+if grep -q "exynos_acpm_tmu_probe" "${OUTDIR}/verify-vmlinux.syms" \
+   && grep -q "exynos_acpm_tmu_get_temp" "${OUTDIR}/verify-vmlinux.syms"; then
+	ok "vmlinux includes exynos_acpm_tmu probe/get_temp symbols"
+else
+	bad "vmlinux missing exynos_acpm_tmu driver symbols"
+fi
+
 section "packaged boot.img (if present)"
 BOOTIMG="${OUTDIR}/boot.img"
 AVBTOOL="${P3S_AVBTOOL:-/home/gregor/.local/var/pmbootstrap/chroot_native/usr/bin/avbtool}"
