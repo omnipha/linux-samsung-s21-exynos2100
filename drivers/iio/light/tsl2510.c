@@ -69,7 +69,7 @@
 #define TSL2510_AGC_NR_SAMPLES_VAL	19
 
 /* Lux coefficients from AMS/Samsung TSL2510 reference implementation (x1024) */
-#define TSL2510_LUX_COEF_A		62ULL
+#define TSL2510_LUX_COEF_A		61ULL
 #define TSL2510_LUX_COEF_B		45ULL
 #define TSL2510_CW_RATIO_MAX_Q10	(15ULL << 10)
 
