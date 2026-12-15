@@ -55,7 +55,7 @@ Measured on one unit with Debian trixie and the deck (`0.59.0-1omnipha17`), keel
 | | Area | State | Open |
 |---|---|---|---|
 | 🔴 | Speakers, microphone | No sound card; audio DSP clock path blocked in bootloader firmware | |
-| 🟡 | Bluetooth and USB audio | Stacks present (`SND_USB_AUDIO=y`, PipeWire `auto_null` dummy sink only, `/dev/snd/timer` only) | |
+| 🟡 | Bluetooth and USB audio | Stacks present (`SND_USB_AUDIO=y`, PipeWire `auto_null` dummy sink only, `/dev/snd/timer` only) | Hardware-gated: reachable paired BT A2DP sink ([#215](https://github.com/omnipha/linux-samsung-s21-exynos2100/issues/215)) or USB-C DAC in host mode ([#217](https://github.com/omnipha/linux-samsung-s21-exynos2100/issues/217), [#219](https://github.com/omnipha/linux-samsung-s21-exynos2100/issues/219)) |
 | ⚪ | Front camera | Not measured; `S5KGH1` / `SAK3J1` (`exynos-is-cis-*`) & CSI/ISP have no mainline 7.3 binding (`MEDIA_SUPPORT` unset, only `camera_rmem` carveouts) | #199 |
 | ⚪ | Rear cameras | Not measured; `S5KHM3`/`S5KHM1`/`IMX563`/`SAK3J1` (`exynos-is-cis-*`) & CSI/ISP have no mainline 7.3 binding (`MEDIA_SUPPORT` unset) | #201 |
 
