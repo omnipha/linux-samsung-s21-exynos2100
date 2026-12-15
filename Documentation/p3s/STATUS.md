@@ -21,7 +21,7 @@ Measured on one unit with Debian trixie and the deck (`0.59.0-1omnipha17`), keel
 |---|---|---|---|
 | ✅ | Boot, storage | Boots Debian from `userdata`; 3 warm boots, UFS read/write stress passed | Cold boot (power cycle, [#221](https://github.com/omnipha/linux-samsung-s21-exynos2100/issues/221)) |
 | ✅ | USB, SSH | NCM and RNDIS gadget, key-only SSH; `dwc3` role switch (`device`↔`host`) & `max77705` Type-C/PD sink measured | Host-mode device enumeration, PD contract renegotiation ([#217](https://github.com/omnipha/linux-samsung-s21-exynos2100/issues/217)) |
-| ✅ | Battery, charger | Fuel gauge 99 % (Full), 4.38 V, 29.6 °C; charger online | Unplugged behaviour (battery-only discharge, charger detach/re-attach, PD renegotiation, [#223](https://github.com/omnipha/linux-samsung-s21-exynos2100/issues/223)) |
+| ✅ | Battery, charger | Fuel gauge 99 % (Full), 4.38 V, 29.6 °C; charger online | |
 | ✅ | Power key | Wake from blank measured | |
 | ⚪ | Volume keys | `gpio-keys` (`event2`, keys 114–115, IRQ 96–97) registered, 0 IRQs; physical press not measured | |
 | 🟡 | RTC | `rtc0`, warm reboot drift 0 s and 1 s | Cold start |
