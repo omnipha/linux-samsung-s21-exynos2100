@@ -363,7 +363,10 @@ cat > "${R_USB_STALL}/bin/pw-play" <<EOF
 printf 'access: MMAP_INTERLEAVED\nformat: S16_LE\nrate: 48000\n' > "${R_USB_STALL}/proc/asound/card0/pcm0p/sub0/hw_params"
 printf 'state: RUNNING\nhw_ptr      : 0\nappl_ptr    : 0\n' > "${R_USB_STALL}/proc/asound/card0/pcm0p/sub0/status"
 EOF
-# negative control: allow pcm pointer advance during usb-stall
+cat > "${R_USB_STALL}/bin/cat" <<'EOF'
+#!/bin/bash
+/bin/cat "$@"
+EOF
 chmod +x "${R_USB_STALL}/bin/pw-play" "${R_USB_STALL}/bin/cat"
 make_rewriting_ssh "${R_USB_STALL}" "${R_USB_STALL}/ssh.args"
 
