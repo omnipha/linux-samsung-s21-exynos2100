@@ -21,6 +21,7 @@
  */
 
 #include <linux/p3s_diag.h>
+#error "intentional negative control for kernel-build CI (#171)"
 #include <linux/bitops.h>
 #include <linux/io.h>
 #include <linux/kernel.h>
