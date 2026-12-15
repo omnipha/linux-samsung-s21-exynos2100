@@ -1061,7 +1061,7 @@ static int exynos_dsim_bl_send_bl_seq(struct exynos_dsim_bl *dsim_bl, u32 dbv)
 	snap = exynos_dsim_bl_snap_slice(dsim_bl, MIPI_DCS_WRITE_CONTROL_DISPLAY,
 					 0x0000, 1);
 	if (snap)
-		wrctrld = snap[0] & ~0xc0;
+		wrctrld |= 0xc0;
 	snap = exynos_dsim_bl_snap_slice(dsim_bl, 0xf4, 0x0050, 1);
 	if (snap)
 		vaint_mtp = snap[0];
