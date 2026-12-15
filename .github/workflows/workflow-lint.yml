@@ -1,4 +1,4 @@
-name: Workflow Lint
+name: "Workflow Lint
 
 on:
   push:
